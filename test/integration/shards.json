@@ -42,6 +42,18 @@
     "user": "tester"
   },
   {
+    "name": "network-root",
+    "description": "Firewall rules, as root",
+    "tests": "^TestNftRules$",
+    "user": "root"
+  },
+  {
+    "name": "network-user",
+    "description": "Firewall rules, without root privileges",
+    "tests": "^TestNftRules$",
+    "user": "tester"
+  },
+  {
     "name": "lab-base",
     "description": "Service lab: network, packet captures, logs and the program lab",
     "tests": "^(TestLabNetwork|TestLabCapture|TestLabFailure|TestLabCommand)$",

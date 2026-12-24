@@ -447,7 +447,7 @@ of the row:
 | NET-09 | IPv6 is offered only if the host has a default route for it | `pallium/runtime.py:26`, `pallium/util.py:259` | `pallium/runtime.py`, `pallium/util.py` | `internal/netns` | `TestHasDefaultRoute` | todo T07 |
 | NET-10 | A namespace gets only those routes that the previous hop provides | `pallium/hops/hop.py:365`, `pallium/util.py:127` | `pallium/hops/hop.py`, `pallium/util.py` | `internal/netns` | `TestIntersectNetworks` | todo T08 |
 | NET-11 | IPv6 addresses are usable immediately, without duplicate address detection | `pallium/profiles.py:985`, `pallium/sysutil.py:273` | `pallium/profiles.py`, `pallium/sysutil.py` | `internal/netns` | `integration.TestNetworkSetup/ipv6_addresses` | todo T05 |
-| NET-12 | nftables rules are managed over netlink, without the `nft` program ([F58](#findings)) | `pallium/nftables.py:27` | `pallium/nftables.py`, `pallium/nft/constants.py`, `pallium/nft/datatypes.py` | `internal/nft` | `integration.TestNftRules` | todo T05 |
+| NET-12 | nftables rules are managed over netlink, without the `nft` program ([F58](#findings)) | `pallium/nftables.py:27` | `pallium/nftables.py`, `pallium/nft/constants.py`, `pallium/nft/datatypes.py` | `internal/nft` | `integration.TestNftRules` | ported T06 |
 | NET-13 | Without root, slirpnetstack is preferred over slirp4netns | `README.md:86`, `pallium/slirp.py:34` | `pallium/slirp.py` | `internal/slirp` | `TestSelectBackend` | todo T07 |
 | NET-14 | slirpnetstack as the backend ([F47](#findings)) | `pallium/slirp.py:80` | `pallium/slirp.py` | `internal/slirp` | `integration.TestSlirp/slirpnetstack` | todo T07 |
 | NET-15 | slirp4netns as the backend | `pallium/slirp.py:47` | `pallium/slirp.py` | `internal/slirp` | `integration.TestSlirp/slirp4netns` | todo T07 |
@@ -520,7 +520,7 @@ options `-device` and `-proxy` on with two dashes ([F59](#findings)).
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| PYT-01 | `test_pyroute` | `tests/test_api.py:160` | `pallium/nftables.py` | `internal/nft` | `integration.TestNftRules/table_lifecycle` | todo T05 |
+| PYT-01 | `test_pyroute` | `tests/test_api.py:160` | `pallium/nftables.py` | `internal/nft` | `integration.TestNftRules/table_lifecycle` | ported T06 |
 | PYT-02 | `test_no_chain_no_dns` | `tests/test_api.py:178` | `pallium/profiles.py` | `internal/session` | `integration.TestNoChain/without_dns` | todo T06 |
 | PYT-03 | `test_no_chain` | `tests/test_api.py:187` | `pallium/profiles.py` | `internal/session` | `integration.TestNoChain/with_dns` | todo T06 |
 | PYT-04 | `test_tor_simple` | `tests/test_api.py:203` | `pallium/hops/tor.py` | `internal/hops` | `integration.TestTor/exit_address` | todo T13 |
@@ -629,8 +629,8 @@ Where the code of each file goes, and in which step.
 | `pallium/hops/wireguard.py` | `internal/hops` | T09 |  |
 | `pallium/netns.py` | `internal/netns`, `internal/reexec`, `internal/ipc`, `internal/supervisor` | T04 | A Go process cannot enter other namespaces. [`architecture.md`](architecture.md) describes the replacement |
 | `pallium/nft/__init__.py` | – | T05 | Empty |
-| `pallium/nft/constants.py` | `internal/nft` | T05 |  |
-| `pallium/nft/datatypes.py` | `internal/nft` | T05 |  |
+| `pallium/nft/constants.py` | – | T05 | Replaced by `github.com/google/nftables` |
+| `pallium/nft/datatypes.py` | – | T05 | Replaced by `github.com/google/nftables` |
 | `pallium/nftables.py` | `internal/nft` | T05 |  |
 | `pallium/onexit.py` | `internal/sysutil` | T04 | Functions for the cleanup belong to a session, not to the process |
 | `pallium/profiles.py` | `internal/session`, `internal/config`, `internal/netns`, `internal/nft` | T03, T05, T06 | Profile loading, network setup, session lifecycle |

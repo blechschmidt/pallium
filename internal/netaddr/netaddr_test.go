@@ -1,7 +1,9 @@
 package netaddr
 
 import (
+	"fmt"
 	"net/netip"
+	"strings"
 	"testing"
 )
 
@@ -107,5 +109,43 @@ func TestCheckInterfaceName(t *testing.T) {
 	} {
 		err := CheckInterfaceName(test.name)
 		check(t, test.name, struct{}{}, err, struct{}{}, test.wantErr)
+	}
+}
+
+func TestMinimize(t *testing.T) {
+	for _, test := range []struct{ networks, want string }{
+		{"", ""},
+		{"10.0.0.0/8", "10.0.0.0/8"},
+		{"10.0.0.0/8 10.0.0.0/8", "10.0.0.0/8"},
+		{"10.0.0.0/16 10.0.0.0/8 10.0.0.0/24", "10.0.0.0/8"},
+		{"10.1.0.0/16 192.0.2.0/24 10.0.0.0/8 10.255.255.255/32", "10.0.0.0/8 192.0.2.0/24"},
+		{"11.0.0.0/8 10.0.0.0/8", "10.0.0.0/8 11.0.0.0/8"}, // Neighbors remain separate.
+		{"10.0.0.0/8 0.0.0.0/0", "0.0.0.0/0"},
+		{"::/0 10.0.0.0/8 2001:db8::/32", "10.0.0.0/8 ::/0"}, // IPv6 does not contain IPv4.
+	} {
+		var networks []netip.Prefix
+		for _, text := range strings.Fields(test.networks) {
+			networks = append(networks, netip.MustParsePrefix(text))
+		}
+		before := fmt.Sprint(networks)
+		if got := strings.Trim(fmt.Sprint(Minimize(networks)), "[]"); got != test.want {
+			t.Errorf("%s: got %s, want %s", test.networks, got, test.want)
+		}
+		if after := fmt.Sprint(networks); after != before {
+			t.Errorf("%s: the argument has changed to %s", before, after)
+		}
+	}
+}
+
+func TestLast(t *testing.T) {
+	for network, want := range map[string]string{
+		"10.0.0.0/8": "10.255.255.255", "10.112.108.16/28": "10.112.108.31", "192.0.2.1/32": "192.0.2.1",
+		"192.0.2.77/25": "192.0.2.127", "0.0.0.0/0": "255.255.255.255",
+		"fd00::/64": "fd00::ffff:ffff:ffff:ffff", "::/0": "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+		"2001:db8::/33": "2001:db8:7fff:ffff:ffff:ffff:ffff:ffff",
+	} {
+		if got := Last(netip.MustParsePrefix(network)).String(); got != want {
+			t.Errorf("%s: got %s, want %s", network, got, want)
+		}
 	}
 }

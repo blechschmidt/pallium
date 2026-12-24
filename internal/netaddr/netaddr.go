@@ -1,10 +1,13 @@
-// Package netaddr parses the addresses, ports, networks and interface names that users specify.
+// Package netaddr parses the addresses, ports, networks and interface names that users specify, and calculates with
+// networks.
 package netaddr
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -94,4 +97,32 @@ func CheckInterfaceName(name string) error {
 		return fmt.Errorf("%q is not a valid interface name", name)
 	}
 	return nil
+}
+
+// Minimize sorts networks and removes those that are part of another one.
+func Minimize(networks []netip.Prefix) []netip.Prefix {
+	sorted := slices.Clone(networks)
+	// A network comes after all those that contain it.
+	slices.SortFunc(sorted, func(a, b netip.Prefix) int {
+		return cmp.Or(a.Addr().Compare(b.Addr()), cmp.Compare(a.Bits(), b.Bits()))
+	})
+	var result []netip.Prefix
+	for _, network := range sorted {
+		if len(result) == 0 || !result[len(result)-1].Overlaps(network) {
+			result = append(result, network)
+		}
+	}
+	return result
+}
+
+// Last returns the last address of a network.
+func Last(network netip.Prefix) netip.Addr {
+	address := network.Masked().Addr().AsSlice()
+	for i := range address {
+		if host := min(8*(i+1)-network.Bits(), 8); host > 0 {
+			address[i] |= 1<<host - 1
+		}
+	}
+	last, _ := netip.AddrFromSlice(address)
+	return last
 }
