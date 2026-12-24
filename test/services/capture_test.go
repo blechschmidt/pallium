@@ -3,7 +3,9 @@ package services
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"net/netip"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +71,36 @@ func TestFindLeaks(t *testing.T) {
 				t.Errorf("%s: the error does not contain %q: %v", name, part, err)
 			}
 		}
+	}
+}
+
+// Packets that arrive in the last moment must not be lost. In this test, the time is over before the recording starts.
+func TestRecordReadsTheLastPackets(t *testing.T) {
+	t.Parallel()
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, router := os.NewFile(uintptr(fds[0]), "client"), os.NewFile(uintptr(fds[1]), "router")
+	defer client.Close()
+	defer router.Close()
+	const count = 3
+	for range count {
+		if _, err := client.Write(make([]byte, 60)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := router.SetReadDeadline(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	c := &Capture{writer: newPcapWriter(io.Discard)}
+	err = c.record(&captureLink{name: "eth0", socket: router})
+	if len(c.packets) != count {
+		t.Errorf("the recording contains %d packets, want %d", len(c.packets), count)
+	}
+	// Only the kernel's counters of dropped packets are not available for this kind of socket.
+	if err == nil || !strings.Contains(err.Error(), "getsockopt") {
+		t.Errorf("got the error %v", err)
 	}
 }
 

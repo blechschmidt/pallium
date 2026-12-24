@@ -658,8 +658,8 @@ Where the code of each file goes, and in which step.
 
 Differences between the Python version and its documentation, and defects that the port should not copy. "run" means
 that the behavior was observed by running the unmodified Python code, and "code" that the finding follows from reading
-the source. For F01 to F57, the code ran without namespaces (Python 3.14, pyroute2 0.9.8), so only the code up to that
-point was run. F58 and the following ones come from complete sessions in the
+the source. For F01 to F57, except F26, the code ran without namespaces (Python 3.14, pyroute2 0.9.8), so only the code
+up to that point was run. F26, F58 and the following ones come from complete sessions in the
 [service lab](../test/README.md#the-service-lab) with Python 3.12, including the tests in `tests/test_api.py`. The other
 Python tests that need namespaces have not been run.
 
@@ -690,7 +690,7 @@ Python tests that need namespaces have not been run.
 | F23 | `Profile.is_running` is not implemented, so `ProfileManager.list(running_only=True)` fails. | code | Implement it. |
 | F24 | WireGuard works only as the first hop, as root and without slirp. In every other case the hop fails with an `AttributeError`, because it registers its endpoint as an address instead of a network. This includes all unprivileged sessions. | run | Support every position. |
 | F25 | A WireGuard file without `DNS` or `PresharedKey`, with several `[Peer]` sections, with an `Address` such as `10.0.0.2/24` or with a host name as `Endpoint` ends in a traceback. `PersistentKeepalive` is ignored. | run | Accept all of these files. This is a compatible extension. |
-| F26 | The DNS servers in a WireGuard file never reach the next namespace. They are stored in a child process and lost when it ends, which leaves an empty `resolv.conf`. | code | Pass them on. |
+| F26 | The DNS servers in a WireGuard file never reach the next namespace. They are stored in a child process and lost when it ends, which leaves an empty `resolv.conf`. | run | Pass them on. |
 | F27 | The `timeout` property of the SSH hop is ignored. The timeout is always 30 seconds. | code | Respect it. |
 | F28 | The script hop does not support the common `dns` property: the list is exported as `PALLIUM_SCRIPT_DNS`, so the script cannot be started. Numbers and booleans as extra properties fail in the same way. | run | Support `dns`, and convert numbers and booleans to strings. |
 | F29 | The native `openconnect` hop is a stub. It is not registered as a hop type, and it would only run `openconnect` without arguments. The documented way is `extra/scripts/openconnect`. | run | Keep the script. The hop type reports an error that points to it. |
