@@ -15,7 +15,8 @@ type Config struct {
 	UserNamespace bool
 	// EtcDir is an existing directory for the changes to /etc. It has to be on a file system that supports overlays.
 	EtcDir string
-	// Files contains the new content of files in /etc by their absolute paths. The files of the host do not change.
+	// Files contains the new content of files in /etc by their absolute paths. This requires EtcDir, so that the files of
+	// the host do not change.
 	Files map[string][]byte
 	// RuntimeDir is the directory with the state of all sessions, which is hidden from the programs.
 	RuntimeDir string

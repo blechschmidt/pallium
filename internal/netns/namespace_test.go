@@ -87,6 +87,8 @@ func TestCreateError(t *testing.T) {
 	}{
 		{"mount", Config{Mounts: []Mount{{Target: "usr"}}}, "cannot create the namespaces: cannot mount  at usr: the target must be an absolute path"},
 		{"file", Config{Files: map[string][]byte{"/usr/x": nil}}, "cannot create the namespaces: cannot replace /usr/x, because it is not in /etc"},
+		{"no overlay", Config{Files: map[string][]byte{"/etc/x": nil}},
+			"cannot create the namespaces: files in /etc can only be replaced if there is a directory for the changes"},
 		{"directory", Config{EtcDir: filepath.Join(directory, "missing")},
 			"cannot create the namespaces: mkdir " + directory + "/missing/upper: no such file or directory"},
 	} {

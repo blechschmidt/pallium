@@ -29,11 +29,15 @@ const initGrace = programGrace + killTime + 2*time.Second
 type Namespace struct {
 	init    *sysutil.Process
 	network *os.File // the network namespace
+	overlay bool     // whether changes to /etc are invisible for the host
 	cleanup sysutil.Cleanup
 
 	mu      sync.Mutex // allows only one request at a time
 	control *ipc.Conn
 }
+
+// errNoOverlay prevents that a set changes the files of the host.
+var errNoOverlay = fmt.Errorf("files in %s can only be replaced if there is a directory for the changes", etcDirectory)
 
 // Create creates a set of namespaces. The current process must be root, either on the host or in a user namespace. If
 // Create fails, nothing is left. The context applies only to the creation.
@@ -46,13 +50,16 @@ func Create(ctx context.Context, config Config) (_ *Namespace, err error) {
 	if err := errors.Join(validateMounts(config.Mounts), validateFiles(config.Files)); err != nil {
 		return nil, err
 	}
-	n := new(Namespace)
+	n := &Namespace{overlay: config.EtcDir != ""}
+	if len(config.Files) > 0 && !n.overlay {
+		return nil, errNoOverlay
+	}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, n.cleanup.Run())
 		}
 	}()
-	if config.EtcDir != "" {
+	if n.overlay {
 		if err := n.createOverlayDirectories(config.EtcDir); err != nil {
 			return nil, err
 		}
@@ -184,6 +191,9 @@ func (n *Namespace) Close() error { return n.cleanup.Run() }
 func (n *Namespace) ReplaceFiles(ctx context.Context, files map[string][]byte) error {
 	if len(files) == 0 {
 		return nil
+	}
+	if !n.overlay {
+		return errNoOverlay
 	}
 	return n.request(ctx, controlRequest{Files: files})
 }
