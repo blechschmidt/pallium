@@ -9,7 +9,7 @@ Assuming that your username on the host system is `you`, first create a profile 
 ```json
 {
   "sandbox": {
-    "files": {
+    "paths": {
       "bind": [["/mnt", "/home/you/Downloads"]]
     },
     "virtuser": "johndoe"

@@ -12,6 +12,12 @@
     "user": "tester"
   },
   {
+    "name": "cli-root",
+    "description": "Command line, as root",
+    "tests": "^TestSetuid$",
+    "user": "root"
+  },
+  {
     "name": "reboot-timer",
     "description": "Interruption of the network under the reboot timer",
     "tests": "^TestInterruptedNetwork$",

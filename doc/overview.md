@@ -91,7 +91,7 @@ WireGuard will make use of the Linux kernel implementation. Therefore, it does n
 ## Sandbox
 
 The sandbox feature is currently in an early stage of development. It is **unstable and details may change**.
-The sandbox is either used when a virtual user is configured or when the `files` property is defined.
+The sandbox is either used when a virtual user is configured or when the `paths` property is defined.
 
 ### Virtual Users
 In unprivileged mode, pallium allows you to make use of virtual users. A virtual user is identified by a username.
@@ -128,7 +128,8 @@ TODO
 When **run as root**, pallium supports exposing an ethernet bridge to your default network namespace. This enables you
 to route the traffic of your entire system or single virtual machines through pallium.
 
-To enable a bridge, add a `bridge` property to a profile. The following name/value pairs are supported:
+To enable a bridge, add a `bridge` property to the `network` object of a profile. The following name/value pairs are
+supported:
 
 | Name   | Value                                                                                                                                                         |
 |--------|---------------------------------------------------------------------------------------------------------------------------------------------------------------|

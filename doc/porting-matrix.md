@@ -88,9 +88,9 @@ row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| PRF-01 | Select a profile by name: `~/.config/pallium/profiles/<name>.json` ([F14](#findings)) | `README.md:92`, `doc/overview.md:3` | `pallium/cmd.py`, `pallium/runtime.py` | `internal/config` | `TestProfilePath/user` | todo T03 |
-| PRF-02 | Select a profile by name as root: `/etc/pallium/profiles/<name>.json` | `README.md:92`, `doc/overview.md:4` | `pallium/cmd.py`, `pallium/runtime.py` | `internal/config` | `TestProfilePath/root` | todo T03 |
-| PRF-03 | Select a profile by path, if the argument contains `/` ([F13](#findings)) | `doc/examples.md:55`, `pallium/cmd.py:33` | `pallium/cmd.py` | `internal/config` | `TestProfilePath/file` | todo T03 |
+| PRF-01 | Select a profile by name: `~/.config/pallium/profiles/<name>.json` ([F14](#findings)) | `README.md:92`, `doc/overview.md:3` | `pallium/cmd.py`, `pallium/runtime.py` | `internal/config` | `TestProfilePath/user` | pass |
+| PRF-02 | Select a profile by name as root: `/etc/pallium/profiles/<name>.json` | `README.md:92`, `doc/overview.md:4` | `pallium/cmd.py`, `pallium/runtime.py` | `internal/config` | `TestProfilePath/root` | pass |
+| PRF-03 | Select a profile by path, if the argument contains `/` ([F13](#findings)) | `doc/examples.md:55`, `pallium/cmd.py:33` | `pallium/cmd.py` | `internal/config` | `TestProfilePath/file` | pass |
 | PRF-04 | `exec` and `shell` read a profile from standard input if its name is `-` | `doc/examples.md:55`, `pallium/cmd.py:189` | `pallium/cmd.py` | `internal/cli` | `integration.TestExec/stdin_profile` | todo T06 |
 | PRF-05 | `exec` and `shell` accept a JSON object in place of the profile name | `pallium/cmd.py:183` | `pallium/cmd.py` | `internal/cli` | `integration.TestExec/inline_json` | todo T06 |
 | PRF-06 | The empty profile `{}` creates only the namespaces needed for connectivity | `doc/examples.md:56` | `pallium/profiles.py`, `pallium/hops/dummy.py` | `internal/session` | `integration.TestNoChain/with_dns` | todo T06 |
@@ -98,14 +98,14 @@ row:
 | PRF-08 | Sessions are numbered from 0, and commands use session 0 by default | `README.md:209` | `pallium/profiles.py` | `internal/session` | `integration.TestSessions/indexes` | todo T06 |
 | PRF-09 | Running a profile again without `--new-session` is an error ([F22](#findings)) | `README.md:208`, `pallium/profiles.py:649` | `pallium/profiles.py` | `internal/session` | `integration.TestSessions/already_running` | todo T06 |
 | PRF-10 | One session corresponds to one Tor circuit | `doc/overview.md:9` | `pallium/hops/tor.py` | `internal/hops` | `integration.TestTor/separate_sessions` | todo T08 |
-| PRF-11 | Runtime directory: `/run/pallium` for root, otherwise `pallium` in `$XDG_RUNTIME_DIR`, `/run/user/<uid>` or `/dev/shm` | `pallium/runtime.py:10` | `pallium/runtime.py` | `internal/config` | `TestRuntimeDir` | todo T03 |
-| PRF-12 | Profile, session and interface names are derived from a hash of the profile path | `pallium/profiles.py:298`, `pallium/profiles.py:1257` | `pallium/profiles.py` | `internal/session` | `TestSessionID` | todo T03 |
+| PRF-11 | Runtime directory: `/run/pallium` for root, otherwise `pallium` in `$XDG_RUNTIME_DIR` or `/run/user/<uid>`, or else `/dev/shm/pallium-<uid>` | `pallium/runtime.py:10` | `pallium/runtime.py` | `internal/config` | `TestRuntimeDir` | pass |
+| PRF-12 | Profile, session and interface names are derived from a hash of the profile path | `pallium/profiles.py:298`, `pallium/profiles.py:1257` | `pallium/profiles.py` | `internal/session` | `TestSessionID` | pass |
 | PRF-13 | Session directory with `pid`, `mounts`, `state` and `netns/{fds,etc,pids}`, all with restricted permissions | `pallium/profiles.py:640` | `pallium/profiles.py` | `internal/session` | `TestSessionFiles` | todo T06 |
-| PRF-14 | pallium refuses to run as a set-user-ID program and exits with 1 | `README.md:272`, `pallium/cmd.py:287` | `pallium/security.py`, `pallium/cmd.py` | `internal/security` | `TestIsSetuid` | todo T03 |
-| PRF-15 | Under `sudo`, the real user comes from `SUDO_UID` and `SUDO_GID` | `pallium/security.py:25` | `pallium/security.py` | `internal/security` | `TestRealUser` | todo T03 |
+| PRF-14 | pallium refuses to run as a set-user-ID program and exits with 1 | `README.md:272`, `pallium/cmd.py:287` | `pallium/security.py`, `pallium/cmd.py` | `internal/security` | `TestIsSetuid`, `integration.TestSetuid` | pass |
+| PRF-15 | Under `sudo`, the real user comes from `SUDO_UID` and `SUDO_GID` | `pallium/security.py:25` | `pallium/security.py` | `internal/security` | `TestRealUser` | pass |
 | PRF-16 | pallium works without root privileges | `README.md:11`, `doc/FAQ.md:17` | `pallium/netns.py`, `pallium/sandbox.py` | `internal/netns` | `integration.TestUnprivileged/run` | todo T04 |
 | PRF-17 | Expected errors print `Error: <message>` and exit with 1 ([F12](#findings)) | `pallium/cmd.py:365` | `pallium/cmd.py`, `pallium/exceptions.py` | `internal/cli` | `TestMain/user_error` | todo T06 |
-| PRF-18 | `paths` in `/etc/pallium/global.json` overrides the location of external programs. The file must belong to root and must not be writable by others | `pallium/util.py:584` | `pallium/util.py` | `internal/config` | `TestGlobalConfig` | todo T03 |
+| PRF-18 | `paths` in `/etc/pallium/global.json` overrides the location of external programs. The file must belong to root and must not be writable by others | `pallium/util.py:584` | `pallium/util.py` | `internal/config` | `TestGlobalConfig` | pass |
 | PRF-19 | Temporary files are kept in a directory that is removed on exit | `pallium/util.py:466` | `pallium/util.py` | `internal/sysutil` | `TestTempDir` | todo T04 |
 | PRF-20 | Everything is cleaned up after a normal exit, `SIGINT`, `SIGTERM` and a failed setup ([F46](#findings)) | `pallium/onexit.py:27`, `pallium/profiles.py:1277` | `pallium/onexit.py`, `pallium/profiles.py` | `internal/sysutil`, `internal/session` | `integration.TestCleanup` | todo T04 |
 | PRF-21 | By default, only the network is isolated. Host files and the X11 socket stay available | `README.md:282`, `doc/examples.md:129` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestDefaultIsolation` | todo T10 |
@@ -211,32 +211,32 @@ row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| CFG-01 | `network` | `README.md:154`, `pallium/config.py:244` | `pallium/config.py` | `internal/config` | `TestParseNetwork` | todo T03 |
-| CFG-02 | `sandbox` | `README.md:111`, `pallium/config.py:245` | `pallium/config.py` | `internal/config` | `TestParseSandbox` | todo T03 |
-| CFG-03 | `run` | `README.md:122`, `pallium/config.py:246` | `pallium/config.py` | `internal/config` | `TestParseRun` | todo T03 |
-| CFG-04 | `chain` at the top level, an alias of `network.chain` | `doc/overview.md:13`, `pallium/config.py:223` | `pallium/config.py` | `internal/config` | `TestParseNetwork/top_level_chain` | todo T03 |
-| CFG-05 | `chain` and `network` together are an error | `pallium/config.py:233` | `pallium/config.py` | `internal/config` | `TestParseNetwork/chain_and_network` | todo T03 |
-| CFG-06 | `bridge` at the top level ([F02](#findings)) | `doc/overview.md:131` | `pallium/config.py` | `internal/config` | `TestParseNetwork/top_level_bridge` | stub T03 |
-| CFG-07 | Unknown properties ([F03](#findings)) | `pallium/config.py:86` | `pallium/config.py` | `internal/config` | `TestParseProfile/unknown_property` | todo T03 |
-| CFG-08 | A value of the wrong type is an error ([F04](#findings)) | `pallium/config.py:57`, `pallium/sandbox.py:570` | `pallium/config.py`, `pallium/sandbox.py`, `pallium/hops/hop.py` | `internal/config` | `TestParseProfile/wrong_type` | stub T03 |
-| CFG-09 | A profile can be parsed without starting programs or writing files ([F08](#findings)) | `pallium/config.py:73` | `pallium/config.py`, `pallium/sandbox.py`, `pallium/xpra.py` | `internal/config` | `TestParseProfile/no_side_effects` | stub T03 |
+| CFG-01 | `network` | `README.md:154`, `pallium/config.py:244` | `pallium/config.py` | `internal/config` | `TestParseNetwork` | pass |
+| CFG-02 | `sandbox` | `README.md:111`, `pallium/config.py:245` | `pallium/config.py` | `internal/config` | `TestParseSandbox` | pass |
+| CFG-03 | `run` | `README.md:122`, `pallium/config.py:246` | `pallium/config.py` | `internal/config` | `TestParseRun` | pass |
+| CFG-04 | `chain` at the top level, an alias of `network.chain` | `doc/overview.md:13`, `pallium/config.py:223` | `pallium/config.py` | `internal/config` | `TestParseNetwork/top_level_chain` | pass |
+| CFG-05 | `chain` and `network` together are an error | `pallium/config.py:233` | `pallium/config.py` | `internal/config` | `TestParseNetwork/chain_and_network` | pass |
+| CFG-06 | `bridge` at the top level ([F02](#findings)) | `doc/overview.md:131` | `pallium/config.py` | `internal/config` | `TestParseNetwork/top_level_bridge` | pass |
+| CFG-07 | Unknown properties ([F03](#findings), [F57](#findings)) | `pallium/config.py:86` | `pallium/config.py` | `internal/config` | `TestParseProfile/unknown_property` | pass |
+| CFG-08 | A value of the wrong type is an error ([F04](#findings)) | `pallium/config.py:57`, `pallium/sandbox.py:570` | `pallium/config.py`, `pallium/sandbox.py`, `pallium/hops/hop.py` | `internal/config` | `TestParseProfile/wrong_type` | pass |
+| CFG-09 | A profile can be parsed without starting programs or writing files ([F08](#findings)) | `pallium/config.py:73` | `pallium/config.py`, `pallium/sandbox.py`, `pallium/xpra.py` | `internal/config` | `TestParseProfile/no_side_effects` | pass |
 
 ### `run`
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| CFG-10 | `run.command` as a string runs through a shell | `README.md:123`, `pallium/config.py:207` | `pallium/config.py`, `pallium/cmd.py` | `internal/config` | `TestParseRun/string`, `integration.TestRun/shell_command` | todo T03 |
-| CFG-11 | `run.command` as an array | `pallium/config.py:207` | `pallium/config.py` | `internal/config` | `TestParseRun/array` | todo T03 |
-| CFG-12 | Without `run.command`, `$SHELL` is used, or `/usr/bin/sh` if it is not set | `README.md:204`, `pallium/config.py:199` | `pallium/config.py` | `internal/config` | `TestParseRun/default` | todo T03 |
-| CFG-13 | `"command": null` ([F11](#findings)) | `pallium/config.py:207` | `pallium/config.py` | `internal/config` | `TestParseRun/null` | stub T03 |
+| CFG-10 | `run.command` as a string runs through a shell | `README.md:123`, `pallium/config.py:207` | `pallium/config.py`, `pallium/cmd.py` | `internal/config` | `TestParseRun/string`, `integration.TestRun/shell_command` | todo T06 |
+| CFG-11 | `run.command` as an array | `pallium/config.py:207` | `pallium/config.py` | `internal/config` | `TestParseRun/array` | pass |
+| CFG-12 | Without `run.command`, `$SHELL` is used, or `/usr/bin/sh` if it is not set | `README.md:204`, `pallium/config.py:199` | `pallium/config.py` | `internal/config` | `TestParseRun/default` | pass |
+| CFG-13 | `"command": null` ([F11](#findings)) | `pallium/config.py:207` | `pallium/config.py` | `internal/config` | `TestParseRun/null` | pass |
 | CFG-14 | `run.quiet` (default `false`) | `pallium/config.py:208` | `pallium/config.py` | `internal/config` | `integration.TestRun/quiet_property` | todo T06 |
 
 ### `network`
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| CFG-15 | `network.chain` | `README.md:155`, `pallium/config.py:215` | `pallium/config.py` | `internal/config` | `TestParseNetwork/chain` | todo T03 |
-| CFG-16 | `network.bridge` | `doc/examples.md:145`, `pallium/config.py:216` | `pallium/config.py` | `internal/config` | `TestParseNetwork/bridge` | todo T03 |
+| CFG-15 | `network.chain` | `README.md:155`, `pallium/config.py:215` | `pallium/config.py` | `internal/config` | `TestParseNetwork/chain` | pass |
+| CFG-16 | `network.bridge` | `doc/examples.md:145`, `pallium/config.py:216` | `pallium/config.py` | `internal/config` | `TestParseNetwork/bridge` | pass |
 | CFG-17 | `network.routes`: networks that the application can reach through the chain (default: all) | `pallium/config.py:217` | `pallium/config.py`, `pallium/profiles.py` | `internal/session` | `integration.TestRoutes` | todo T07 |
 | CFG-18 | `network.kill_switch` (default `true`): if a hop fails, traffic is blocked instead of bypassing it | `pallium/config.py:218`, `pallium/hops/hop.py:269` | `pallium/config.py`, `pallium/profiles.py` | `internal/nft` | `integration.TestKillSwitch/enabled`, `integration.TestKillSwitch/disabled` | todo T08 |
 | CFG-19 | `network.outbound_interface`: use the routes of this interface ([F45](#findings)) | `pallium/config.py:219` | `pallium/config.py`, `pallium/profiles.py` | `internal/session` | `integration.TestOutboundInterface` | todo T07 |
@@ -245,7 +245,7 @@ row:
 | CFG-22 | `network.port_forwarding.local` with `udp://` | `pallium/config.py:153` | `pallium/config.py`, `pallium/profiles.py`, `pallium/slirp.py` | `internal/slirp` | `integration.TestPortForwarding/udp` | todo T07 |
 | CFG-23 | Port forwarding to a loopback address in the sandbox | `pallium/profiles.py:889` | `pallium/profiles.py` | `internal/session` | `integration.TestPortForwarding/loopback_guest` | todo T07 |
 | CFG-24 | Port forwarding in every network mode ([F44](#findings)) | `pallium/slirp.py:49` | `pallium/slirp.py`, `pallium/profiles.py` | `internal/slirp` | `integration.TestPortForwarding/modes` | stub T07 |
-| CFG-25 | Invalid port forwardings are rejected ([F10](#findings)) | `pallium/config.py:156` | `pallium/config.py` | `internal/config` | `TestParsePortForwarding/invalid` | todo T03 |
+| CFG-25 | Invalid port forwardings are rejected ([F10](#findings)) | `pallium/config.py:156` | `pallium/config.py` | `internal/config` | `TestParsePortForwarding/invalid` | pass |
 
 ### `network.bridge`
 
@@ -264,8 +264,8 @@ row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| CFG-34 | `virtuser` as a string | `doc/overview.md:104` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/config` | `TestParseSandbox/virtuser_string` | todo T03 |
-| CFG-35 | `virtuser.name` | `doc/overview.md:108` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/config` | `TestParseSandbox/virtuser_object` | todo T03 |
+| CFG-34 | `virtuser` as a string | `doc/overview.md:104` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/config` | `TestParseSandbox/virtuser_string` | pass |
+| CFG-35 | `virtuser.name` | `doc/overview.md:108` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/config` | `TestParseSandbox/virtuser_object` | pass |
 | CFG-36 | `virtuser.skeleton` (default `/etc/skel`) | `doc/overview.md:109` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/sandbox` | `integration.TestVirtualUser/skeleton` | todo T10 |
 | CFG-37 | `"skeleton": false` creates an empty home | `pallium/virtuser.py:27`, `tests/test_cli.py:109` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/sandbox` | `integration.TestVirtualUser/no_skeleton` | todo T10 |
 | CFG-38 | `virtuser` with the value `$tmp`: the home exists only in memory ([F38](#findings)) | `doc/overview.md:119` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/sandbox` | `integration.TestVirtualUser/temporary` | todo T10 |
@@ -280,8 +280,8 @@ row:
 | CFG-47 | `paths.whitelist`, also with patterns such as `/dev/video*` | `doc/examples.md:74` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/whitelist` | todo T10 |
 | CFG-48 | `paths.blacklist` ([F37](#findings)) | `pallium/sandbox.py:59` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/blacklist` | stub T10 |
 | CFG-49 | `paths.fsmount`: list of `[target, file system type]` | `pallium/sandbox.py:104` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/fsmount` | todo T10 |
-| CFG-50 | Invalid values of `gui` and `paths.mode`, unknown kinds of path rules and malformed rules are errors | `pallium/sandbox.py:449`, `pallium/sandbox.py:591`, `pallium/sandbox.py:607`, `pallium/sandbox.py:86` | `pallium/sandbox.py` | `internal/config` | `TestParseSandbox/invalid` | todo T03 |
-| CFG-51 | `files`, the documented name of `paths` ([F01](#findings)) | `doc/overview.md:94`, `doc/examples.md:12` | `pallium/sandbox.py` | `internal/config` | `TestParseSandbox/files` | stub T03 |
+| CFG-50 | Invalid values of `gui` and `paths.mode`, unknown kinds of path rules and malformed rules are errors ([F56](#findings)) | `pallium/sandbox.py:449`, `pallium/sandbox.py:591`, `pallium/sandbox.py:607`, `pallium/sandbox.py:86` | `pallium/sandbox.py` | `internal/config` | `TestParseSandbox/invalid` | pass |
+| CFG-51 | `files`, the documented name of `paths` ([F01](#findings)) | `doc/overview.md:94`, `doc/examples.md:12` | `pallium/sandbox.py` | `internal/config` | `TestParseSandbox/files` | pass |
 | CFG-52 | `unpriv_user_ns` (default `true`): `false` prevents the creation of user namespaces with seccomp ([F41](#findings)) | `pallium/sandbox.py:619`, `pallium/sandbox.py:539` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestUserNamespaceFilter` | todo T10 |
 | CFG-53 | `workdir` | `pallium/sandbox.py:620` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/workdir` | todo T10 |
 | CFG-54 | `hostname` (default `pallium`) | `pallium/sandbox.py:621` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestVirtualUser/hostname` | todo T10 |
@@ -293,15 +293,15 @@ row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| HOP-01 | `type` selects the hop, regardless of case | `doc/overview.md:13`, `pallium/hops/hop.py:140` | `pallium/hops/hop.py` | `internal/hops` | `TestParseHop/type` | todo T03 |
-| HOP-02 | An unknown or missing `type` is an error ([F05](#findings)) | `pallium/hops/hop.py:141` | `pallium/hops/hop.py` | `internal/hops` | `TestParseHop/unknown_type` | stub T03 |
-| HOP-03 | Internal hop classes cannot be selected ([F06](#findings)) | `pallium/hops/hop.py:133` | `pallium/hops/hop.py`, `pallium/hops/socks.py`, `pallium/hops/socksapp.py` | `internal/hops` | `TestParseHop/internal_type` | stub T03 |
-| HOP-04 | `dns` with IP addresses, which override the servers of the hop | `doc/overview.md:29` | `pallium/hops/hop.py`, `pallium/resolvconf.py` | `internal/dns` | `integration.TestDNS/udp` | todo T08 |
+| HOP-01 | `type` selects the hop, regardless of case | `doc/overview.md:13`, `pallium/hops/hop.py:140` | `pallium/hops/hop.py` | `internal/hops` | `TestParseHop/type` | pass |
+| HOP-02 | An unknown or missing `type` is an error ([F05](#findings)) | `pallium/hops/hop.py:141` | `pallium/hops/hop.py` | `internal/hops` | `TestParseHop/unknown_type` | pass |
+| HOP-03 | Internal hop classes cannot be selected ([F06](#findings)) | `pallium/hops/hop.py:133` | `pallium/hops/hop.py`, `pallium/hops/socks.py`, `pallium/hops/socksapp.py` | `internal/hops` | `TestParseHop/internal_type` | pass |
+| HOP-04 | `dns` with IP addresses, which override the servers of the hop ([F55](#findings)) | `doc/overview.md:29` | `pallium/hops/hop.py`, `pallium/resolvconf.py` | `internal/dns` | `integration.TestDNS/udp` | todo T08 |
 | HOP-05 | `dns` with `tcp://<ip>`, optionally with a port: queries are forwarded over TCP ([F32](#findings)) | `doc/overview.md:29` | `pallium/hops/hop.py`, `pallium/dnsproxy.py` | `internal/dns` | `TestTCPProxy`, `integration.TestDNS/tcp` | todo T08 |
 | HOP-06 | `dns` with both kinds of servers | `pallium/hops/hop.py:119` | `pallium/hops/hop.py`, `pallium/dnsproxy.py` | `internal/dns` | `integration.TestDNS/mixed` | todo T08 |
 | HOP-07 | Without `dns`, the servers provided by a hop are used in the next namespace | `doc/overview.md:29`, `pallium/hops/hop.py:312` | `pallium/hops/hop.py`, `pallium/resolvconf.py` | `internal/dns` | `integration.TestDNS/propagation` | todo T08 |
-| HOP-08 | `quiet` for a single hop | `pallium/hops/hop.py:95` | `pallium/hops/hop.py` | `internal/hops` | `TestParseHop/quiet` | todo T03 |
-| HOP-09 | `providing_routes` ([F07](#findings)) | `pallium/hops/hop.py:104` | `pallium/hops/hop.py` | `internal/hops` | `TestParseHop/providing_routes` | stub T03 |
+| HOP-08 | `quiet` for a single hop | `pallium/hops/hop.py:95` | `pallium/hops/hop.py` | `internal/hops` | `TestParseHop/quiet` | pass |
+| HOP-09 | `providing_routes` ([F07](#findings)) | `pallium/hops/hop.py:104` | `pallium/hops/hop.py` | `internal/hops` | `TestParseHop/providing_routes` | pass |
 | HOP-10 | Several hops form a chain: the last hop is reached through all previous ones | `README.md:139` | `pallium/profiles.py`, `pallium/hops/hop.py` | `internal/session` | `integration.TestChain/order` | todo T08 |
 | HOP-11 | A dummy hop is added to every chain and becomes the namespace of the application | `pallium/profiles.py:101` | `pallium/profiles.py`, `pallium/hops/dummy.py` | `internal/hops` | `integration.TestNoChain` | todo T06 |
 | HOP-12 | `dummy`: a namespace that only forwards traffic | `pallium/hops/dummy.py:7` | `pallium/hops/dummy.py` | `internal/hops` | `integration.TestChain/dummy` | todo T06 |
@@ -405,7 +405,7 @@ row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| HOP-68 | `openconnect` as a native hop ([F29](#findings)) | `pallium/hops/openconnect.py:5` | `pallium/hops/openconnect.py` | `internal/hops` | `TestParseHop/openconnect` | stub T09 |
+| HOP-68 | `openconnect` as a native hop ([F29](#findings)) | `pallium/hops/openconnect.py:5` | `pallium/hops/openconnect.py` | `internal/hops` | `TestParseHop/openconnect` | pass |
 
 ## Sandbox behavior
 
@@ -501,8 +501,8 @@ the whole system run in a virtual machine and under the reboot timer of step 2.
 | API-02 | Run code in a session and get its result | `examples/tor.py:21`, `pallium/profiles.py:424` | `pallium/profiles.py`, `pallium/netns.py` | `pkg/pallium` | `integration.TestAPI/run` | todo T06 |
 | API-03 | Errors in a session reach the caller | `tests/test_api.py:321`, `pallium/netns.py:218` | `pallium/profiles.py`, `pallium/netns.py` | `pkg/pallium` | `integration.TestAPI/error` | todo T06 |
 | API-04 | Enter the namespaces in the calling process, as root ([F48](#findings), [F49](#findings)) | `examples/tor.py:34`, `pallium/netns.py:292` | `pallium/netns.py`, `pallium/profiles.py` | `pkg/pallium` | `integration.TestAPI/enter` | stub T06 |
-| API-05 | Create a profile from a file or from a JSON object | `pallium/profiles.py:165`, `pallium/profiles.py:243` | `pallium/profiles.py` | `pkg/pallium` | `TestLoadProfile` | todo T03 |
-| API-06 | Create a profile in code | `tests/test_api.py:74` | `pallium/config.py`, `pallium/profiles.py` | `pkg/pallium` | `TestNewProfile` | todo T03 |
+| API-05 | Create a profile from a file or from a JSON object | `pallium/profiles.py:165`, `pallium/profiles.py:243` | `pallium/profiles.py` | `pkg/pallium` | `TestLoadProfile` | pass |
+| API-06 | Create a profile in code | `tests/test_api.py:74` | `pallium/config.py`, `pallium/profiles.py` | `pkg/pallium` | `TestNewProfile` | pass |
 | API-07 | List all profiles | `pallium/profiles.py:53` | `pallium/profiles.py` | `pkg/pallium` | `TestListProfiles` | todo T06 |
 | API-08 | List only running profiles ([F23](#findings)) | `pallium/profiles.py:58` | `pallium/profiles.py` | `pkg/pallium` | `TestListProfiles/running` | stub T06 |
 | API-09 | Set defaults for `quiet` and `debug` for all profiles | `pallium/profiles.py:78` | `pallium/profiles.py` | `pkg/pallium` | `TestNewProfile/defaults` | todo T06 |
@@ -550,9 +550,9 @@ on the internet that they use now ([F51](#findings)).
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| PYT-25 | `test_json_serializable` | `tests/test_config.py:11` | `pallium/config.py` | `internal/config` | `TestParseProfile/types` | stub T03 |
-| PYT-26 | `test_sandbox_config` | `tests/test_config.py:23` | `pallium/config.py`, `pallium/sandbox.py` | `internal/config` | `TestParseSandbox/gui_and_temporary_user` | todo T03 |
-| PYT-27 | `test_config` | `tests/test_config.py:33` | `pallium/config.py` | `internal/config` | `TestParseNetwork/socks` | stub T03 |
+| PYT-25 | `test_json_serializable` | `tests/test_config.py:11` | `pallium/config.py` | `internal/config` | `TestParseProfile/types` | pass |
+| PYT-26 | `test_sandbox_config` | `tests/test_config.py:23` | `pallium/config.py`, `pallium/sandbox.py` | `internal/config` | `TestParseSandbox/gui_and_temporary_user` | pass |
+| PYT-27 | `test_config` | `tests/test_config.py:33` | `pallium/config.py` | `internal/config` | `TestParseNetwork/socks` | pass |
 
 ### `tests/test_sandbox.py`
 
@@ -601,11 +601,11 @@ Where the code of each file goes, and in which step.
 | `pallium/__init__.py` | `pkg/pallium` | T06 |  |
 | `pallium/audio.py` | `internal/audio` | T11 |  |
 | `pallium/cmd.py` | `internal/cli`, `cmd/pallium` | T06 |  |
-| `pallium/config.py` | `internal/config` | T03 |  |
+| `pallium/config.py` | `internal/config`, `internal/jsonconf` | T03 | `internal/jsonconf` replaces the decorator `json_deserializable` |
 | `pallium/debugging.py` | `internal/session` | T06 |  |
 | `pallium/dhcp.py` | `internal/dhcp` | T05 |  |
 | `pallium/dnsproxy.py` | `internal/dns` | T08 |  |
-| `pallium/exceptions.py` | `internal/config` | T03 |  |
+| `pallium/exceptions.py` | `internal/config` | T03 | Go errors need no common class. Each package defines its own ones |
 | `pallium/filesystem.py` | `internal/netns` | T04 |  |
 | `pallium/graphics.py` | `internal/gui` | T11 |  |
 | `pallium/gvisor-init/main.c` | `internal/sandbox` | T10 |  |
@@ -614,7 +614,7 @@ Where the code of each file goes, and in which step.
 | `pallium/hops/__init__.py` | `internal/hops` | T03 | Registry of the hop types |
 | `pallium/hops/dummy.py` | `internal/hops` | T06 |  |
 | `pallium/hops/hop.py` | `internal/hops` | T03, T08 | Parsing first, then DNS and routes |
-| `pallium/hops/openconnect.py` | `internal/hops` | T09 |  |
+| `pallium/hops/openconnect.py` | `internal/hops` | T03 | Replaced by an error that points to the type `script` |
 | `pallium/hops/openvpn.py` | `internal/hops` | T09 |  |
 | `pallium/hops/ppp.py` | `internal/hops` | T09 |  |
 | `pallium/hops/script.py` | `internal/hops` | T09 |  |
@@ -631,14 +631,14 @@ Where the code of each file goes, and in which step.
 | `pallium/onexit.py` | `internal/sysutil` | T04 |  |
 | `pallium/profiles.py` | `internal/session`, `internal/config`, `internal/netns`, `internal/nft` | T03, T05, T06 | Profile loading, network setup, session lifecycle |
 | `pallium/resolvconf.py` | `internal/dns` | T04 |  |
-| `pallium/runtime.py` | `internal/config` | T03 |  |
+| `pallium/runtime.py` | `internal/config`, `internal/netns` | T03, T07 | Directories first, then the detection of IPv6 |
 | `pallium/sandbox.py` | `internal/sandbox`, `internal/config` | T03, T10 | Parsing first, then the sandbox itself |
 | `pallium/security.py` | `internal/security` | T03 |  |
 | `pallium/slirp.py` | `internal/slirp` | T07 |  |
 | `pallium/sysutil.py` | `internal/sysutil` | T04 |  |
 | `pallium/tor.py` | `internal/hops` | T08 | Client for the control protocol of Tor |
-| `pallium/typeinfo.py` | `internal/config` | T03 | Type aliases only |
-| `pallium/util.py` | `internal/sysutil`, `internal/netns`, `internal/config` | T03, T04, T05 | Processes, address pools, `global.json` |
+| `pallium/typeinfo.py` | – | T03 | Replaced by the types of `net/netip` |
+| `pallium/util.py` | `internal/sysutil`, `internal/netns`, `internal/netaddr`, `internal/config` | T03, T04, T05 | Processes, address pools, parsing of addresses, `global.json` |
 | `pallium/virtuser.py` | `internal/sandbox` | T10 |  |
 | `pallium/xlib.py` | `internal/gui` | T11 |  |
 | `pallium/xpra.py` | `internal/gui` | T11 |  |
@@ -713,3 +713,6 @@ source. The Python integration tests have not been run.
 | F52 | According to the README, `install.sh` installs slirp4netns. In fact, it installs slirpnetstack and gVisor. | code | Correct the documentation. |
 | F53 | The section "File System" in `doc/overview.md` consists of a TODO. The properties of the SSH hop, the script, PPP and dummy hops, and most properties of `network` and `sandbox` are undocumented. | code | Document them. |
 | F54 | `install.sh` and `dist/build.sh` cannot download gVisor any more: since the release `20260831.0`, there is no separate file `runsc`, only the archive `gvisor.tar.bz2`. `runsc` needs the programs in its directory `gvisor-bin`. | run | Install the whole archive. |
+| F55 | The port of a DNS server without `tcp://`, and the password of a proxy without a username, are silently ignored. | run | Report an error. |
+| F56 | A path rule of the sandbox that is not absolute, such as `~/.ssh`, is silently ignored if it matches nothing in the current directory. If it does match, the session fails with an `AssertionError`. | run | Report an error. |
+| F57 | If a property appears twice in the same object of a profile, the last one silently wins. | run | Report an error. |
