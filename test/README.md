@@ -1,0 +1,209 @@
+# Integration tests
+
+The integration tests create network interfaces, change firewall rules and route all traffic of a system through
+pallium. They run in disposable virtual machines, so that a mistake can only break the network of the virtual machine,
+but not that of the computer on which you start the tests.
+
+The unit tests are next to the code. `go test ./...` runs them and skips the integration tests.
+
+- [Running the tests](#running-the-tests)
+- [Adding tests](#adding-tests)
+- [The reboot timer](#the-reboot-timer)
+- [How the virtual machines work](#how-the-virtual-machines-work)
+- [Updating the disk image](#updating-the-disk-image)
+- [Continuous integration](#continuous-integration)
+- [Testing the harness](#testing-the-harness)
+
+## Running the tests
+
+```sh
+go run ./test/vm/cmd/vmtest run                                # all tests
+go run ./test/vm/cmd/vmtest run environment-root reboot-timer  # only these groups of tests (shards)
+go run ./test/vm/cmd/vmtest run -run 'TestEnvironment/tun'     # only the tests that match a regular expression
+go run ./test/vm/cmd/vmtest list                               # list the shards
+go run ./test/vm/cmd/vmtest shell                              # open a shell in a virtual machine
+```
+
+You need Linux on x86-64, Go, 4 GiB of free memory and 6 GB of disk space, but no root privileges. QEMU is used if it is
+installed. Otherwise, it is downloaded from the package archive of the system, if that is Ubuntu or Debian.
+
+The first run also creates the [disk image](#updating-the-disk-image) of the virtual machines. This takes 10 to 15
+minutes without hardware virtualization.
+
+The exit status is 0 if all tests have passed, 1 if tests have failed, and 2 if they could not be run. (`go run` turns 2
+into 1.) The summary at the end shows a directory with logs for each shard:
+
+| File | Content |
+|---|---|
+| `result.json` | The result, its explanation, the exit status of the tests, the duration and the number of tests |
+| `output.log` | The output of the tests |
+| `journal.log` | The system log of the virtual machine, including the time before a restart |
+| `artifacts/` | The files that the tests have written to `$PALLIUM_TEST_ARTIFACTS` |
+| `console.log`, `qemu.log` | The console of the virtual machine and the messages of QEMU |
+
+The result of a shard is one of these:
+
+| Result | Meaning |
+|---|---|
+| `passed` | All tests have passed |
+| `failed` | A test has failed, or no test was run |
+| `timed out` | The tests did not end in time |
+| `rebooted` | The [reboot timer](#the-reboot-timer) was not cancelled, because the network is broken or the tests took too long |
+| `error` | The harness could not run the tests |
+
+These environment variables change the defaults:
+
+| Variable | Meaning |
+|---|---|
+| `PALLIUM_VM_CACHE` | Directory for downloads, disk images and logs. The default is `~/.cache/pallium-vm`. |
+| `PALLIUM_VM_ACCEL` | `kvm` for hardware virtualization, `tcg` for software emulation. The default is `auto`: KVM if it works, and otherwise software emulation, which is up to ten times slower. |
+| `PALLIUM_VM_QEMU` | Path of `qemu-system-x86_64`. The program `qemu-img` must be in the same directory. |
+
+`vmtest info` shows what applies to your system. `vmtest clean` deletes the files of older versions from the cache.
+
+## Adding tests
+
+The tests are in the package [`test/integration`](integration). They are compiled on the host and copied into the
+virtual machine, together with `extra` and `test/integration/testdata`. The programs `pallium` and `with-reboot-timer`
+are in the `PATH`. Other files of the repository are not available.
+
+[`shards.json`](integration/shards.json) assigns each test to at least one shard. Each shard gets its own virtual
+machine, in which its tests run one after another. `go test ./test/vm` reports tests that do not belong to any shard.
+
+| Field | Meaning |
+|---|---|
+| `name`, `description` | |
+| `tests` | Regular expression that selects the tests, as in `go test -run` |
+| `user` | `root` or `tester`, an unprivileged user who can use `sudo` without a password |
+| `reboot_timer` | Whether the tests run under the [reboot timer](#the-reboot-timer) |
+| `internet` | Whether the virtual machine can access the internet. The default is `false`. |
+| `cpus`, `memory` | Size of the virtual machine. The default is 2 CPUs and 2048 MiB. |
+| `timeout_seconds` | Time limit with hardware virtualization. The default is 600. Without it, the limit is four times as long. |
+
+Please follow these rules:
+
+- Tests must not depend on external servers. Start the servers that you need in the virtual machine. It has neither a
+  default route nor a DNS server, unless the shard sets `internet`.
+- A test that routes all traffic, or that can interrupt the network of the system in another way, must first call
+  `guard.RequireRebootTimer(t)`. Its shard needs `"reboot_timer": true`.
+- Write files that help to understand a failure, such as packet captures, to `$PALLIUM_TEST_ARTIFACTS`.
+- Do not create another package for integration tests, because the harness compiles only this one. Its function
+  `TestMain` keeps the tests from running outside of a virtual machine.
+
+## The reboot timer
+
+A test that routes all traffic can cut the network connection of a system for good. That is why such tests run under
+`with-reboot-timer`:
+
+1. It checks that the network connections given with `-check` work.
+2. It arms a systemd timer that restarts the system, and confirms that the timer is active. If this is not possible, it
+   refuses to run the test.
+3. It runs the test.
+4. It checks the connections again and cancels the timer only if all of them work.
+
+If the test hangs, if a connection is lost or if `with-reboot-timer` itself is killed, the timer fires. The restart
+removes the interfaces, routes and firewall rules of the test.
+
+```sh
+with-reboot-timer -after 10m -check https://example.com/ -- ./integration.test -test.v
+```
+
+| Exit status | Meaning |
+|---|---|
+| 124 | The timer is still armed, so the system restarts soon |
+| 125 | The test was not started, for example because the timer could not be armed |
+| other | Exit status of the test. The timer is cancelled. |
+
+A check is the URL of a TCP port (`tcp://<host>:<port>`) or of a web server, which may answer with any status.
+
+### Running the tests outside of a virtual machine
+
+The tests refuse to run on any system that is not one of the virtual machines. If you have to run them elsewhere, for
+example to examine a problem with certain hardware, set `PALLIUM_TEST_ALLOW_HOST=1`. The tests still require an armed
+reboot timer, so they need root privileges and systemd:
+
+```sh
+go build -o /tmp/ptest/ ./cmd/pallium ./test/vm/cmd/with-reboot-timer
+go test -c -o /tmp/ptest/ ./test/integration
+cd test/integration
+sudo env PALLIUM_TEST_ALLOW_HOST=1 PATH="/tmp/ptest:$PATH" with-reboot-timer -after 15m \
+    -check https://management.example.com/ -- integration.test -test.v
+```
+
+Choose the check with care: it has to use the connection that you need to control the system, for example the one to its
+management server. An address in the local network can still be reachable when everything else is not. If the timer
+fires, the system restarts without further warning.
+
+## How the virtual machines work
+
+- **Isolation:** QEMU runs with the privileges of the current user. The network exists only within the QEMU process, so
+  the host needs no additional interfaces or routes. The virtual machine can reach neither the host nor the internet,
+  unless the shard sets `internet`. The only exception is the address `10.0.2.100:7`, which accepts connections and
+  discards all data. It shows whether the network of the virtual machine works.
+- **Disk:** Changes are written to a temporary file on top of the disk image. The file is deleted with the virtual
+  machine.
+- **Connection:** The harness uses SSH through a random port on 127.0.0.1. The keys are created together with the disk
+  image. The tests run as a systemd service in the virtual machine, so they continue when the connection is interrupted.
+- **Time limits:** If the test program does not end, the reboot timer, systemd in the virtual machine, the harness and
+  finally the command `timeout`, under which QEMU runs, stop it one after another. The last one works even if the
+  harness hangs. If the harness is killed, QEMU ends as well.
+- **Resources:** Several virtual machines run at the same time if the system has enough free resources. `-j` limits
+  their number further. A virtual machine starts only if its whole memory is free and at least 1 GiB (or 10 % of the
+  memory) remains for other programs. An eighth of the CPUs is left to other programs, too, and QEMU runs with low
+  priority. This also works if several `vmtest` processes with the same cache directory run at the same time.
+
+## Updating the disk image
+
+The disk image is the Ubuntu 24.04 cloud image with all programs that the tests need. cloud-init installs them with
+[`provision.sh`](vm/provision/provision.sh) when the image is created. Everything is pinned:
+
+| What | Where |
+|---|---|
+| Cloud image and programs that are not in Ubuntu (URL and SHA-256 checksum) | [`pins.go`](vm/pins.go) |
+| Date of the package archive snapshot | [`apt-snapshot`](vm/provision/apt-snapshot) |
+| Packages | [`packages.txt`](vm/provision/packages.txt) |
+| Programs that must exist in the end | [`programs.txt`](vm/provision/programs.txt) |
+
+After a change in one of these files, the next run creates a new image. `vmtest image` does the same without running
+tests. If this fails, the logs are in the directory `logs/image-<key>` of the cache.
+
+To update the cloud image, choose a release from <https://cloud-images.ubuntu.com/releases/noble/>, and verify the
+signature before you copy the checksum:
+
+```sh
+release=https://cloud-images.ubuntu.com/releases/noble/release-20261213
+curl -fsSO $release/SHA256SUMS -O $release/SHA256SUMS.gpg
+gpgv --keyring /usr/share/keyrings/ubuntu-cloudimage-keyring.gpg SHA256SUMS.gpg SHA256SUMS
+grep 'server-cloudimg-amd64.img$' SHA256SUMS
+```
+
+The keyring is in the Ubuntu package `ubuntu-keyring`. Set `apt-snapshot` to a time after the release of the image,
+because the packages of the image can be upgraded, but not downgraded.
+
+## Continuous integration
+
+- GitHub's runners for Linux support KVM, but only root may use it at first. This rule allows it for everybody:
+
+  ```sh
+  echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+  sudo udevadm control --reload-rules
+  sudo udevadm trigger --name-match=kvm
+  ```
+
+- Set `PALLIUM_VM_ACCEL=kvm`, so that the job fails instead of becoming slow if KVM does not work.
+- Cache the directory `images` of `$PALLIUM_VM_CACHE` with the output of `vmtest key` as the cache key. The disk image
+  contains an SSH key that is valid only for the virtual machines.
+- `vmtest list -json` prints the names of the shards as a JSON array, for example for a job matrix.
+- Upload the directory given with `vmtest run -logs <directory>` as an artifact.
+
+## Testing the harness
+
+This test starts seven virtual machines and shows that the tests run in them and that the reboot timer works. It breaks
+the network of one virtual machine, lets a test hang in another one, and checks that the timer restarts both. It also
+checks that the timer is cancelled after a successful test, and that no test runs if the timer cannot be armed.
+
+```sh
+go test ./test/vm -vm -v -timeout 1h
+```
+
+`-vm` must come after the package. Run this test after changes in `test/vm`.

@@ -1,0 +1,21 @@
+[
+  {
+    "name": "environment-root",
+    "description": "Namespaces, TUN devices and external programs, as root",
+    "tests": "^TestEnvironment$",
+    "user": "root"
+  },
+  {
+    "name": "environment-user",
+    "description": "Namespaces, TUN devices and external programs, without root privileges",
+    "tests": "^TestEnvironment$",
+    "user": "tester"
+  },
+  {
+    "name": "reboot-timer",
+    "description": "Interruption of the network under the reboot timer",
+    "tests": "^TestInterruptedNetwork$",
+    "user": "root",
+    "reboot_timer": true
+  }
+]

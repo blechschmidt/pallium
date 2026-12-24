@@ -64,7 +64,7 @@ row:
 | INS-02 | Verify the downloaded binary with `gh attestation verify` | `README.md:47` | `.github/workflows/deploy.yml` | – | manual | todo T14 |
 | INS-03 | Install from a clone with `sudo ./install.sh`, which requires root, detects the package manager and asks before each step | `README.md:55`, `install.sh:121` | `install.sh` | – | `integration.TestInstallScript/confirmation` | todo T14 |
 | INS-04 | The installer supports apk, yum, dnf, apt, apt-get, pacman and zypper | `install.sh:129` | `install.sh` | – | `integration.TestInstallScript/package_managers` | todo T14 |
-| INS-05 | The installer adds the external programs for the most common uses ([F52](#findings)) | `README.md:62`, `install.sh:320` | `install.sh` | – | `integration.TestInstallScript/dependencies` | todo T14 |
+| INS-05 | The installer adds the external programs for the most common uses ([F52](#findings), [F54](#findings)) | `README.md:62`, `install.sh:320` | `install.sh` | – | `integration.TestInstallScript/dependencies` | todo T14 |
 | INS-06 | `install.sh --noconfirm` does not ask questions | `install.sh:25` | `install.sh` | – | `integration.TestInstallScript/noconfirm` | todo T14 |
 | INS-07 | `install.sh --dependencies-only` installs only the external programs | `install.sh:22` | `install.sh` | – | `integration.TestInstallScript/dependencies_only` | todo T14 |
 | INS-08 | `install.sh --no-dependencies` installs only pallium | `install.sh:23` | `install.sh` | – | `integration.TestInstallScript/no_dependencies` | todo T14 |
@@ -76,7 +76,7 @@ row:
 | INS-14 | A feature needs only its own external programs, and a missing program causes a clear error | `README.md:75` | `pallium/util.py`, `pallium/slirp.py`, `pallium/sandbox.py`, `pallium/hops/hop.py` | `internal/sysutil` | `TestLookupTool/missing` | todo T04 |
 | INS-15 | Programs from the bundle take precedence over `PATH`, and Tor uses its bundled libraries | `pallium/util.py:534` | `pallium/util.py` | `internal/sysutil` | `TestLookupTool/bundled` | todo T14 |
 | INS-16 | `dist/build.sh` without options builds a standalone binary | `dist/build.sh:11` | `dist/build.sh` | `cmd/pallium` | ci | todo T14 |
-| INS-17 | `dist/build.sh --bundle` adds the external programs and their licenses | `dist/build.sh:9` | `dist/build.sh` | `cmd/pallium` | ci | todo T14 |
+| INS-17 | `dist/build.sh --bundle` adds the external programs and their licenses ([F54](#findings)) | `dist/build.sh:9` | `dist/build.sh` | `cmd/pallium` | ci | todo T14 |
 | INS-18 | `dist/build.sh --dist` builds in a container with an old glibc | `dist/build.sh:5` | `dist/build.sh`, `dist/Dockerfile` | `cmd/pallium` | ci | todo T14 |
 | INS-19 | `dist/build.sh --multiarch` builds for amd64, arm32v7, arm64v8, i386, ppc64le, riscv64 and s390x | `dist/build.sh:7`, `dist/build.sh:132` | `dist/build.sh`, `dist/Vagrantfile` | `cmd/pallium` | ci | todo T14 |
 | INS-20 | `dist/build.sh --novirt` builds for all architectures without a virtual machine | `dist/build.sh:8` | `dist/build.sh` | `cmd/pallium` | ci | todo T14 |
@@ -712,3 +712,4 @@ source. The Python integration tests have not been run.
 | F51 | Most tests in `tests/test_api.py` need a server on the internet, and the CI workflow creates one at DigitalOcean. The code that deletes the server is commented out. | code | Use local servers only. |
 | F52 | According to the README, `install.sh` installs slirp4netns. In fact, it installs slirpnetstack and gVisor. | code | Correct the documentation. |
 | F53 | The section "File System" in `doc/overview.md` consists of a TODO. The properties of the SSH hop, the script, PPP and dummy hops, and most properties of `network` and `sandbox` are undocumented. | code | Document them. |
+| F54 | `install.sh` and `dist/build.sh` cannot download gVisor any more: since the release `20260831.0`, there is no separate file `runsc`, only the archive `gvisor.tar.bz2`. `runsc` needs the programs in its directory `gvisor-bin`. | run | Install the whole archive. |

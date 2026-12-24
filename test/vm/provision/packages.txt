@@ -1,0 +1,51 @@
+# Ubuntu packages in the golden image. Changing this file causes a new image to be built.
+
+# Hops and their servers
+apache2-utils       # htpasswd, for squid
+dante-server
+ocserv
+openconnect
+openssh-client
+openssh-server
+openssl
+openvpn
+ppp
+pppoe               # includes pppoe-server
+squid
+tor
+vpnc-scripts        # used by openconnect
+wireguard-tools
+
+# Networking
+bind9-dnsutils      # dig
+bridge-utils
+conntrack
+curl
+dnsmasq
+ethtool
+iproute2
+iptables
+iputils-ping
+isc-dhcp-client
+netcat-openbsd
+nftables
+slirp4netns
+socat
+tcpdump
+tshark
+
+# GUI and audio
+pulseaudio
+pulseaudio-utils
+x11-apps
+x11-utils
+xauth
+xpra
+xterm
+xvfb
+
+# Diagnostics
+jq
+psmisc
+python3
+strace
