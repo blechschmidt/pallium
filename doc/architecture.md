@@ -202,6 +202,9 @@ host ─────────────────── first set ──�
 - **Order:** The firewall rules exist before the interface, so there is never any traffic without them.
 - **IPv6:** Addresses can be used immediately, because the kernel does not look for duplicates. An interface without an
   IPv6 network has no IPv6 address at all.
+- **Hardware addresses:** pallium creates its interfaces with random addresses instead of leaving the choice to the
+  kernel. Otherwise, udev would replace them a moment later on systems with systemd. If the other end of the link already
+  knew the old address by then, its packets would be lost for several seconds.
 
 ## Network of the host
 

@@ -436,7 +436,7 @@ of the row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| NET-01 | Each hop has its own network namespace. A veth pair connects it to the previous one, which masquerades its traffic ([F63](#findings)) | `README.md:177`, `pallium/profiles.py:449` | `pallium/profiles.py`, `pallium/netns.py` | `internal/netns`, `internal/network` | `integration.TestNetworkSetup/links` | ported T06 |
+| NET-01 | Each hop has its own network namespace. A veth pair connects it to the previous one, which masquerades its traffic ([F63](#findings), [F68](#findings)) | `README.md:177`, `pallium/profiles.py:449` | `pallium/profiles.py`, `pallium/netns.py` | `internal/netns`, `internal/network` | `integration.TestNetworkSetup/links`, `integration.TestBridge/hardware_addresses` | ported T06 |
 | NET-02 | Links use private networks that the host does not use: /28 for IPv4 and /64 for IPv6 | `pallium/util.py:275` | `pallium/util.py` | `internal/network` | `TestPool`, `integration.TestNetworkSetup/forwarding` | ported T06 |
 | NET-03 | IP forwarding is enabled and allowed for the first link ([F46](#findings)) | `pallium/profiles.py:675` | `pallium/profiles.py`, `pallium/sysutil.py` | `internal/network` | `integration.TestNetworkSetup/forwarding` | ported T06 |
 | NET-04 | Services of a hop, such as the SOCKS port of Tor, cannot be reached from the host | `pallium/profiles.py:736` | `pallium/profiles.py` | `internal/network` | `integration.TestNetworkSetup/output_filter` | ported T06 |
@@ -732,3 +732,4 @@ Python tests that need namespaces have not been run.
 | F65 | With the route `0.0.0.0/0` through the bridge, the computer cannot be reached from the internet any more, for example over SSH, because its answers leave through the hops. | code | Send the answers to connections from outside back the same way. |
 | F66 | Packets that another program has marked use the bridge as well. For example, WireGuard on the host marks its own packets to choose their route. | code | Leave marked packets alone. |
 | F67 | A program on the host can use the bridge only for destinations for which the main routing table has a route. IPv6 through the bridge therefore requires an IPv6 connection. | code | Add a routing rule for destinations without a route. |
+| F68 | The first connection through a new link can hang for several seconds. pallium leaves the choice of the hardware addresses to the kernel, and on systems with systemd, udev replaces them a moment later. The other end of the link may still use the old one. | code | Choose the addresses when the interfaces are created. |

@@ -46,6 +46,7 @@ func TestBridge(t *testing.T) {
 	run("route_all_ipv6", thisMachine, testRouteAllIPv6)
 	run("policy_routing", thisMachine, testPolicyRouting)
 	run("reserved_bypass", thisMachine, testReservedBypass)
+	run("hardware_addresses", thisMachine, testHardwareAddresses)
 
 	run("name", client, testBridgeName)
 	run("generated_name", client, testGeneratedName)
@@ -339,6 +340,26 @@ func testReservedBypass(t *testing.T, lab *services.Lab, h host, config chainCon
 	end()
 	if err := connectToBeacon(); err != nil {
 		t.Errorf("the local network does not work after the end of the session: %v", err)
+	}
+}
+
+// testHardwareAddresses checks that udev leaves the interfaces of a session alone. By default, it chooses other addresses
+// for virtual interfaces, no matter whether their first connections already exist.
+func testHardwareAddresses(t *testing.T, _ *services.Lab, h host, config chainConfig) {
+	const addresses = "cd /sys/class/net; grep . kernel/address pallium0/address pallium1/address pallium-br0/address"
+	h.shell(t, "udevadm control --stop-exec-queue; ip link add kernel type dummy")
+	t.Cleanup(func() { h.shell(t, "udevadm control --start-exec-queue; ip link delete kernel") })
+	config.Bridge.Ethernet = &network.EthernetBridge{}
+	startChain(t, h, config)
+	before := h.shell(t, addresses)
+	h.shell(t, "udevadm control --start-exec-queue; udevadm settle")
+
+	difference := compareLines(before, h.shell(t, addresses))
+	if !strings.Contains(difference, "kernel/") {
+		t.Errorf("udev has not replaced the address that the kernel has chosen:\n%s", before)
+	}
+	if strings.Contains(difference, "pallium") {
+		t.Errorf("udev has replaced addresses that the session already used:\n%s", difference)
 	}
 }
 

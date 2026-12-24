@@ -198,7 +198,7 @@ func (e EthernetBridge) examine(handle *netlink.Handle) ([]port, error) {
 // add creates the Ethernet bridge and connects it with its devices and the interface with the given name.
 func (e EthernetBridge) add(handle *netlink.Handle, name string) error {
 	attributes := netlink.NewLinkAttrs()
-	attributes.Name = e.Name
+	attributes.Name, attributes.HardwareAddr = e.Name, newHardwareAddr()
 	bridge := &netlink.Bridge{LinkAttrs: attributes}
 	if err := handle.LinkAdd(bridge); err != nil {
 		return fmt.Errorf("cannot create the Ethernet bridge %s: %w", e.Name, err)

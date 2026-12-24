@@ -1,8 +1,10 @@
 package network
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 
@@ -90,9 +92,10 @@ func (l Link) create() error {
 	return l.Inner.Space.Do(func() error {
 		return withNetlink(func(handle *netlink.Handle) error {
 			attributes := netlink.NewLinkAttrs()
-			attributes.Name = l.Inner.Name
+			attributes.Name, attributes.HardwareAddr = l.Inner.Name, newHardwareAddr()
 			err := handle.LinkAdd(&netlink.Veth{
-				LinkAttrs: attributes, PeerName: l.Outer.Name, PeerNamespace: netlink.NsFd(int(namespace.Fd())),
+				LinkAttrs: attributes, PeerName: l.Outer.Name, PeerHardwareAddr: newHardwareAddr(),
+				PeerNamespace: netlink.NsFd(int(namespace.Fd())),
 			})
 			switch {
 			case errors.Is(err, unix.EEXIST):
@@ -103,6 +106,18 @@ func (l Link) create() error {
 			return nil
 		})
 	})
+}
+
+// newHardwareAddr returns a random address for a virtual interface.
+//
+// The kernel would choose one as well, but on systems with systemd, udev replaces it a moment later. The other end of the
+// link may already know the old address by then. It would send its packets there for several seconds, and the kernel
+// would discard them.
+func newHardwareAddr() net.HardwareAddr {
+	address := make(net.HardwareAddr, 6)
+	rand.Read(address)
+	address[0] = address[0]&^1 | 2 // It belongs to a single interface and has not been assigned by a manufacturer.
+	return address
 }
 
 // explainDuplicate finds out which of the two names is in use.

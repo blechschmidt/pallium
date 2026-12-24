@@ -70,6 +70,21 @@ func TestLinkAddresses(t *testing.T) {
 	}
 }
 
+func TestHardwareAddr(t *testing.T) {
+	const count = 100
+	different := map[string]bool{}
+	for range count {
+		address := newHardwareAddr()
+		if len(address) != 6 || address[0]&3 != 2 {
+			t.Fatalf("%s is not a local address of a single interface", address)
+		}
+		different[address.String()] = true
+	}
+	if len(different) != count {
+		t.Errorf("only %d of %d addresses are different", len(different), count)
+	}
+}
+
 func TestRoutesThrough(t *testing.T) {
 	route := func(destination, gateway string, index int) netlink.Route {
 		r := netlink.Route{
