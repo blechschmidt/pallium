@@ -312,13 +312,13 @@ func TestHardTimeout(t *testing.T) {
 // QEMU must also end if the harness is killed and cannot clean up.
 func TestKilledHarness(t *testing.T) {
 	requireMachines(t)
-	const env = "PALLIUM_VM_TEST_CHILD"
-	if os.Getenv(env) != "" {
+	const env = "PALLIUM_VM_TEST_LOG_DIR"
+	if logDir := os.Getenv(env); logDir != "" {
 		h, err := NewHarness(t.Logf)
 		if err != nil {
 			t.Fatal(err)
 		}
-		m, err := startEmptyMachine(t.Context(), h, t.TempDir(), time.Hour)
+		m, err := startEmptyMachine(t.Context(), h, logDir, time.Hour)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -327,7 +327,7 @@ func TestKilledHarness(t *testing.T) {
 	}
 
 	cmd := exec.Command("/proc/self/exe", "-test.run=^TestKilledHarness$", "-vm")
-	cmd.Env = append(os.Environ(), env+"=1")
+	cmd.Env = append(os.Environ(), env+"="+t.TempDir())
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
