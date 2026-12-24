@@ -14,8 +14,32 @@
   {
     "name": "cli-root",
     "description": "Command line, as root",
-    "tests": "^TestSetuid$",
+    "tests": "^(TestSetuid|TestInternalCommands)$",
     "user": "root"
+  },
+  {
+    "name": "namespaces-root",
+    "description": "Namespaces, mounts, programs, terminals and joining sessions, as root",
+    "tests": "^(TestNamespaces|TestNetworkAccess|TestMounts|TestRootMount|TestResolvConfOverlay|TestCreateCancelled|TestPrivileged|TestPrograms|TestJoin|TestTerminal|TestSignals)$",
+    "user": "root"
+  },
+  {
+    "name": "namespaces-user",
+    "description": "The same without root privileges, and restrictions of user namespaces",
+    "tests": "^(TestNamespaces|TestNetworkAccess|TestMounts|TestRootMount|TestResolvConfOverlay|TestCreateCancelled|TestUnprivileged|TestPrograms|TestJoin|TestTerminal|TestSignals|TestExecutable|TestRestrictions)$",
+    "user": "tester"
+  },
+  {
+    "name": "cleanup-root",
+    "description": "What remains after the end of a session, as root",
+    "tests": "^(TestSnapshot|TestCleanup)$",
+    "user": "root"
+  },
+  {
+    "name": "cleanup-user",
+    "description": "What remains after the end of a session, without root privileges",
+    "tests": "^(TestSnapshot|TestCleanup)$",
+    "user": "tester"
   },
   {
     "name": "reboot-timer",

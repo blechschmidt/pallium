@@ -29,14 +29,14 @@ Sections: [Installation and distribution](#installation-and-distribution),
 |---|---|---|
 | todo | | Not ported yet. |
 | stub | | Not ported yet, and incomplete or broken in the Python version, too. The step either implements the behavior or drops it. |
-| ported | | Implemented in Go, but the test does not exist or does not pass yet. |
+| ported | | Implemented in Go, but the program does not use it yet, or a test does not exist or does not pass yet. |
 | pass | yes | Implemented in Go, and the test passes. |
 | substituted | yes | The test passes, but uses a stand-in for a program or service. |
 | skipped | yes | Implemented in Go, but cannot be tested. |
 | dropped | yes | Deliberately not ported. |
 
-The last three need an explanation below the table. "todo" and "stub" are followed by the step that takes care of the
-row:
+The last three need an explanation below the table. "todo", "stub" and "ported" are followed by the step that takes care
+of the row:
 
 | Step | Content |
 |---|---|
@@ -73,7 +73,7 @@ row:
 | INS-11 | The installer adds a Tor profile at `/etc/pallium/profiles/tor.json` that only root can read | `install.sh:222` | `install.sh` | – | `integration.TestInstallScript/default_profile` | todo T14 |
 | INS-12 | Install manually without root: `pip install .`, in Go `go install` | `README.md:66` | `setup.py` | `cmd/pallium` | ci | todo T14 |
 | INS-13 | An installation as root adds the Bash completion and `/etc/pallium/profiles` | `setup.py:14` | `setup.py` | – | `integration.TestInstallScript/completion` | todo T14 |
-| INS-14 | A feature needs only its own external programs, and a missing program causes a clear error | `README.md:75` | `pallium/util.py`, `pallium/slirp.py`, `pallium/sandbox.py`, `pallium/hops/hop.py` | `internal/sysutil` | `TestLookupTool/missing` | todo T04 |
+| INS-14 | A feature needs only its own external programs, and a missing program causes a clear error | `README.md:75` | `pallium/util.py`, `pallium/slirp.py`, `pallium/sandbox.py`, `pallium/hops/hop.py` | `internal/sysutil` | `TestLookupTool/missing`, `integration.TestSlirp/missing_program` | ported T07 |
 | INS-15 | Programs from the bundle take precedence over `PATH`, and Tor uses its bundled libraries | `pallium/util.py:534` | `pallium/util.py` | `internal/sysutil` | `TestLookupTool/bundled` | todo T14 |
 | INS-16 | `dist/build.sh` without options builds a standalone binary | `dist/build.sh:11` | `dist/build.sh` | `cmd/pallium` | ci | todo T14 |
 | INS-17 | `dist/build.sh --bundle` adds the external programs and their licenses ([F54](#findings)) | `dist/build.sh:9` | `dist/build.sh` | `cmd/pallium` | ci | todo T14 |
@@ -103,11 +103,11 @@ row:
 | PRF-13 | Session directory with `pid`, `mounts`, `state` and `netns/{fds,etc,pids}`, all with restricted permissions | `pallium/profiles.py:640` | `pallium/profiles.py` | `internal/session` | `TestSessionFiles` | todo T06 |
 | PRF-14 | pallium refuses to run as a set-user-ID program and exits with 1 | `README.md:272`, `pallium/cmd.py:287` | `pallium/security.py`, `pallium/cmd.py` | `internal/security` | `TestIsSetuid`, `integration.TestSetuid` | pass |
 | PRF-15 | Under `sudo`, the real user comes from `SUDO_UID` and `SUDO_GID` | `pallium/security.py:25` | `pallium/security.py` | `internal/security` | `TestRealUser` | pass |
-| PRF-16 | pallium works without root privileges | `README.md:11`, `doc/FAQ.md:17` | `pallium/netns.py`, `pallium/sandbox.py` | `internal/netns` | `integration.TestUnprivileged/run` | todo T04 |
+| PRF-16 | pallium works without root privileges | `README.md:11`, `doc/FAQ.md:17` | `pallium/netns.py`, `pallium/sandbox.py` | `internal/netns`, `internal/supervisor` | `integration.TestUnprivileged/run` | ported T06 |
 | PRF-17 | Expected errors print `Error: <message>` and exit with 1 ([F12](#findings)) | `pallium/cmd.py:365` | `pallium/cmd.py`, `pallium/exceptions.py` | `internal/cli` | `TestMain/user_error` | todo T06 |
-| PRF-18 | `paths` in `/etc/pallium/global.json` overrides the location of external programs. The file must belong to root and must not be writable by others | `pallium/util.py:584` | `pallium/util.py` | `internal/config`, `internal/sysutil` | `TestGlobalConfig`, `TestLookupTool/global_config` | todo T04 |
-| PRF-19 | Temporary files are kept in a directory that is removed on exit | `pallium/util.py:466` | `pallium/util.py` | `internal/sysutil` | `TestTempDir` | todo T04 |
-| PRF-20 | Everything is cleaned up after a normal exit, `SIGINT`, `SIGTERM` and a failed setup ([F46](#findings)) | `pallium/onexit.py:27`, `pallium/profiles.py:1277` | `pallium/onexit.py`, `pallium/profiles.py` | `internal/sysutil`, `internal/session` | `integration.TestCleanup` | todo T04 |
+| PRF-18 | `paths` in `/etc/pallium/global.json` overrides the location of external programs. The file must belong to root and must not be writable by others | `pallium/util.py:584` | `pallium/util.py` | `internal/config`, `internal/sysutil` | `TestGlobalConfig`, `TestLookupTool/global_config`, `integration.TestSlirp/global_config` | ported T07 |
+| PRF-19 | Temporary files are kept in a directory that is removed on exit | `pallium/util.py:466` | `pallium/util.py` | `internal/sysutil` | `TestTempDir`, `integration.TestCleanup` | ported T06 |
+| PRF-20 | Everything is cleaned up after a normal exit, `SIGINT`, `SIGTERM` and a failed setup ([F46](#findings)) | `pallium/onexit.py:27`, `pallium/profiles.py:1277` | `pallium/onexit.py`, `pallium/profiles.py` | `internal/sysutil`, `internal/netns`, `internal/supervisor`, `internal/session` | `integration.TestCleanup` | ported T06 |
 | PRF-21 | By default, only the network is isolated. Host files and the X11 socket stay available | `README.md:282`, `doc/examples.md:129` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestDefaultIsolation` | todo T10 |
 | PRF-22 | With `Profile.debug`, `tcpdump` records the traffic of every interface | `pallium/debugging.py:17` | `pallium/debugging.py`, `pallium/profiles.py` | `internal/session` | `integration.TestDebugCapture` | todo T06 |
 | PRF-23 | Other systems than Linux are rejected | `pallium/cmd.py:355` | `pallium/cmd.py` | `cmd/pallium` | ci | todo T06 |
@@ -441,7 +441,7 @@ row:
 | NET-03 | IP forwarding is enabled and allowed for the first link ([F46](#findings)) | `pallium/profiles.py:675` | `pallium/profiles.py`, `pallium/sysutil.py` | `internal/nft` | `integration.TestNetworkSetup/forwarding` | todo T05 |
 | NET-04 | Services of a hop, such as the SOCKS port of Tor, cannot be reached from the host | `pallium/profiles.py:736` | `pallium/profiles.py` | `internal/nft` | `integration.TestNetworkSetup/output_filter` | todo T05 |
 | NET-05 | No traffic and no DNS query leaves the host outside the chain | `README.md:14` | `pallium/profiles.py` | `internal/session` | `integration.TestLeaks` | todo T13 |
-| NET-06 | Each namespace has its own overlay on `/etc`, so that changes to `resolv.conf` do not affect the host | `pallium/filesystem.py:11`, `pallium/netns.py:343` | `pallium/filesystem.py`, `pallium/netns.py` | `internal/netns` | `integration.TestResolvConfOverlay` | todo T04 |
+| NET-06 | Each namespace has its own overlay on `/etc`, so that changes to `resolv.conf` do not affect the host | `pallium/filesystem.py:11`, `pallium/netns.py:343` | `pallium/filesystem.py`, `pallium/netns.py` | `internal/netns` | `integration.TestResolvConfOverlay` | ported T06 |
 | NET-07 | Checksum offloading is disabled for veth pairs, because it breaks DHCP | `pallium/profiles.py:477` | `pallium/profiles.py` | `internal/netns` | `integration.TestNetworkSetup/checksum_offloading` | todo T05 |
 | NET-08 | Applications without root can use `ping` | `pallium/sysutil.py:252`, `pallium/profiles.py:1215` | `pallium/sysutil.py`, `pallium/profiles.py` | `internal/netns` | `integration.TestUnprivileged/ping` | todo T07 |
 | NET-09 | IPv6 is offered only if the host has a default route for it | `pallium/runtime.py:26`, `pallium/util.py:259` | `pallium/runtime.py`, `pallium/util.py` | `internal/netns` | `TestHasDefaultRoute` | todo T07 |
@@ -606,7 +606,7 @@ Where the code of each file goes, and in which step.
 | `pallium/dhcp.py` | `internal/dhcp` | T05 |  |
 | `pallium/dnsproxy.py` | `internal/dns` | T08 |  |
 | `pallium/exceptions.py` | `internal/config` | T03 | Go errors need no common class. Each package defines its own ones |
-| `pallium/filesystem.py` | `internal/netns` | T04 |  |
+| `pallium/filesystem.py` | `internal/netns` | T04 | The overlay on `/etc` |
 | `pallium/graphics.py` | `internal/gui` | T11 |  |
 | `pallium/gvisor-init/main.c` | `internal/sandbox` | T10 |  |
 | `pallium/gvisor-init/Makefile` | – | T10 | Needed only while the C version exists |
@@ -623,19 +623,19 @@ Where the code of each file goes, and in which step.
 | `pallium/hops/ssh.py` | `internal/hops` | T08 |  |
 | `pallium/hops/tor.py` | `internal/hops` | T08 |  |
 | `pallium/hops/wireguard.py` | `internal/hops` | T09 |  |
-| `pallium/netns.py` | `internal/netns` | T04 |  |
+| `pallium/netns.py` | `internal/netns`, `internal/reexec`, `internal/ipc`, `internal/supervisor` | T04 | A Go process cannot enter other namespaces. [`architecture.md`](architecture.md) describes the replacement |
 | `pallium/nft/__init__.py` | – | T05 | Empty |
 | `pallium/nft/constants.py` | `internal/nft` | T05 |  |
 | `pallium/nft/datatypes.py` | `internal/nft` | T05 |  |
 | `pallium/nftables.py` | `internal/nft` | T05 |  |
-| `pallium/onexit.py` | `internal/sysutil` | T04 |  |
+| `pallium/onexit.py` | `internal/sysutil` | T04 | Functions for the cleanup belong to a session, not to the process |
 | `pallium/profiles.py` | `internal/session`, `internal/config`, `internal/netns`, `internal/nft` | T03, T05, T06 | Profile loading, network setup, session lifecycle |
 | `pallium/resolvconf.py` | `internal/dns` | T04 |  |
 | `pallium/runtime.py` | `internal/config`, `internal/netns` | T03, T07 | Directories first, then the detection of IPv6 |
 | `pallium/sandbox.py` | `internal/sandbox`, `internal/config` | T03, T10 | Parsing first, then the sandbox itself |
 | `pallium/security.py` | `internal/security` | T03 |  |
 | `pallium/slirp.py` | `internal/slirp` | T07 |  |
-| `pallium/sysutil.py` | `internal/sysutil` | T04 |  |
+| `pallium/sysutil.py` | `internal/sysutil`, `internal/netns`, `internal/ipc` | T04 | The standard library and `golang.org/x/sys/unix` replace the calls of the C library |
 | `pallium/tor.py` | `internal/hops` | T08 | Client for the control protocol of Tor |
 | `pallium/typeinfo.py` | – | T03 | Replaced by the types of `net/netip` |
 | `pallium/util.py` | `internal/sysutil`, `internal/netns`, `internal/netaddr`, `internal/config` | T03, T04, T05 | Processes, address pools, parsing of addresses, `global.json` |

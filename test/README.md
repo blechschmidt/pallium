@@ -90,6 +90,15 @@ Please follow these rules:
 - Do not create another package for integration tests, because the harness compiles only this one. Its function
   `TestMain` keeps the tests from running outside of a virtual machine.
 
+These functions help to test code that uses namespaces, see [`doc/architecture.md`](../doc/architecture.md):
+
+| Function | Purpose |
+|---|---|
+| `asSupervisor` | Runs the test as root in a user namespace if it does not have root privileges, so that it can create sets of namespaces with `createSet` |
+| `startSession` | Starts a small session with two connected sets of namespaces, in which the test can run programs with `run` and `shell` |
+| `startFrontEnd` | Does the same in a separate process, which can get signals and use a terminal |
+| `newLeakCheck` | Compares the processes, namespaces, mounts, network interfaces and files before and after a session |
+
 ## The reboot timer
 
 A test that routes all traffic can cut the network connection of a system for good. That is why such tests run under

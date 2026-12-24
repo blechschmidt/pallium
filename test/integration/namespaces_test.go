@@ -1,0 +1,528 @@
+package integration
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/blechschmidt/pallium/internal/dns"
+	"github.com/blechschmidt/pallium/internal/netns"
+	"github.com/blechschmidt/pallium/internal/sysutil"
+)
+
+// namespaceOf returns the identity of a namespace. The process can also be self or thread-self.
+func namespaceOf(process any, kind string) (string, error) {
+	return os.Readlink(fmt.Sprintf("/proc/%v/ns/%s", process, kind))
+}
+
+// TestNamespaces checks that a set of namespaces is separate from the system and from other sets.
+func TestNamespaces(t *testing.T) {
+	if !asSupervisor(t) {
+		return
+	}
+	hostName, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := createSet(t, netns.Config{Hostname: "pallium-test"})
+	other := createSet(t, netns.Config{})
+
+	t.Run("separate", func(t *testing.T) {
+		kinds := []string{"ipc", "mnt", "net", "pid", "uts"}
+		if !privileged() {
+			kinds = append(kinds, "user")
+		}
+		for _, kind := range kinds {
+			found := make(map[string]bool)
+			for _, process := range []any{"self", set.PID(), other.PID()} {
+				namespace, err := namespaceOf(process, kind)
+				if err != nil {
+					t.Fatal(err)
+				}
+				found[namespace] = true
+			}
+			if len(found) != 3 {
+				t.Errorf("%s: got %v, want three different namespaces", kind, found)
+			}
+		}
+	})
+
+	t.Run("processes", func(t *testing.T) {
+		// Only the init process and the shell itself exist.
+		if out := shell(t, set.Start, `echo /proc/[0-9]*; echo "/proc/1 /proc/$$"`); len(strings.Split(out, "\n")) != 2 ||
+			strings.Split(out, "\n")[0] != strings.Split(out, "\n")[1] {
+			t.Errorf("got the processes %s", out)
+		}
+	})
+
+	t.Run("host name", func(t *testing.T) {
+		if got := shell(t, set.Start, "hostname"); got != "pallium-test" {
+			t.Errorf("got the name %q in the first set", got)
+		}
+		if got := shell(t, other.Start, "hostname; hostname changed; hostname"); got != hostName+"\nchanged" {
+			t.Errorf("got the names %q in the second set", got)
+		}
+		if got, err := os.Hostname(); err != nil || got != hostName {
+			t.Errorf("the name of the system is now %q (%v), want %q", got, err, hostName)
+		}
+	})
+
+	t.Run("loopback", func(t *testing.T) {
+		links := strings.Split(shell(t, set.Start, "ip -brief link"), "\n")
+		if len(links) != 1 || !strings.HasPrefix(links[0], "lo ") || !strings.Contains(links[0], ",UP") {
+			t.Errorf("got the interfaces %q, want only an active loopback interface", links)
+		}
+		shell(t, set.Start, "ping -c 1 -W 10 127.0.0.1")
+	})
+
+	t.Run("signals", func(t *testing.T) {
+		// A program must not be able to end the whole set by accident. The kernel protects the init process only from the
+		// signals that it does not handle.
+		script := `for signal in $(seq 1 64); do env kill -"$signal" 1 || true; done; sleep 0.5; test -d /proc/1/ns`
+		if out, status := run(t, set.Start, netns.Program{Args: []string{"sh", "-c", script}}); status != 0 {
+			t.Errorf("got the status %d: %s", status, out)
+		}
+		shell(t, set.Start, "true")
+	})
+
+	t.Run("ended", func(t *testing.T) {
+		short := createSet(t, netns.Config{})
+		init := short.PID()
+		if err := short.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(fmt.Sprint("/proc/", init)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the init process still exists (%v)", err)
+		}
+		if process, err := short.Start(t.Context(), netns.Program{Args: []string{"true"}}); err == nil {
+			process.Close()
+			t.Error("a program could be started after the end")
+		}
+		if err := short.Do(func() error { return nil }); err == nil {
+			t.Error("the network can still be used after the end")
+		}
+	})
+}
+
+// TestNetworkAccess uses the networks of two sets from the process that has created them.
+func TestNetworkAccess(t *testing.T) {
+	if !asSupervisor(t) {
+		return
+	}
+	sets := []*netns.Namespace{createSet(t, netns.Config{}), createSet(t, netns.Config{})}
+	own, err := namespaceOf("self", "net")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("threads", func(t *testing.T) {
+		var group sync.WaitGroup
+		for i := range 100 {
+			set := sets[i%2]
+			group.Go(func() {
+				want, err := namespaceOf(set.PID(), "net")
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				err = set.Do(func() error {
+					if got, err := namespaceOf("thread-self", "net"); err != nil || got != want {
+						return fmt.Errorf("the thread is in %s (%v), want %s", got, err, want)
+					}
+					return nil
+				})
+				if err != nil {
+					t.Error(err)
+				}
+				if got, err := namespaceOf("thread-self", "net"); err != nil || got != own {
+					t.Errorf("another thread is in %s (%v), want %s", got, err, own)
+				}
+			})
+		}
+		group.Wait()
+		eventually(t, func() error { // The threads end shortly after the functions.
+			links, err := filepath.Glob("/proc/self/task/*/ns/net")
+			if err != nil {
+				return err
+			}
+			for _, link := range links {
+				if namespace, err := os.Readlink(link); err == nil && namespace != own {
+					return fmt.Errorf("a thread has remained in %s", namespace)
+				}
+			}
+			return nil
+		})
+	})
+
+	t.Run("kernel parameters", func(t *testing.T) {
+		const name = "net/ipv4/ip_forward"
+		before, err := sysutil.ReadSysctl(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sets[0].Do(func() error { return sysutil.WriteSysctl(name, "1") }); err != nil {
+			t.Fatal(err)
+		}
+		for i, want := range []string{"1", "0"} {
+			if got := shell(t, sets[i].Start, "cat /proc/sys/"+name); got != want {
+				t.Errorf("got %s=%s in set %d, want %s", name, got, i, want)
+			}
+		}
+		if after, err := sysutil.ReadSysctl(name); err != nil || after != before {
+			t.Errorf("the parameter of the system has changed from %s to %s (%v)", before, after, err)
+		}
+	})
+
+	t.Run("sockets", func(t *testing.T) {
+		if err := connectSets(sets[0], sets[1]); err != nil {
+			t.Fatal(err)
+		}
+		var listener net.Listener
+		err := sets[1].Do(func() (err error) {
+			listener, err = net.Listen("tcp", net.JoinHostPort(secondAddress, "7"))
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		go func() {
+			if conn, err := listener.Accept(); err == nil {
+				fmt.Fprint(conn, greeting)
+				conn.Close()
+			}
+		}()
+		var conn net.Conn
+		err = sets[0].Do(func() (err error) {
+			conn, err = net.Dial("tcp", net.JoinHostPort(secondAddress, "7"))
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if got, err := io.ReadAll(conn); err != nil || string(got) != greeting {
+			t.Errorf("got %q (%v), want %q", got, err, greeting)
+		}
+		if conn, err := net.Dial("tcp", net.JoinHostPort(secondAddress, "7")); err == nil {
+			conn.Close()
+			t.Error("the server can be reached from the network of the system")
+		}
+	})
+}
+
+// mountsOfSystem returns the mounts in the mount namespace of the current process.
+func mountsOfSystem(t *testing.T) string {
+	t.Helper()
+	content, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(content)
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkFile(t *testing.T, path, want string) {
+	t.Helper()
+	if content, err := os.ReadFile(path); err != nil || string(content) != want {
+		t.Errorf("%s contains %q (%v), want %q", path, content, err, want)
+	}
+}
+
+// expectOutput runs a script as root in a set of namespaces and compares its output.
+func expectOutput(t *testing.T, start starter, script, want string) {
+	t.Helper()
+	if got := shell(t, start, script); got != want {
+		t.Errorf("the script %q has written %q, want %q", script, got, want)
+	}
+}
+
+func TestMounts(t *testing.T) {
+	if !asSupervisor(t) {
+		return
+	}
+	before := mountsOfSystem(t)
+	directory, runtime := t.TempDir(), runtimeDirectory(t)
+	writeFile(t, directory+"/source/file", "content")
+	writeFile(t, directory+"/single", "single file")
+	writeFile(t, runtime+"/session/shared", "shared")
+	set := createSet(t, netns.Config{
+		RuntimeDir: runtime,
+		Mounts: []netns.Mount{
+			{Target: "/mnt", Type: "tmpfs", Flags: unix.MS_NOEXEC | unix.MS_NOSUID, Options: map[string]string{"size": "1m", "mode": "0711"}},
+			{Source: directory + "/source", Target: "/mnt/new/directory"},
+			{Source: directory + "/single", Target: "/mnt/new/file"},
+			{Source: "/dev/null", Target: "/mnt/null"},
+			{Source: "/", Target: "/mnt/root"},
+			// The next two mounts hide the sources of others.
+			{Source: "scratch", Target: directory, Type: "tmpfs"},
+			{Source: directory + "/source", Target: "/mnt/hidden"},
+			{Source: runtime + "/session", Target: "/mnt/session"},
+		},
+	})
+
+	t.Run("bind", func(t *testing.T) {
+		expectOutput(t, set.Start, "cat /mnt/new/directory/file /mnt/new/file /mnt/null", "contentsingle file")
+		shell(t, set.Start, "echo changed > /mnt/new/directory/file; echo new > /mnt/new/directory/new")
+		checkFile(t, directory+"/source/file", "changed\n")
+		checkFile(t, directory+"/source/new", "new\n")
+	})
+	t.Run("recursive", func(t *testing.T) {
+		expectOutput(t, set.Start, "stat --file-system --format %T /mnt/root/dev", "tmpfs")
+		shell(t, set.Start, "echo x > /mnt/root/dev/null")
+	})
+	t.Run("tmpfs", func(t *testing.T) {
+		expectOutput(t, set.Start, "stat --file-system --format %T /mnt; stat --format %a /mnt; df --output=size -k /mnt | tail -n 1 | tr -d ' '",
+			"tmpfs\n711\n1024")
+		if out, status := run(t, set.Start, netns.Program{Args: []string{"sh", "-c", "cp /bin/true /mnt/program && /mnt/program"}}); status != 126 {
+			t.Errorf("got the status %d in a file system without programs, want 126: %s", status, out)
+		}
+	})
+	t.Run("hidden sources", func(t *testing.T) {
+		expectOutput(t, set.Start, "ls -A "+directory+"; ls -A "+runtime+"; cat /mnt/hidden/file /mnt/session/shared", "changed\nshared")
+	})
+	t.Run("later", func(t *testing.T) {
+		process, err := set.Start(t.Context(), netns.Program{Args: []string{"sh", "-c", "until [ -e /mnt/later/file ]; do sleep 0.1; done"}, Env: os.Environ()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer process.Close()
+		err = set.Mount(t.Context(), []netns.Mount{{Target: "/mnt/later", Type: "tmpfs"}, {Source: "/etc/hostname", Target: "/mnt/later/file"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status, err := process.Wait(); err != nil || status != 0 {
+			t.Errorf("the program that was already running got the status %d (%v)", status, err)
+		}
+		// An error affects neither the set nor the connection to it.
+		if err := set.Mount(t.Context(), []netns.Mount{{Source: "/nonexistent", Target: "/mnt/x"}}); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("got the error %v for a missing source", err)
+		}
+		expectOutput(t, set.Start, "ls -d /mnt/x 2> /dev/null || echo missing", "missing")
+	})
+	t.Run("missing source", func(t *testing.T) {
+		set, err := netns.Create(t.Context(), netns.Config{
+			UserNamespace: !privileged(), Mounts: []netns.Mount{{Source: "/nonexistent", Target: "/mnt"}},
+		})
+		if err == nil {
+			set.Close()
+		}
+		if want := "cannot create the namespaces: cannot mount /nonexistent at /mnt: open /nonexistent: no such file or directory"; err == nil ||
+			err.Error() != want {
+			t.Errorf("got the error %v, want %s", err, want)
+		}
+	})
+
+	if after := mountsOfSystem(t); after != before {
+		t.Errorf("the mounts of the system have changed from\n%s\nto\n%s", before, after)
+	}
+	if entries, err := os.ReadDir("/mnt"); err != nil || len(entries) > 0 {
+		t.Errorf("/mnt of the system contains %v (%v)", entries, err)
+	}
+	checkFile(t, runtime+"/session/shared", "shared")
+}
+
+// TestRootMount replaces the whole root directory.
+func TestRootMount(t *testing.T) {
+	if !asSupervisor(t) {
+		return
+	}
+	runtime := runtimeDirectory(t)
+	writeFile(t, runtime+"/state", "secret")
+	set := createSet(t, netns.Config{
+		EtcDir:     t.TempDir(),
+		RuntimeDir: runtime,
+		Files:      map[string][]byte{dns.ResolvConfPath: []byte("nameserver 192.0.2.1\n")},
+		Mounts: []netns.Mount{
+			{Target: "/", Type: "tmpfs"},
+			{Source: "/usr", Target: "/usr"},
+			{Source: "/usr/bin", Target: "/bin"},
+			{Source: "/usr/lib", Target: "/lib"},
+			{Source: "/usr/lib64", Target: "/lib64"},
+			{Source: "/etc", Target: "/etc"},
+			{Target: "/tmp", Type: "tmpfs"},
+			{Source: filepath.Dir(runtime), Target: "/runtime"},
+			{Source: runtime, Target: "/state"},
+		},
+	})
+	expectOutput(t, set.Start, "echo /*; pwd", "/bin /etc /lib /lib64 /proc /runtime /state /tmp /usr\n/")
+	// The state of the sessions remains hidden in every place.
+	expectOutput(t, set.Start, "ls -A /state /runtime/"+filepath.Base(runtime), "/runtime/"+filepath.Base(runtime)+":\n\n/state:")
+	// The set still has its own /etc.
+	expectOutput(t, set.Start, "cat /etc/resolv.conf", "nameserver 192.0.2.1")
+	// The old root directory cannot be reached, neither through the init process nor through a mount.
+	expectOutput(t, set.Start, "cd /proc/1/root; echo *; cd /proc/1/cwd; echo *", "bin etc lib lib64 proc runtime state tmp usr\nbin etc lib lib64 proc runtime state tmp usr")
+	expectOutput(t, set.Start, "cut -d ' ' -f 5 /proc/self/mountinfo | grep -E '^/(|proc|run|boot|dev)$' | sort | uniq -c | tr -s ' '",
+		"1 /\n 1 /proc")
+	// Mounts are still possible.
+	if err := set.Mount(t.Context(), []netns.Mount{{Source: "/usr/share", Target: "/share"}}); err != nil {
+		t.Error(err)
+	}
+	expectOutput(t, set.Start, "ls -d /share/doc", "/share/doc")
+}
+
+// describeTree lists the files below a directory with everything that a program could change.
+func describeTree(t *testing.T, directory string) string {
+	t.Helper()
+	var result strings.Builder
+	err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrPermission) { // Without root privileges, some directories cannot be read, and so not be changed.
+			fmt.Fprintln(&result, path, "is not accessible")
+			return nil
+		} else if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		target, _ := os.Readlink(path)
+		fmt.Fprintln(&result, path, info.Mode(), info.Size(), info.ModTime(), target)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result.String()
+}
+
+// TestResolvConfOverlay checks that each set has its own /etc, and that nothing that happens there affects the system.
+func TestResolvConfOverlay(t *testing.T) {
+	if !asSupervisor(t) {
+		return
+	}
+	// On this system, the file is a link to another one outside of /etc, which must not change either.
+	target, err := filepath.EvalSymlinks(dns.ResolvConfPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target == dns.ResolvConfPath {
+		t.Fatalf("%s is not a link, so the test cannot show that the link is not followed", target)
+	}
+	content, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := describeTree(t, "/etc")
+
+	// The characters have a special meaning in the options of an overlay.
+	directory := t.TempDir() + `/a b,c:d\e`
+	var sets []*netns.Namespace
+	for _, name := range []string{"first", "second", "third"} {
+		config := netns.Config{EtcDir: filepath.Join(directory, name)}
+		if err := os.MkdirAll(config.EtcDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if name != "third" {
+			config.Files = map[string][]byte{dns.ResolvConfPath: []byte("# " + name + "\n"), "/etc/new/file": []byte("new")}
+		}
+		sets = append(sets, createSet(t, config))
+	}
+	for i, want := range []string{"# first", "# second", strings.TrimSpace(string(content))} {
+		expectOutput(t, sets[i].Start, "cat /etc/resolv.conf", want)
+	}
+	expectOutput(t, sets[0].Start, "cat /etc/new/file; cat /etc/passwd | wc -l; stat --format '%a %F' /etc /etc/resolv.conf",
+		"new"+shell(t, sets[2].Start, "wc -l < /etc/passwd")+"\n755 directory\n644 regular file")
+	expectOutput(t, sets[2].Start, "ls -d /etc/new 2> /dev/null || echo missing", "missing")
+
+	t.Run("replace", func(t *testing.T) {
+		if err := sets[0].ReplaceFiles(t.Context(), map[string][]byte{dns.ResolvConfPath: []byte("# replaced\n")}); err != nil {
+			t.Fatal(err)
+		}
+		for i, want := range []string{"# replaced", "# second"} {
+			expectOutput(t, sets[i].Start, "cat /etc/resolv.conf", want)
+		}
+		if err := sets[0].ReplaceFiles(t.Context(), map[string][]byte{"/usr/file": nil}); err == nil {
+			t.Error("a file outside of /etc could be replaced")
+		}
+		expectOutput(t, sets[0].Start, "ls -A /etc | grep pallium || echo none", "none") // no temporary files
+	})
+	t.Run("changes by programs", func(t *testing.T) {
+		shell(t, sets[1].Start, "echo '# changed' > /etc/resolv.conf; rm /etc/hosts; mkdir /etc/hosts; echo x > /etc/hosts/x; ln -s /tmp /etc/link")
+		expectOutput(t, sets[1].Start, "cat /etc/resolv.conf /etc/hosts/x", "# changed\nx")
+		expectOutput(t, sets[0].Start, "cat /etc/resolv.conf; test -f /etc/hosts", "# replaced")
+	})
+	if privileged() {
+		t.Run("changes by the system", func(t *testing.T) {
+			// Programs like NetworkManager replace the file. This must not have an effect on the sets, unlike with a bind mount.
+			old := dns.ResolvConfPath + ".old"
+			if err := os.Rename(dns.ResolvConfPath, old); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := os.Rename(old, dns.ResolvConfPath); err != nil {
+					t.Error(err)
+				}
+			}()
+			writeFile(t, dns.ResolvConfPath, "# system\n")
+			expectOutput(t, sets[0].Start, "cat /etc/resolv.conf", "# replaced")
+		})
+		// The renaming has changed the time of the directory itself.
+		_, before, _ = strings.Cut(before, "\n")
+	}
+
+	for _, set := range sets {
+		if err := set.Close(); err != nil {
+			t.Error(err)
+		}
+	}
+	if after := describeTree(t, "/etc"); !strings.HasSuffix(after, before) {
+		t.Errorf("/etc of the system has changed from\n%s\nto\n%s", before, after)
+	}
+	checkFile(t, target, string(content))
+	entries, err := filepath.Glob(strings.ReplaceAll(directory, `\`, `\\`) + "/*/*")
+	if err != nil || len(entries) > 0 {
+		t.Errorf("the overlays have left %v behind (%v)", entries, err)
+	}
+}
+
+// TestCreateCancelled cancels the creation of a set at different times.
+func TestCreateCancelled(t *testing.T) {
+	if !asSupervisor(t) {
+		return
+	}
+	cancelled := 0
+	directory := t.TempDir()
+	for i := range 20 {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Duration(i)*20*time.Millisecond)
+		set, err := netns.Create(ctx, netns.Config{UserNamespace: !privileged(), EtcDir: directory})
+		cancel()
+		switch {
+		case err == nil:
+			if err := set.Close(); err != nil {
+				t.Error(err)
+			}
+		case errors.Is(err, context.DeadlineExceeded):
+			cancelled++
+		default:
+			t.Errorf("got the error %v", err)
+		}
+		if entries, err := os.ReadDir(directory); err != nil || len(entries) > 0 {
+			t.Fatalf("the directory still contains %v (%v)", entries, err)
+		}
+	}
+	t.Logf("%d attempts were cancelled", cancelled)
+	if cancelled == 0 {
+		t.Error("no attempt was cancelled")
+	}
+}
