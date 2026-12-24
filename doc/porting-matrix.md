@@ -99,7 +99,7 @@ of the row:
 | PRF-09 | Running a profile again without `--new-session` is an error ([F22](#findings)) | `README.md:208`, `pallium/profiles.py:649` | `pallium/profiles.py` | `internal/session` | `integration.TestSessions/already_running` | todo T06 |
 | PRF-10 | One session corresponds to one Tor circuit | `doc/overview.md:9` | `pallium/hops/tor.py` | `internal/hops` | `integration.TestTor/separate_sessions` | todo T08 |
 | PRF-11 | Runtime directory: `/run/pallium` for root, otherwise `pallium` in `$XDG_RUNTIME_DIR` or `/run/user/<uid>`, or else `/dev/shm/pallium-<uid>` | `pallium/runtime.py:10` | `pallium/runtime.py` | `internal/config` | `TestRuntimeDir` | pass |
-| PRF-12 | Profile, session and interface names are derived from a hash of the profile path | `pallium/profiles.py:298`, `pallium/profiles.py:1257` | `pallium/profiles.py` | `internal/session` | `TestSessionID` | pass |
+| PRF-12 | The names of profiles and sessions in the runtime directory are derived from a hash of the profile path | `pallium/profiles.py:298` | `pallium/profiles.py` | `internal/session` | `TestSessionID` | pass |
 | PRF-13 | Session directory with `pid`, `mounts`, `state` and `netns/{fds,etc,pids}`, all with restricted permissions | `pallium/profiles.py:640` | `pallium/profiles.py` | `internal/session` | `TestSessionFiles` | todo T06 |
 | PRF-14 | pallium refuses to run as a set-user-ID program and exits with 1 | `README.md:272`, `pallium/cmd.py:287` | `pallium/security.py`, `pallium/cmd.py` | `internal/security` | `TestIsSetuid`, `integration.TestSetuid` | pass |
 | PRF-15 | Under `sudo`, the real user comes from `SUDO_UID` and `SUDO_GID` | `pallium/security.py:25` | `pallium/security.py` | `internal/security` | `TestRealUser` | pass |
@@ -238,8 +238,8 @@ of the row:
 | CFG-15 | `network.chain` | `README.md:155`, `pallium/config.py:215` | `pallium/config.py` | `internal/config` | `TestParseNetwork/chain` | pass |
 | CFG-16 | `network.bridge` | `doc/examples.md:145`, `pallium/config.py:216` | `pallium/config.py` | `internal/config` | `TestParseNetwork/bridge` | pass |
 | CFG-17 | `network.routes`: networks that the application can reach through the chain (default: all) | `pallium/config.py:217` | `pallium/config.py`, `pallium/profiles.py` | `internal/session` | `integration.TestRoutes` | todo T07 |
-| CFG-18 | `network.kill_switch` (default `true`): if a hop fails, traffic is blocked instead of bypassing it | `pallium/config.py:218`, `pallium/hops/hop.py:269` | `pallium/config.py`, `pallium/profiles.py` | `internal/nft` | `integration.TestKillSwitch/enabled`, `integration.TestKillSwitch/disabled` | todo T08 |
-| CFG-19 | `network.outbound_interface`: use the routes of this interface ([F45](#findings)) | `pallium/config.py:219` | `pallium/config.py`, `pallium/profiles.py` | `internal/session` | `integration.TestOutboundInterface` | todo T07 |
+| CFG-18 | `network.kill_switch` (default `true`): if a hop fails, traffic is blocked instead of bypassing it | `pallium/config.py:218`, `pallium/hops/hop.py:269` | `pallium/config.py`, `pallium/profiles.py` | `internal/network` | `integration.TestNetworkSetup/kill_switch`, `integration.TestKillSwitch/enabled`, `integration.TestKillSwitch/disabled` | ported T08 |
+| CFG-19 | `network.outbound_interface`: use the routes of this interface ([F45](#findings)) | `pallium/config.py:219` | `pallium/config.py`, `pallium/profiles.py` | `internal/network` | `integration.TestHostConfigurations/outbound_interface` | ported T07 |
 | CFG-20 | `network.force_slirp` (default `false`): use slirp as root, too | `pallium/config.py:220` | `pallium/config.py`, `pallium/profiles.py` | `internal/slirp` | `integration.TestSlirp/forced_as_root` | todo T07 |
 | CFG-21 | `network.port_forwarding.local` with `tcp://<host_ip>:<host_port>:<guest_ip>:<guest_port>` | `pallium/config.py:185`, `tests/test_cli.py:161` | `pallium/config.py`, `pallium/profiles.py`, `pallium/slirp.py` | `internal/slirp` | `integration.TestPortForwarding/tcp` | todo T07 |
 | CFG-22 | `network.port_forwarding.local` with `udp://` | `pallium/config.py:153` | `pallium/config.py`, `pallium/profiles.py`, `pallium/slirp.py` | `internal/slirp` | `integration.TestPortForwarding/udp` | todo T07 |
@@ -251,14 +251,14 @@ of the row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| CFG-26 | `name` | `doc/overview.md:135` | `pallium/config.py`, `pallium/profiles.py` | `internal/netns`, `internal/nft` | `integration.TestBridge/name` | todo T05 |
-| CFG-27 | Without `name`, a name is generated | `pallium/config.py:121`, `pallium/profiles.py:1007` | `pallium/config.py`, `pallium/profiles.py` | `internal/netns`, `internal/nft` | `integration.TestBridge/generated_name` | todo T05 |
-| CFG-28 | `dhcp` (default `false`) | `doc/overview.md:136` | `pallium/config.py`, `pallium/profiles.py`, `pallium/dhcp.py` | `internal/dhcp` | `integration.TestBridge/dhcp` | todo T05 |
-| CFG-29 | `routes` (default: none) | `doc/overview.md:137` | `pallium/config.py`, `pallium/profiles.py` | `internal/netns`, `internal/nft` | `integration.TestBridge/routes` | todo T05 |
-| CFG-30 | `eth_bridge`: an additional Ethernet bridge that connects existing devices | `pallium/config.py:116`, `pallium/profiles.py:1105` | `pallium/config.py`, `pallium/profiles.py` | `internal/netns`, `internal/nft` | `integration.TestBridge/eth_bridge` | todo T05 |
-| CFG-31 | `eth_bridge.devices` | `pallium/config.py:103` | `pallium/config.py`, `pallium/profiles.py` | `internal/netns`, `internal/nft` | `integration.TestBridge/eth_bridge` | todo T05 |
-| CFG-32 | `eth_bridge.name` (default: a generated name) | `pallium/config.py:103`, `pallium/profiles.py:1108` | `pallium/config.py`, `pallium/profiles.py` | `internal/netns`, `internal/nft` | `integration.TestBridge/eth_bridge_name` | todo T05 |
-| CFG-33 | `reserved_bypass` (default `true`): private and reserved addresses do not use the bridge | `pallium/config.py:117`, `pallium/profiles.py:1087` | `pallium/config.py`, `pallium/profiles.py`, `pallium/util.py` | `internal/nft` | `integration.TestBridge/reserved_bypass` | todo T05 |
+| CFG-26 | `name` | `doc/overview.md:135` | `pallium/config.py`, `pallium/profiles.py` | `internal/network` | `integration.TestBridge/name` | ported T06 |
+| CFG-27 | Without `name`, a name is generated. In Go, all generated names of interfaces are the first unused ones of `pallium0`, `pallium1` and so on instead of a hash, so a firewall rule can refer to `pallium*` | `pallium/config.py:121`, `pallium/profiles.py:1257` | `pallium/config.py`, `pallium/profiles.py` | `internal/network` | `integration.TestBridge/generated_name` | ported T06 |
+| CFG-28 | `dhcp` (default `false`) | `doc/overview.md:136` | `pallium/config.py`, `pallium/profiles.py`, `pallium/dhcp.py` | `internal/dhcp` | `integration.TestBridge/dhcp` | ported T06 |
+| CFG-29 | `routes` (default: none) | `doc/overview.md:137` | `pallium/config.py`, `pallium/profiles.py` | `internal/network` | `integration.TestBridge/routes` | ported T06 |
+| CFG-30 | `eth_bridge`: an additional Ethernet bridge that connects existing devices ([F64](#findings)) | `pallium/config.py:116`, `pallium/profiles.py:1105` | `pallium/config.py`, `pallium/profiles.py` | `internal/network` | `integration.TestBridge/eth_bridge` | ported T06 |
+| CFG-31 | `eth_bridge.devices` | `pallium/config.py:103` | `pallium/config.py`, `pallium/profiles.py` | `internal/network` | `integration.TestBridge/eth_bridge` | ported T06 |
+| CFG-32 | `eth_bridge.name` (default: a generated name, in Go such as `pallium-br0`) | `pallium/config.py:103`, `pallium/profiles.py:1108` | `pallium/config.py`, `pallium/profiles.py` | `internal/network` | `integration.TestBridge/eth_bridge_name` | ported T06 |
+| CFG-33 | `reserved_bypass` (default `true`): private and reserved addresses do not use the bridge | `pallium/config.py:117`, `pallium/profiles.py:1087` | `pallium/config.py`, `pallium/profiles.py`, `pallium/util.py` | `internal/network` | `integration.TestBridge/reserved_bypass` | ported T06 |
 
 ### `sandbox`
 
@@ -436,17 +436,17 @@ of the row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| NET-01 | Each hop has its own network namespace. A veth pair connects it to the previous one, which masquerades its traffic | `README.md:177`, `pallium/profiles.py:449` | `pallium/profiles.py`, `pallium/netns.py` | `internal/netns`, `internal/nft` | `integration.TestNetworkSetup/links` | todo T05 |
-| NET-02 | Links use private networks that the host does not use: /28 for IPv4 and /64 for IPv6 | `pallium/util.py:275` | `pallium/util.py` | `internal/netns` | `TestFindUnusedNetwork` | todo T05 |
-| NET-03 | IP forwarding is enabled and allowed for the first link ([F46](#findings)) | `pallium/profiles.py:675` | `pallium/profiles.py`, `pallium/sysutil.py` | `internal/nft` | `integration.TestNetworkSetup/forwarding` | todo T05 |
-| NET-04 | Services of a hop, such as the SOCKS port of Tor, cannot be reached from the host | `pallium/profiles.py:736` | `pallium/profiles.py` | `internal/nft` | `integration.TestNetworkSetup/output_filter` | todo T05 |
+| NET-01 | Each hop has its own network namespace. A veth pair connects it to the previous one, which masquerades its traffic ([F63](#findings)) | `README.md:177`, `pallium/profiles.py:449` | `pallium/profiles.py`, `pallium/netns.py` | `internal/netns`, `internal/network` | `integration.TestNetworkSetup/links` | ported T06 |
+| NET-02 | Links use private networks that the host does not use: /28 for IPv4 and /64 for IPv6 | `pallium/util.py:275` | `pallium/util.py` | `internal/network` | `TestPool`, `integration.TestNetworkSetup/forwarding` | ported T06 |
+| NET-03 | IP forwarding is enabled and allowed for the first link ([F46](#findings)) | `pallium/profiles.py:675` | `pallium/profiles.py`, `pallium/sysutil.py` | `internal/network` | `integration.TestNetworkSetup/forwarding` | ported T06 |
+| NET-04 | Services of a hop, such as the SOCKS port of Tor, cannot be reached from the host | `pallium/profiles.py:736` | `pallium/profiles.py` | `internal/network` | `integration.TestNetworkSetup/output_filter` | ported T06 |
 | NET-05 | No traffic and no DNS query leaves the host outside the chain | `README.md:14` | `pallium/profiles.py` | `internal/session` | `integration.TestLeaks` | todo T13 |
 | NET-06 | Each namespace has its own overlay on `/etc`, so that changes to `resolv.conf` do not affect the host | `pallium/filesystem.py:11`, `pallium/netns.py:343` | `pallium/filesystem.py`, `pallium/netns.py` | `internal/netns` | `integration.TestResolvConfOverlay` | ported T06 |
-| NET-07 | Checksum offloading is disabled for veth pairs, because it breaks DHCP | `pallium/profiles.py:477` | `pallium/profiles.py` | `internal/netns` | `integration.TestNetworkSetup/checksum_offloading` | todo T05 |
+| NET-07 | Checksum offloading is disabled for the bridge, because it breaks DHCP. The other links do not need this | `pallium/profiles.py:477` | `pallium/profiles.py` | `internal/network` | `integration.TestBridge/dhcp` | ported T06 |
 | NET-08 | Applications without root can use `ping` | `pallium/sysutil.py:252`, `pallium/profiles.py:1215` | `pallium/sysutil.py`, `pallium/profiles.py` | `internal/netns` | `integration.TestUnprivileged/ping` | todo T07 |
 | NET-09 | IPv6 is offered only if the host has a default route for it | `pallium/runtime.py:26`, `pallium/util.py:259` | `pallium/runtime.py`, `pallium/util.py` | `internal/netns` | `TestHasDefaultRoute` | todo T07 |
 | NET-10 | A namespace gets only those routes that the previous hop provides | `pallium/hops/hop.py:365`, `pallium/util.py:127` | `pallium/hops/hop.py`, `pallium/util.py` | `internal/netns` | `TestIntersectNetworks` | todo T08 |
-| NET-11 | IPv6 addresses are usable immediately, without duplicate address detection | `pallium/profiles.py:985`, `pallium/sysutil.py:273` | `pallium/profiles.py`, `pallium/sysutil.py` | `internal/netns` | `integration.TestNetworkSetup/ipv6_addresses` | todo T05 |
+| NET-11 | IPv6 addresses are usable immediately, without duplicate address detection | `pallium/profiles.py:985`, `pallium/sysutil.py:273` | `pallium/profiles.py`, `pallium/sysutil.py` | `internal/network` | `integration.TestNetworkSetup/ipv6_addresses` | ported T06 |
 | NET-12 | nftables rules are managed over netlink, without the `nft` program ([F58](#findings)) | `pallium/nftables.py:27` | `pallium/nftables.py`, `pallium/nft/constants.py`, `pallium/nft/datatypes.py` | `internal/nft` | `integration.TestNftRules` | ported T06 |
 | NET-13 | Without root, slirpnetstack is preferred over slirp4netns | `README.md:86`, `pallium/slirp.py:34` | `pallium/slirp.py` | `internal/slirp` | `TestSelectBackend` | todo T07 |
 | NET-14 | slirpnetstack as the backend ([F47](#findings)) | `pallium/slirp.py:80` | `pallium/slirp.py` | `internal/slirp` | `integration.TestSlirp/slirpnetstack` | todo T07 |
@@ -461,13 +461,13 @@ the whole system run in a virtual machine and under the reboot timer of step 2.
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| BRG-01 | A bridge requires root | `doc/overview.md:128` | `pallium/profiles.py` | `internal/session` | `integration.TestBridge/requires_root` | todo T05 |
-| BRG-02 | Route the traffic of the whole system through a chain with `0.0.0.0/0` and `::/0` | `doc/overview.md:129`, `doc/overview.md:137` | `pallium/profiles.py` | `internal/netns`, `internal/nft` | `integration.TestBridge/route_all_ipv4`, `integration.TestBridge/route_all_ipv6` | todo T05 |
-| BRG-03 | Local traffic is marked and uses a second routing table, while forwarded traffic keeps using the default one | `doc/overview.md:139` | `pallium/profiles.py`, `pallium/util.py` | `internal/netns`, `internal/nft` | `integration.TestBridge/policy_routing` | todo T05 |
-| BRG-04 | A virtual machine on the bridge gets an address over DHCP and uses the chain | `doc/overview.md:136`, `doc/examples.md:152` | `pallium/dhcp.py`, `pallium/profiles.py` | `internal/dhcp` | `integration.TestBridge/dhcp` | todo T05 |
-| BRG-05 | The DHCP server announces the DNS servers of the chain ([F60](#findings)) | `pallium/profiles.py:1020`, `pallium/dhcp.py:53` | `pallium/dhcp.py`, `pallium/profiles.py`, `pallium/resolvconf.py` | `internal/dhcp` | `TestDnsmasqConfig`, `integration.TestBridge/dhcp_dns` | todo T05 |
-| BRG-06 | A bridge name that is in use and a missing `eth_bridge` device cause clear errors | `pallium/profiles.py:457`, `pallium/profiles.py:1132` | `pallium/profiles.py`, `pallium/exceptions.py` | `internal/session` | `integration.TestBridge/errors` | todo T05 |
-| BRG-07 | Ending the session removes the bridge and its routes and rules ([F46](#findings)) | `pallium/profiles.py:1065` | `pallium/profiles.py` | `internal/netns`, `internal/nft` | `integration.TestBridge/restore` | todo T05 |
+| BRG-01 | A bridge requires root | `doc/overview.md:128` | `pallium/profiles.py` | `internal/network` | `integration.TestBridge/requires_root` | ported T06 |
+| BRG-02 | Route the traffic of the whole system through a chain with `0.0.0.0/0` and `::/0` ([F65](#findings)) | `doc/overview.md:129`, `doc/overview.md:137` | `pallium/profiles.py` | `internal/network` | `integration.TestBridge/route_all_ipv4`, `integration.TestBridge/route_all_ipv6` | ported T06 |
+| BRG-03 | Local traffic is marked and uses a second routing table, while forwarded traffic keeps using the default one ([F66](#findings), [F67](#findings)) | `doc/overview.md:139` | `pallium/profiles.py`, `pallium/util.py` | `internal/network`, `internal/nft` | `integration.TestBridge/policy_routing` | ported T06 |
+| BRG-04 | A virtual machine on the bridge gets an address over DHCP and uses the chain | `doc/overview.md:136`, `doc/examples.md:152` | `pallium/dhcp.py`, `pallium/profiles.py` | `internal/dhcp`, `internal/network` | `integration.TestBridge/dhcp` | ported T06 |
+| BRG-05 | The DHCP server announces the DNS servers of the chain ([F60](#findings)) | `pallium/profiles.py:1020`, `pallium/dhcp.py:53` | `pallium/dhcp.py`, `pallium/profiles.py`, `pallium/resolvconf.py` | `internal/dhcp` | `TestDnsmasqConfig`, `integration.TestBridge/dhcp_dns` | ported T06 |
+| BRG-06 | A bridge name that is in use and a missing `eth_bridge` device cause clear errors | `pallium/profiles.py:457`, `pallium/profiles.py:1132` | `pallium/profiles.py`, `pallium/exceptions.py` | `internal/network` | `integration.TestBridge/errors` | ported T06 |
+| BRG-07 | Ending the session removes the bridge and its routes and rules ([F46](#findings)) | `pallium/profiles.py:1065` | `pallium/profiles.py` | `internal/network` | `integration.TestBridge/restore` | ported T06 |
 
 ## Documented examples and extras
 
@@ -534,12 +534,12 @@ options `-device` and `-proxy` on with two dashes ([F59](#findings)).
 | PYT-12 | `test_http_no_dns` | `tests/test_api.py:310` | `pallium/hops/socks.py` | `internal/hops` | `integration.TestHTTPProxy/without_dns` | todo T13 |
 | PYT-13 | `test_exception` | `tests/test_api.py:321` | `pallium/netns.py`, `pallium/profiles.py` | `pkg/pallium` | `integration.TestAPI/error` | todo T06 |
 | PYT-14 | `test_openvpn_custom_dns_resolv_conf` | `tests/test_api.py:333` | `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestOpenVPN/custom_dns` | todo T13 |
-| PYT-15 | `test_bridge_ipv4` | `tests/test_api.py:343` | `pallium/profiles.py` | `internal/session` | `integration.TestBridge/route_all_ipv4` | todo T13 |
-| PYT-16 | `test_bridge_ipv6` | `tests/test_api.py:352` | `pallium/profiles.py` | `internal/session` | `integration.TestBridge/route_all_ipv6` | todo T13 |
+| PYT-15 | `test_bridge_ipv4` | `tests/test_api.py:343` | `pallium/profiles.py` | `internal/session`, `internal/network` | `integration.TestBridge/route_all_ipv4` | ported T13 |
+| PYT-16 | `test_bridge_ipv6` | `tests/test_api.py:352` | `pallium/profiles.py` | `internal/session`, `internal/network` | `integration.TestBridge/route_all_ipv6` | ported T13 |
 | PYT-17 | `test_openvpn_ipv4_route_only` | `tests/test_api.py:361` | `pallium/hops/openvpn.py`, `pallium/profiles.py` | `internal/hops` | `integration.TestOpenVPN/ipv4_route_only` | todo T13 |
-| PYT-18 | `test_bridge_dhcp` | `tests/test_api.py:379` | `pallium/dhcp.py`, `pallium/profiles.py` | `internal/dhcp` | `integration.TestBridge/dhcp` | todo T13 |
-| PYT-19 | `test_bridge_dhcp_dns` | `tests/test_api.py:383` | `pallium/dhcp.py`, `pallium/profiles.py` | `internal/dhcp` | `integration.TestBridge/dhcp_dns` | todo T13 |
-| PYT-20 | `test_bridge_eth`, which is commented out | `tests/test_api.py:386` | `pallium/profiles.py` | `internal/session` | `integration.TestBridge/eth_bridge` | stub T13 |
+| PYT-18 | `test_bridge_dhcp` | `tests/test_api.py:379` | `pallium/dhcp.py`, `pallium/profiles.py` | `internal/dhcp` | `integration.TestBridge/dhcp` | ported T13 |
+| PYT-19 | `test_bridge_dhcp_dns` | `tests/test_api.py:383` | `pallium/dhcp.py`, `pallium/profiles.py` | `internal/dhcp` | `integration.TestBridge/dhcp_dns` | ported T13 |
+| PYT-20 | `test_bridge_eth`, which is commented out | `tests/test_api.py:386` | `pallium/profiles.py` | `internal/session`, `internal/network` | `integration.TestBridge/eth_bridge` | ported T13 |
 | PYT-21 | `test_openvpn_kill_switch` | `tests/test_api.py:461` | `pallium/profiles.py`, `pallium/hops/openvpn.py` | `internal/nft` | `integration.TestKillSwitch/enabled`, `integration.TestKillSwitch/disabled` | todo T13 |
 
 ### `tests/test_cli.py`
@@ -633,16 +633,16 @@ Where the code of each file goes, and in which step.
 | `pallium/nft/datatypes.py` | – | T05 | Replaced by `github.com/google/nftables` |
 | `pallium/nftables.py` | `internal/nft` | T05 |  |
 | `pallium/onexit.py` | `internal/sysutil` | T04 | Functions for the cleanup belong to a session, not to the process |
-| `pallium/profiles.py` | `internal/session`, `internal/config`, `internal/netns`, `internal/nft` | T03, T05, T06 | Profile loading, network setup, session lifecycle |
+| `pallium/profiles.py` | `internal/session`, `internal/config`, `internal/network`, `internal/nft` | T03, T05, T06 | Profile loading, network setup, session lifecycle |
 | `pallium/resolvconf.py` | `internal/dns` | T04 |  |
 | `pallium/runtime.py` | `internal/config`, `internal/netns` | T03, T07 | Directories first, then the detection of IPv6 |
 | `pallium/sandbox.py` | `internal/sandbox`, `internal/config` | T03, T10 | Parsing first, then the sandbox itself |
 | `pallium/security.py` | `internal/security` | T03 |  |
 | `pallium/slirp.py` | `internal/slirp` | T07 |  |
-| `pallium/sysutil.py` | `internal/sysutil`, `internal/netns`, `internal/ipc` | T04 | The standard library and `golang.org/x/sys/unix` replace the calls of the C library |
+| `pallium/sysutil.py` | `internal/sysutil`, `internal/netns`, `internal/ipc`, `internal/network` | T04, T05 | The standard library and `golang.org/x/sys/unix` replace the calls of the C library |
 | `pallium/tor.py` | `internal/hops` | T08 | Client for the control protocol of Tor |
 | `pallium/typeinfo.py` | – | T03 | Replaced by the types of `net/netip` |
-| `pallium/util.py` | `internal/sysutil`, `internal/netns`, `internal/netaddr`, `internal/config` | T03, T04, T05 | Processes, address pools, parsing of addresses, `global.json` |
+| `pallium/util.py` | `internal/sysutil`, `internal/network`, `internal/netaddr`, `internal/config` | T03, T04, T05 | Processes, address pools, parsing of addresses, `global.json` |
 | `pallium/virtuser.py` | `internal/sandbox` | T10 |  |
 | `pallium/xlib.py` | `internal/gui` | T11 |  |
 | `pallium/xpra.py` | `internal/gui` | T11 |  |
@@ -727,3 +727,8 @@ Python tests that need namespaces have not been run.
 | F60 | If a VPN server announces an IPv6 DNS server, a bridge with `dhcp` has no DHCP server. pallium writes all DNS servers into the option for IPv4, so dnsmasq rejects its configuration and ends. The session continues without an error. | run | Announce IPv6 servers over DHCPv6. Report an error if dnsmasq ends. |
 | F61 | Without root privileges, an SSH hop fails with "Bad owner or permissions" if there is a file in `/etc/ssh/ssh_config.d`. Current versions of systemd create one. `ssh` accepts these files only from root, who does not exist in the user namespace. | run | Give `ssh` files that belong to the user, for example as copies in the overlay on `/etc`. |
 | F62 | The PPP hop does not wait for the connection. Programs start before the route and the DNS servers exist, so their first requests fail. | run | Wait until the connection is established. |
+| F63 | As root, IPv6 does not work on the first link: the rule that keeps programs of the host away from the first namespace also drops the neighbor discovery. | run | Let packets pass that do not belong to a connection, such as those of the neighbor discovery. |
+| F64 | With `eth_bridge`, neither the host nor other machines can use the bridge. Its addresses belong to an interface that the Ethernet bridge contains, and the kernel does not receive packets there. | run | Assign the addresses to the Ethernet bridge. |
+| F65 | With the route `0.0.0.0/0` through the bridge, the computer cannot be reached from the internet any more, for example over SSH, because its answers leave through the hops. | code | Send the answers to connections from outside back the same way. |
+| F66 | Packets that another program has marked use the bridge as well. For example, WireGuard on the host marks its own packets to choose their route. | code | Leave marked packets alone. |
+| F67 | A program on the host can use the bridge only for destinations for which the main routing table has a route. IPv6 through the bridge therefore requires an IPv6 connection. | code | Add a routing rule for destinations without a route. |

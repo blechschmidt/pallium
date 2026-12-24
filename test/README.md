@@ -99,6 +99,9 @@ These functions help to test code that uses namespaces, see [`doc/architecture.m
 | `startSession` | Starts a small session with two connected sets of namespaces, in which the test can run programs with `run` and `shell` |
 | `startFrontEnd` | Does the same in a separate process, which can get signals and use a terminal |
 | `newLeakCheck` | Compares the processes, namespaces, mounts, network interfaces and files before and after a session |
+| `startChain` | Connects two sets of namespaces with each other and with a host, optionally with a WireGuard tunnel and a bridge |
+| `thisMachine`, `clientOf`, `newHost` | Return a host for `startChain`: the virtual machine itself, the client of a [lab](#the-service-lab), or a new set of namespaces |
+| `host.expectRestored` | Checks at the end of the test that the interfaces, addresses, routes, firewall rules and network parameters of the host are the same as before |
 
 ## The service lab
 

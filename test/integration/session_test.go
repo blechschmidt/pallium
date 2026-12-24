@@ -113,7 +113,7 @@ type starter func(context.Context, netns.Program) (*netns.Process, error)
 // run runs a program and returns everything that it and its children have written, and its status from exitStatus.
 func run(t *testing.T, start starter, program netns.Program) (string, int) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), waitTime)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), waitTime) // also during the cleanup
 	defer cancel()
 	read, write, err := os.Pipe()
 	if err != nil {

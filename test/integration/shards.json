@@ -43,15 +43,22 @@
   },
   {
     "name": "network-root",
-    "description": "Firewall rules, as root",
-    "tests": "^TestNftRules$",
+    "description": "Firewall rules, links between namespaces, and what a session changes on the host, as root",
+    "tests": "^(TestNftRules|TestConnect|TestNetworkSetup|TestHostConfigurations)$",
     "user": "root"
   },
   {
     "name": "network-user",
-    "description": "Firewall rules, without root privileges",
-    "tests": "^TestNftRules$",
+    "description": "Firewall rules and links between namespaces, without root privileges",
+    "tests": "^(TestNftRules|TestConnect)$",
     "user": "tester"
+  },
+  {
+    "name": "bridge",
+    "description": "Bridge, policy routing and DHCP. Some tests route all traffic of the virtual machine",
+    "tests": "^TestBridge$",
+    "user": "root",
+    "reboot_timer": true
   },
   {
     "name": "lab-base",
