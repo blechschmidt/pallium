@@ -1,0 +1,594 @@
+package netns
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/blechschmidt/pallium/internal/ipc"
+	"github.com/blechschmidt/pallium/internal/reexec"
+	"github.com/blechschmidt/pallium/internal/terminal"
+)
+
+func TestMain(m *testing.M) {
+	reexec.Init()
+	os.Exit(m.Run())
+}
+
+func init() {
+	// This role starts programs like an init process, but without namespaces, which not all systems allow. In contrast to
+	// an init process, it must not signal all other processes. It needs a process of its own, because it collects all ended
+	// processes.
+	reexec.Register("test-server", func([]string) int {
+		unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
+		conn, err := ipc.Inherited()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		discardSignals()
+		s := newServer(false)
+		var clients sync.WaitGroup
+		for {
+			files, err := conn.Receive(new(controlRequest), 1)
+			if err != nil {
+				clients.Wait()
+				killDescendants(s)
+				return 0
+			}
+			client, err := ipc.FromFile(files[0])
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+			clients.Go(func() { s.serve(client) })
+		}
+	})
+}
+
+// killDescendants replaces the end of the PID namespace. All orphans are children of the server, because it is a
+// subreaper.
+func killDescendants(s *server) {
+	for s.collect() {
+		files, _ := filepath.Glob("/proc/self/task/*/children")
+		for _, file := range files {
+			children, _ := os.ReadFile(file)
+			for _, child := range strings.Fields(string(children)) {
+				if pid, err := strconv.Atoi(child); err == nil {
+					unix.Kill(pid, unix.SIGKILL)
+				}
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// startServer returns a set of namespaces that can only start programs.
+func startServer(t *testing.T) *Namespace {
+	t.Helper()
+	conn, file, err := ipc.Pair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := reexec.Command("test-server")
+	cmd.ExtraFiles = []*os.File{file}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+	t.Cleanup(func() {
+		conn.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("the server has failed: %v", err)
+		}
+	})
+	return &Namespace{control: conn}
+}
+
+// startProgramWithOutput starts a program and returns its standard output.
+func startProgramWithOutput(t *testing.T, n *Namespace, program Program) (*Process, *os.File) {
+	t.Helper()
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { read.Close() })
+	program.Stdout, program.Stderr = write, os.Stderr
+	if program.Env == nil {
+		program.Env = os.Environ()
+	}
+	process, err := n.Start(t.Context(), program)
+	write.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { process.Close() })
+	return process, read
+}
+
+// run returns the output and the status of a program.
+func run(t *testing.T, n *Namespace, program Program) (string, syscall.WaitStatus) {
+	t.Helper()
+	process, output := startProgramWithOutput(t, n, program)
+	content, err := io.ReadAll(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := process.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(content), status
+}
+
+func readLine(t *testing.T, file *os.File) string {
+	t.Helper()
+	var line []byte
+	buffer := make([]byte, 1)
+	for {
+		if _, err := file.Read(buffer); err != nil {
+			t.Fatalf("got %q and the error %v, want a line", line, err)
+		}
+		if buffer[0] == '\n' {
+			return string(line)
+		}
+		line = append(line, buffer[0])
+	}
+}
+
+// readPID reads a process ID that the program has printed.
+func readPID(t *testing.T, file *os.File) int {
+	t.Helper()
+	pid, err := strconv.Atoi(readLine(t, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { unix.Kill(pid, unix.SIGKILL) })
+	return pid
+}
+
+func waitForEnd(t *testing.T, pid int) {
+	t.Helper()
+	for range 500 {
+		if unix.Kill(pid, 0) == unix.ESRCH {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Errorf("process %d still runs", pid)
+}
+
+func TestProgram(t *testing.T) {
+	n := startServer(t)
+	directory := t.TempDir()
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write.WriteString("extra")
+	write.Close()
+	defer read.Close()
+	for _, test := range []struct {
+		name    string
+		program Program
+		want    string
+		status  syscall.WaitStatus
+	}{
+		{
+			name:    "arguments",
+			program: Program{Args: []string{"/bin/sh", "-c", `printf '<%s>' "$@"`, "sh", "a b", "", "\xff\x01", "ä"}},
+			want:    "<a b><><\xff\x01><ä>",
+		},
+		{
+			name:    "environment",
+			program: Program{Args: []string{"/bin/sh", "-c", `printf '%s %s' "$A" "${HOME-unset}"`}, Env: []string{"A=\xfe=b"}},
+			want:    "\xfe=b unset",
+		},
+		{name: "directory", program: Program{Args: []string{"/bin/sh", "-c", "pwd -P"}, Dir: directory}, want: directory + "\n"},
+		{name: "no directory", program: Program{Args: []string{"/bin/sh", "-c", "pwd -P"}}, want: "/\n"},
+		{name: "exit status", program: Program{Args: []string{"sh", "-c", "exit 42"}}, status: 42 << 8},
+		{name: "signal", program: Program{Args: []string{"sh", "-c", "kill -KILL $$"}}, status: syscall.WaitStatus(syscall.SIGKILL)},
+		{name: "no input", program: Program{Args: []string{"cat"}}},
+		{
+			name:    "extra files",
+			program: Program{Args: []string{"sh", "-c", "cat <&4; ls /proc/$$/fd | tr '\\n' ' '"}, ExtraFiles: []*os.File{read, read}},
+			want:    "extra0 1 2 3 4 ",
+		},
+		{
+			name:    "session",
+			program: Program{Args: []string{"sh", "-c", `read -r pid name state parent group session rest </proc/$$/stat; echo $((pid - group)) $((pid - session))`}},
+			want:    "0 0\n",
+		},
+	} {
+		got, status := run(t, n, test.program)
+		if got != test.want || status != test.status {
+			t.Errorf("%s: got %q with the status %x, want %q with the status %x", test.name, got, status, test.want, test.status)
+		}
+	}
+}
+
+func TestNoNewPrivileges(t *testing.T) {
+	n := startServer(t)
+	const script = `while read -r name value; do [ "$name" = NoNewPrivs: ] && echo $value; done </proc/$$/status`
+	outside, _ := run(t, n, Program{Args: []string{"sh", "-c", script}})
+	inside, _ := run(t, n, Program{Args: []string{"sh", "-c", script}, NoNewPrivileges: true})
+	if inside != "1\n" {
+		t.Errorf("got %q, want 1", inside)
+	}
+	// The setting must not affect other programs.
+	if after, _ := run(t, n, Program{Args: []string{"sh", "-c", script}}); after != outside {
+		t.Errorf("got %q for the next program, want %q", after, outside)
+	}
+}
+
+func TestProgramErrors(t *testing.T) {
+	n := startServer(t)
+	directory := t.TempDir()
+	files := map[string]fs.FileMode{"plain": 0o644, "interpreter": 0o755, "invalid": 0o755}
+	for name, mode := range files {
+		content := map[string]string{"interpreter": "#!/nonexistent\n", "invalid": "\x00"}[name]
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, test := range []struct {
+		name    string
+		program Program
+		want    string // DIR stands for the directory.
+		wantIs  error
+	}{
+		{name: "no program", want: "cannot start a program without a name"},
+		{name: "missing", program: Program{Args: []string{"nonexistent"}}, wantIs: fs.ErrNotExist,
+			want: "cannot start nonexistent: search in PATH: no such file or directory"},
+		{name: "missing path", program: Program{Args: []string{"/nonexistent"}}, wantIs: fs.ErrNotExist,
+			want: "cannot start /nonexistent: stat /nonexistent: no such file or directory"},
+		{name: "not executable", program: Program{Args: []string{"./plain"}, Dir: directory}, wantIs: fs.ErrPermission,
+			want: "cannot start ./plain: exec DIR/plain: permission denied"},
+		{name: "not executable in PATH", program: Program{Args: []string{"plain"}, Env: []string{"PATH=/nonexistent:" + directory + ":/bin"}},
+			wantIs: fs.ErrPermission, want: "cannot start plain: exec DIR/plain: permission denied"},
+		{name: "directory", program: Program{Args: []string{directory}}, wantIs: unix.EISDIR,
+			want: "cannot start DIR: exec DIR: is a directory"},
+		{name: "missing interpreter", program: Program{Args: []string{"interpreter"}, Env: []string{"PATH=" + directory}}, wantIs: fs.ErrNotExist,
+			want: "cannot start DIR/interpreter: its interpreter or dynamic linker is missing: no such file or directory"},
+		{name: "invalid format", program: Program{Args: []string{directory + "/invalid"}}, wantIs: unix.ENOEXEC,
+			want: "cannot start DIR/invalid: exec format error"},
+		{name: "missing working directory", program: Program{Args: []string{"true"}, Dir: "/nonexistent"}, wantIs: fs.ErrNotExist,
+			want: "cannot change to the working directory: stat /nonexistent: no such file or directory"},
+		{name: "invalid working directory", program: Program{Args: []string{"true"}, Dir: directory + "/plain"}, wantIs: unix.ENOTDIR,
+			want: "cannot change to the working directory DIR/plain: not a directory"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			process, err := n.Start(t.Context(), test.program)
+			if err == nil {
+				process.Close()
+				t.Fatal("the program was started")
+			}
+			if got := strings.ReplaceAll(err.Error(), directory, "DIR"); got != test.want {
+				t.Errorf("got the error %q, want %q", got, test.want)
+			}
+			if test.wantIs != nil && !errors.Is(err, test.wantIs) {
+				t.Errorf("the error does not contain %v", test.wantIs)
+			}
+		})
+	}
+	if _, err := n.Start(t.Context(), Program{Args: []string{"true"}, ExtraFiles: make([]*os.File, 251)}); err == nil ||
+		err.Error() != "cannot pass 254 files to a program" {
+		t.Errorf("got the error %v for too many files", err)
+	}
+	// The server still works.
+	if got, _ := run(t, n, Program{Args: []string{"echo", "ok"}}); got != "ok\n" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestLookPath(t *testing.T) {
+	directory := t.TempDir()
+	for name, mode := range map[string]fs.FileMode{"a/program": 0o755, "b/program": 0o755, "a/plain": 0o644, "b/plain": 0o755, "here": 0o755} {
+		path := filepath.Join(directory, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, b := filepath.Join(directory, "a"), filepath.Join(directory, "b")
+	for _, test := range []struct {
+		name string
+		env  []string
+		want string
+	}{
+		{"program", []string{"PATH=" + a + ":" + b}, a + "/program"},
+		{"program", []string{"PATH=/nonexistent:" + b + ":" + a}, b + "/program"},
+		{"program", []string{"PATH=" + a, "PATH=" + b}, b + "/program"},
+		{"program", []string{"PATH=" + a + "/program:" + b}, b + "/program"},
+		{"plain", []string{"PATH=" + a + ":" + b}, b + "/plain"},
+		{"here", []string{"PATH="}, "here"},
+		{"program", []string{"PATH=a"}, "a/program"},
+		{"b/program", []string{"PATH=" + a}, "b/program"},
+		{"./here", nil, "./here"},
+		{"sh", nil, "/bin/sh"},
+		{"sh", []string{"XPATH=/nonexistent"}, "/bin/sh"},
+	} {
+		if got, err := lookPath(test.name, test.env, directory); err != nil || got != test.want {
+			t.Errorf("%s with %q: got (%q, %v), want %q", test.name, test.env, got, err, test.want)
+		}
+	}
+}
+
+func TestSignal(t *testing.T) {
+	n := startServer(t)
+	// The signal must reach the whole process group.
+	process, output := startProgramWithOutput(t, n, Program{Args: []string{"sh", "-c",
+		`trap 'wait; echo parent; exit 5' USR1; sh -c 'trap "echo child; exit" USR1; echo ready; while true; do sleep 0.01; done' 2>/dev/null & wait`}})
+	if line := readLine(t, output); line != "ready" {
+		t.Fatalf("got %q", line)
+	}
+	if err := process.Signal(syscall.SIGUSR1); err != nil {
+		t.Fatal(err)
+	}
+	rest, err := io.ReadAll(output)
+	if err != nil || string(rest) != "child\nparent\n" {
+		t.Errorf("got %q (%v)", rest, err)
+	}
+	if status, err := process.Wait(); err != nil || status.ExitStatus() != 5 {
+		t.Errorf("got the status %x (%v), want the exit status 5", status, err)
+	}
+	if err := process.Signal(syscall.SIGTERM); err != nil {
+		t.Errorf("a signal after the end has failed: %v", err)
+	}
+}
+
+// TestClientEnd checks what happens to a program if its client disappears.
+func TestClientEnd(t *testing.T) {
+	n := startServer(t)
+	for name, script := range map[string]string{
+		"SIGTERM":       `echo $$; exec sleep 60`,
+		"SIGKILL":       `trap '' TERM; echo $$; while true; do sleep 1; done`,
+		"stopped":       `echo $$; kill -STOP $$; sleep 60`,
+		"process group": `trap '' TERM; (trap - TERM; exec sleep 60) & echo $!; wait; exec sleep 60`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			process, output := startProgramWithOutput(t, n, Program{Args: []string{"sh", "-c", script}})
+			pid := readPID(t, output)
+			if err := process.Close(); err != nil {
+				t.Error(err)
+			}
+			waitForEnd(t, pid)
+			if process.PID != pid {
+				waitForEnd(t, process.PID)
+			}
+			if _, err := process.Wait(); err == nil {
+				t.Error("the status is known although the connection was closed")
+			}
+		})
+	}
+}
+
+// TestBackgroundProcess checks that a process can survive the program that has started it, and that the server collects
+// it although it is not its child.
+func TestBackgroundProcess(t *testing.T) {
+	n := startServer(t)
+	process, output := startProgramWithOutput(t, n, Program{Args: []string{"sh", "-c", `sleep 60 >/dev/null & echo $!`}})
+	child := readPID(t, output)
+	if status, err := process.Wait(); err != nil || status != 0 {
+		t.Errorf("got the status %x (%v)", status, err)
+	}
+	process.Close()
+	time.Sleep(50 * time.Millisecond)
+	if err := unix.Kill(child, 0); err != nil {
+		t.Errorf("the background process has been ended: %v", err)
+	}
+	unix.Kill(child, unix.SIGKILL)
+	waitForEnd(t, child) // A zombie would still exist.
+}
+
+func TestConcurrentPrograms(t *testing.T) {
+	n := startServer(t)
+	var group sync.WaitGroup
+	for i := range 60 {
+		group.Go(func() {
+			// Some of them fail, which must not affect the others.
+			if i%5 == 0 {
+				if _, err := n.Start(t.Context(), Program{Args: []string{"/proc/version"}}); err == nil {
+					t.Error("a file that is no program was started")
+				}
+				return
+			}
+			process, err := n.Start(t.Context(), Program{Args: []string{"sh", "-c", fmt.Sprintf("(true &); exit %d", i)}})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer process.Close()
+			if status, err := process.Wait(); err != nil || status.ExitStatus() != i {
+				t.Errorf("got the status %x (%v), want %d", status, err, i)
+			}
+		})
+	}
+	group.Wait()
+}
+
+// TestStartDuringEnd checks that no program starts after the init process has begun to end all of them.
+func TestStartDuringEnd(t *testing.T) {
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	s := &server{programs: make(map[int]*runningProgram), ending: true}
+	program, _, err := s.start(programRequest{Args: []ipc.Bytes{"sh"}}, []*os.File{null, null, null})
+	if !errors.Is(err, errInitEnded) {
+		t.Errorf("got the program %v and the error %v, want %v", program, err, errInitEnded)
+	}
+}
+
+func TestTerminal(t *testing.T) {
+	n := startServer(t)
+	process, err := n.Start(t.Context(), Program{
+		// Opening /dev/tty works only if the terminal is the controlling one.
+		Args: []string{"sh", "-c", `stty size; echo tty >/dev/tty; read -r line; echo "got $line" >&2; read -r line; echo end`},
+		Env:  os.Environ(), Terminal: &terminal.Size{Rows: 33, Columns: 77},
+	})
+	if err != nil && errors.Is(err, fs.ErrNotExist) {
+		t.Skipf("this system does not allow terminals: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer process.Close()
+	expect := func(want string) {
+		t.Helper()
+		if line := readLine(t, process.Terminal); line != want+"\r" {
+			t.Fatalf("got %q, want %q", line, want+"\r")
+		}
+	}
+	expect("33 77")
+	expect("tty")
+	process.Terminal.WriteString("input\r")
+	expect("input")
+	expect("got input")
+	process.Terminal.WriteString("\x03") // Ctrl+C
+	if status, err := process.Wait(); err != nil || !status.Signaled() || status.Signal() != syscall.SIGINT {
+		t.Errorf("got the status %x (%v), want SIGINT", status, err)
+	}
+	// Nobody else has the terminal open.
+	if rest, err := io.ReadAll(process.Terminal); !errors.Is(err, unix.EIO) {
+		t.Errorf("got %q and the error %v, want %v", rest, err, unix.EIO)
+	}
+}
+
+// TestTerminalHangup checks that a shell ends if the terminal of the user is closed.
+func TestTerminalHangup(t *testing.T) {
+	n := startServer(t)
+	process, err := n.Start(t.Context(), Program{
+		Args: []string{"sh", "-c", `trap '' TERM; echo $$; sleep 60`}, Env: os.Environ(), Terminal: &terminal.Size{},
+	})
+	if err != nil {
+		t.Skipf("this system does not allow terminals: %v", err)
+	}
+	pid := readPIDFromTerminal(t, process.Terminal)
+	start := time.Now()
+	process.Close()
+	waitForEnd(t, pid)
+	if waited := time.Since(start); waited > programGrace {
+		t.Errorf("the program has ended only after %v", waited)
+	}
+}
+
+func readPIDFromTerminal(t *testing.T, file *os.File) int {
+	t.Helper()
+	pid, err := strconv.Atoi(strings.TrimSuffix(readLine(t, file), "\r"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pid
+}
+
+// TestInvalidClients checks that clients that do not follow the protocol do not disturb others.
+func TestInvalidClients(t *testing.T) {
+	n := startServer(t)
+	connect := func() *ipc.Conn {
+		conn, file, err := ipc.Pair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		if err := n.connect(file); err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	connect().Close()
+	silent := connect()
+	defer silent.Close()
+	incomplete := connect()
+	defer incomplete.Close()
+	if err := incomplete.Send(programRequest{Args: []ipc.Bytes{"true"}}); err != nil { // without files
+		t.Fatal(err)
+	}
+	var response programResponse
+	if _, err := incomplete.Receive(&response, 0); err != nil || response.Error == nil ||
+		response.Error.Message != "cannot start true: standard input, output or error is missing" {
+		t.Errorf("got %+v (%v)", response, err)
+	}
+	signal := connect()
+	defer signal.Close()
+	program, output := startProgramWithOutput(t, n, Program{Args: []string{"sh", "-c", "echo; sleep 60"}})
+	readLine(t, output)
+	if err := program.Signal(1000); err != nil { // does not exist
+		t.Error(err)
+	}
+	if got, _ := run(t, n, Program{Args: []string{"echo", "ok"}}); got != "ok\n" {
+		t.Errorf("got %q", got)
+	}
+	select {
+	case <-program.Done():
+		t.Error("an invalid signal has ended the program")
+	default:
+	}
+}
+
+// TestInvalidServer checks that a client does not trust the init process.
+func TestInvalidServer(t *testing.T) {
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	program := Program{Args: []string{"true"}}
+	for _, test := range []struct {
+		name    string
+		program Program
+		answer  func(conn *ipc.Conn)
+		want    string
+	}{
+		{"end", program, func(conn *ipc.Conn) { conn.Close() }, errInitEnded.Error()},
+		{"unexpected terminal", program, func(conn *ipc.Conn) { conn.Send(programResponse{Started: 5}, null) },
+			"the init process has sent an invalid answer"},
+		{"missing terminal", Program{Args: []string{"true"}, Terminal: &terminal.Size{}},
+			func(conn *ipc.Conn) { conn.Send(programResponse{Started: 5}) }, "the init process has sent an invalid answer"},
+		{"too many files", program, func(conn *ipc.Conn) { conn.Send(programResponse{Started: 5}, null, null) },
+			"cannot receive a message from another process of pallium: it has too many files"},
+		{"no JSON", program, func(conn *ipc.Conn) { conn.Send("text") }, "cannot receive a message from another process of pallium: json: "},
+	} {
+		client, file, err := ipc.Pair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		server, err := ipc.FromFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		test.answer(server)
+		if process, err := startProgram(t.Context(), client, test.program); err == nil || !strings.HasPrefix(err.Error(), test.want) {
+			t.Errorf("%s: got (%v, %v), want the error %q", test.name, process, err, test.want)
+		}
+		server.Close()
+	}
+
+	client, file, err := ipc.Pair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := startProgram(ctx, client, program); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("got the error %v from a server that does not answer, want %v", err, context.DeadlineExceeded)
+	}
+}

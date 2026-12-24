@@ -1,0 +1,106 @@
+package netns
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/blechschmidt/pallium/internal/ipc"
+)
+
+// Config describes a set of namespaces.
+type Config struct {
+	// UserNamespace says whether the set gets a user namespace, too. This is necessary if the current process is root only
+	// in a user namespace itself, because programs that run as root could otherwise control all sets.
+	UserNamespace bool
+	// EtcDir is an existing directory for the changes to /etc. It has to be on a file system that supports overlays.
+	EtcDir string
+	// Files contains the new content of files in /etc by their absolute paths. The files of the host do not change.
+	Files map[string][]byte
+	// RuntimeDir is the directory with the state of all sessions, which is hidden from the programs.
+	RuntimeDir string
+	// Hostname is the name of the computer in the namespaces. If it is empty, they have that of the host.
+	Hostname string
+	// Mounts are carried out in this order. Their sources can be in RuntimeDir, although it is hidden.
+	Mounts []Mount
+}
+
+// The following types are messages from the supervisor to the init process.
+type (
+	// controlRequest contains exactly one of its fields. If it contains none, a connection is attached to it, through
+	// which a client starts a program. In this case, there is no response.
+	controlRequest struct {
+		Setup  *setupRequest      `json:",omitempty"`
+		Files  map[string][]byte  `json:",omitempty"`
+		Mounts []mountInstruction `json:",omitempty"`
+	}
+
+	setupRequest struct {
+		UserNamespace bool
+		EtcDir        ipc.Bytes
+		Files         map[string][]byte
+		RuntimeDir    ipc.Bytes
+		Hostname      string
+		Mounts        []mountInstruction
+	}
+
+	// mountInstruction is a Mount in a format that does not depend on the encoding of paths.
+	mountInstruction struct {
+		Source, Target ipc.Bytes
+		Type           string               `json:",omitempty"`
+		Flags          uintptr              `json:",omitempty"`
+		Options        map[string]ipc.Bytes `json:",omitempty"`
+	}
+)
+
+// controlResponse is the answer of the init process.
+type controlResponse struct {
+	Error *ipc.Error `json:",omitempty"`
+}
+
+func newSetupRequest(c Config) *setupRequest {
+	return &setupRequest{
+		UserNamespace: c.UserNamespace, EtcDir: ipc.Bytes(c.EtcDir), Files: c.Files, RuntimeDir: ipc.Bytes(c.RuntimeDir),
+		Hostname: c.Hostname, Mounts: encodeMounts(c.Mounts),
+	}
+}
+
+func encodeMounts(mounts []Mount) []mountInstruction {
+	result := make([]mountInstruction, len(mounts))
+	for i, m := range mounts {
+		result[i] = mountInstruction{
+			Source: ipc.Bytes(m.Source), Target: ipc.Bytes(m.Target), Type: m.Type, Flags: m.Flags,
+			Options: convertValues[ipc.Bytes](m.Options),
+		}
+	}
+	return result
+}
+
+func decodeMounts(instructions []mountInstruction) []Mount {
+	result := make([]Mount, len(instructions))
+	for i, m := range instructions {
+		result[i] = Mount{
+			Source: string(m.Source), Target: string(m.Target), Type: m.Type, Flags: m.Flags,
+			Options: convertValues[string](m.Options),
+		}
+	}
+	return result
+}
+
+func convertValues[To, From ~string](from map[string]From) map[string]To {
+	to := make(map[string]To, len(from))
+	for name, value := range from {
+		to[name] = To(value)
+	}
+	return to
+}
+
+// validateFiles makes sure that all files are covered by the overlay. Others could belong to the host.
+func validateFiles(files map[string][]byte) error {
+	for path := range files {
+		if path != filepath.Clean(path) || !strings.HasPrefix(path, etcDirectory+"/") {
+			return fmt.Errorf("cannot replace %s, because it is not in %s", path, etcDirectory)
+		}
+	}
+	return nil
+}

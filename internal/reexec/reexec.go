@@ -1,0 +1,181 @@
+// Package reexec starts pallium again in another role. See doc/architecture.md for the reasons.
+package reexec
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/blechschmidt/pallium/internal/security"
+)
+
+const (
+	// hiddenCommand is the first argument if pallium has started itself. The second one is the name of the role.
+	hiddenCommand = "internal"
+	// programName is the name that tools like ps show, instead of the "exe" from self.
+	programName = "pallium"
+	// self is the running program, even if another file has replaced it in the meantime.
+	self = "/proc/self/exe"
+	// firstExtraFD is the file descriptor of the first of the ExtraFiles in the new process.
+	firstExtraFD = 3
+)
+
+var roles = make(map[string]func(args []string) int)
+
+// Register defines a role. The function gets the arguments from Command and returns the exit status. Call Register in
+// an init function.
+func Register(name string, run func(args []string) int) {
+	if _, ok := roles[name]; ok {
+		panic("the role " + name + " is already registered")
+	}
+	roles[name] = run
+}
+
+// Init prepares the process. If pallium has started itself, Init runs the function of the role and does not return.
+// Every program that uses the other packages has to call it first in its main function.
+func Init() {
+	if err := closeOnExec(); err != nil {
+		exit(err)
+	}
+	if len(os.Args) < 2 || os.Args[1] != hiddenCommand {
+		return
+	}
+	// The command line checks this as well, but it does not run in this case.
+	if setuid, err := security.IsSetuid(); err != nil || setuid {
+		exit(errors.Join(err, errors.New("internal commands are not available to a set-user-ID program")))
+	}
+	if len(os.Args) < 3 || roles[os.Args[2]] == nil {
+		exit(fmt.Errorf("unknown internal command: %q", os.Args[2:]))
+	}
+	os.WriteFile("/proc/self/comm", []byte(programName), 0) // This only makes the output of ps more readable.
+	os.Exit(roles[os.Args[2]](os.Args[3:]))
+}
+
+func exit(err error) {
+	fmt.Fprintln(os.Stderr, "Error:", err)
+	os.Exit(1)
+}
+
+// closeOnExec makes sure that programs do not inherit files by accident. Go opens all files in this way, but the process
+// can have got others when it was started.
+func closeOnExec() error {
+	err := unix.CloseRange(firstExtraFD, ^uint(0)>>1, unix.CLOSE_RANGE_CLOEXEC)
+	if !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EINVAL) {
+		return err
+	}
+	entries, err := os.ReadDir("/proc/self/fd") // for Linux before 5.11
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if fd, err := strconv.Atoi(entry.Name()); err == nil && fd >= firstExtraFD {
+			unix.CloseOnExec(fd)
+		}
+	}
+	return nil
+}
+
+// Command returns a command that starts pallium in the given role. Other users can see the arguments. Use a connection
+// from ipc.Pair for everything else.
+func Command(name string, args ...string) *exec.Cmd {
+	return &exec.Cmd{Path: self, Args: append([]string{programName, hiddenCommand, name}, args...)}
+}
+
+// SealedCommand is similar to Command, but for processes that untrusted programs can control. Those can write to the
+// executable file through /proc/<pid>/exe if the current user can, even if the file is not visible to them. In that
+// case, the new process runs a copy in memory that nobody can change.
+//
+// The files are the ExtraFiles of the command. Close the result after the start of the process.
+func SealedCommand(name string, files ...*os.File) (*exec.Cmd, error) {
+	cmd := Command(name)
+	cmd.ExtraFiles = files
+	executable, err := os.Open(self)
+	if err != nil {
+		return nil, fmt.Errorf("cannot open the pallium executable: %w", err)
+	}
+	defer executable.Close()
+	changeable, err := isChangeable(executable)
+	if err != nil {
+		return nil, fmt.Errorf("cannot determine who can change the pallium executable: %w", err)
+	}
+	if changeable {
+		file, err := sealedExecutable()
+		if err != nil {
+			return nil, err
+		}
+		cmd.ExtraFiles = append(cmd.ExtraFiles, file)
+		cmd.Path = "/proc/self/fd/" + strconv.Itoa(firstExtraFD+len(cmd.ExtraFiles)-1)
+	}
+	return cmd, nil
+}
+
+// isChangeable says whether the current user can write to a file or give themselves the permission to do so.
+func isChangeable(file *os.File) (bool, error) {
+	if seals, err := unix.FcntlInt(file.Fd(), unix.F_GET_SEALS, 0); err == nil && seals&unix.F_SEAL_WRITE != 0 {
+		return false, nil
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return false, err
+	}
+	if int(info.Sys().(*syscall.Stat_t).Uid) == os.Getuid() {
+		return true, nil
+	}
+	err = unix.Access("/proc/self/fd/"+strconv.Itoa(int(file.Fd())), unix.W_OK)
+	switch {
+	case err == nil, errors.Is(err, unix.ETXTBSY): // The file can be changed as soon as the program has ended.
+		return true, nil
+	case errors.Is(err, unix.EACCES), errors.Is(err, unix.EPERM), errors.Is(err, unix.EROFS):
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
+// sealedExecutable returns a copy of the running program in memory that nobody can change.
+var sealedExecutable = sync.OnceValues(func() (*os.File, error) {
+	file, err := copyExecutable()
+	if err != nil {
+		return nil, fmt.Errorf("cannot copy the pallium executable to memory, which is necessary because the current user "+
+			"can change it. Install pallium as root: %w", err)
+	}
+	return file, nil
+})
+
+func copyExecutable() (_ *os.File, err error) {
+	source, err := os.Open(self)
+	if err != nil {
+		return nil, err
+	}
+	defer source.Close()
+	const flags = unix.MFD_CLOEXEC | unix.MFD_ALLOW_SEALING
+	fd, err := unix.MemfdCreate(programName, flags|unix.MFD_EXEC)
+	if errors.Is(err, unix.EINVAL) { // Linux before 6.3 does not know MFD_EXEC, because all such files are executable.
+		fd, err = unix.MemfdCreate(programName, flags)
+	}
+	if err != nil {
+		return nil, err
+	}
+	copied := os.NewFile(uintptr(fd), filepath.Join("memory", programName))
+	defer func() {
+		if err != nil {
+			copied.Close()
+		}
+	}()
+	if _, err := io.Copy(copied, source); err != nil {
+		return nil, err
+	}
+	const seals = unix.F_SEAL_WRITE | unix.F_SEAL_SHRINK | unix.F_SEAL_GROW | unix.F_SEAL_SEAL
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_ADD_SEALS, seals); err != nil {
+		return nil, err
+	}
+	return copied, nil
+}

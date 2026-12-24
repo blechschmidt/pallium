@@ -1,3 +1,3 @@
-// Package netns creates and enters the namespaces of a session and manages the links, addresses and routes inside
-// them.
+// Package netns creates sets of namespaces, starts programs in them and gives access to their networks. See
+// doc/architecture.md.
 package netns

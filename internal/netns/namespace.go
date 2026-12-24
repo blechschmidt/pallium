@@ -1,0 +1,274 @@
+package netns
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
+
+	"github.com/blechschmidt/pallium/internal/ipc"
+	"github.com/blechschmidt/pallium/internal/reexec"
+	"github.com/blechschmidt/pallium/internal/security"
+	"github.com/blechschmidt/pallium/internal/sysutil"
+)
+
+// initGrace is the time that an init process has to end all programs and itself.
+const initGrace = programGrace + killTime + 2*time.Second
+
+// Namespace is a set of namespaces: network, mount, PID, IPC, UTS and, if necessary, user. It exists as long as its init
+// process, which ends together with the current process at the latest.
+type Namespace struct {
+	init    *sysutil.Process
+	network *os.File // the network namespace
+	cleanup sysutil.Cleanup
+
+	mu      sync.Mutex // allows only one request at a time
+	control *ipc.Conn
+}
+
+// Create creates a set of namespaces. The current process must be root, either on the host or in a user namespace. If
+// Create fails, nothing is left. The context applies only to the creation.
+func Create(ctx context.Context, config Config) (_ *Namespace, err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("cannot create the namespaces: %w", err)
+		}
+	}()
+	if err := errors.Join(validateMounts(config.Mounts), validateFiles(config.Files)); err != nil {
+		return nil, err
+	}
+	n := new(Namespace)
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, n.cleanup.Run())
+		}
+	}()
+	if config.EtcDir != "" {
+		if err := n.createOverlayDirectories(config.EtcDir); err != nil {
+			return nil, err
+		}
+	}
+	if err := n.startInit(config.UserNamespace); err != nil {
+		return nil, err
+	}
+	if err := n.request(ctx, controlRequest{Setup: newSetupRequest(config)}); err != nil {
+		return nil, err
+	}
+	// The process ID cannot belong to another process, because the init process is a child of this one.
+	n.network, err = os.Open(fmt.Sprintf("/proc/%d/ns/net", n.init.PID()))
+	if err != nil {
+		return nil, err
+	}
+	n.cleanup.Add(n.network.Close) // An open file would keep the network namespace alive.
+	return n, nil
+}
+
+// createOverlayDirectories creates the directories that the kernel needs for the overlay on /etc.
+func (n *Namespace) createOverlayDirectories(parent string) error {
+	for _, name := range []string{upperName, workName} {
+		path := filepath.Join(parent, name)
+		if err := os.Mkdir(path, createdMode); err != nil {
+			return err
+		}
+		n.cleanup.Add(func() error { return os.RemoveAll(path) })
+		// The upper directory determines the permissions of /etc in the namespaces, so they must not depend on the umask.
+		if err := os.Chmod(path, createdMode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (n *Namespace) startInit(userNamespace bool) error {
+	conn, file, err := ipc.Pair()
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	n.control = conn
+	n.cleanup.Add(conn.Close)
+
+	cmd := reexec.Command(initRole)
+	cmd.ExtraFiles = []*os.File{file}
+	if userNamespace {
+		// Programs that run as root in the namespaces must not be able to change pallium. With root privileges on the host,
+		// this would be futile.
+		if cmd, err = reexec.SealedCommand(initRole, file); err != nil {
+			return err
+		}
+	}
+	cmd.Env = []string{} // Programs can read the environment of the init process.
+	// Through a pipe, because programs that run as root could open the terminal of the user through /proc/1/fd otherwise.
+	cmd.Stderr = struct{ io.Writer }{os.Stderr}
+	cmd.Dir = "/"
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags: unix.CLONE_NEWNET | unix.CLONE_NEWNS | unix.CLONE_NEWPID | unix.CLONE_NEWIPC | unix.CLONE_NEWUTS,
+	}
+	if userNamespace {
+		sysutil.MapUser(cmd.SysProcAttr, security.User{}, security.User{})
+	}
+	if n.init, err = sysutil.Start(cmd); err != nil {
+		return err
+	}
+	n.cleanup.Add(n.stopInit)
+	return nil
+}
+
+func (n *Namespace) stopInit() error {
+	n.control.CloseWrite() // tells the init process to end, unless it has already ended
+	select {
+	case <-n.init.Done():
+		return nil
+	case <-time.After(initGrace):
+		return n.init.Stop(0)
+	}
+}
+
+// request sends a request to the init process and waits for its answer. After an error of the context, the connection
+// cannot be used any more.
+func (n *Namespace) request(ctx context.Context, request controlRequest) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	stop := context.AfterFunc(ctx, func() { n.control.SetReceiveDeadline(time.Now()) })
+	defer stop()
+	if err := n.control.Send(request); err != nil {
+		return n.explain(err)
+	}
+	var response controlResponse
+	_, err := n.control.Receive(&response, 0)
+	switch {
+	case ctx.Err() != nil:
+		return context.Cause(ctx)
+	case err != nil:
+		return n.explain(err)
+	default:
+		return response.Error.Err()
+	}
+}
+
+// explain replaces an error of the connection by the reason, if the init process has ended.
+func (n *Namespace) explain(err error) error {
+	if err != io.EOF && !errors.Is(err, unix.EPIPE) {
+		return err
+	}
+	select {
+	case <-n.init.Done():
+		if err := n.init.Wait(); err != nil {
+			return fmt.Errorf("the init process has ended unexpectedly: %w", err)
+		}
+		return errInitEnded
+	case <-time.After(killTime):
+		return errors.New("the init process has closed the connection")
+	}
+}
+
+// PID returns the process ID of the init process. The files in /proc/<pid>/ns refer to the namespaces.
+func (n *Namespace) PID() int { return n.init.PID() }
+
+// Done returns a channel that is closed when the namespaces do not exist any more.
+func (n *Namespace) Done() <-chan struct{} { return n.init.Done() }
+
+// Close ends all programs in the namespaces and removes the namespaces. Programs have a short time to end by themselves.
+func (n *Namespace) Close() error { return n.cleanup.Run() }
+
+// ReplaceFiles replaces files in /etc of the namespaces. The files of the host do not change.
+func (n *Namespace) ReplaceFiles(ctx context.Context, files map[string][]byte) error {
+	if len(files) == 0 {
+		return nil
+	}
+	return n.request(ctx, controlRequest{Files: files})
+}
+
+// Mount carries out further mounts. In contrast to those of the configuration, their sources cannot be in RuntimeDir.
+// Programs that are already running see the changes, too.
+func (n *Namespace) Mount(ctx context.Context, mounts []Mount) error {
+	if len(mounts) == 0 {
+		return nil
+	}
+	return n.request(ctx, controlRequest{Mounts: encodeMounts(mounts)})
+}
+
+// Start starts a program in the namespaces. The context applies only to the start. Close the result.
+func (n *Namespace) Start(ctx context.Context, program Program) (*Process, error) {
+	conn, file, err := ipc.Pair()
+	if err != nil {
+		return nil, err
+	}
+	err = n.connect(file)
+	file.Close()
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return startProgram(ctx, conn, program)
+}
+
+// connect passes a connection to a client on to the init process, which starts a program for the client.
+func (n *Namespace) connect(client *os.File) error {
+	if err := n.control.Send(controlRequest{}, client); err != nil {
+		return n.explain(err)
+	}
+	return nil
+}
+
+// Do calls a function on a thread in the network namespace. Sockets that the function creates belong to this namespace
+// forever, and can be used outside of the function.
+//
+// The function must not start goroutines, because they run on other threads. This includes functions that do this
+// internally, for example net.Dial if it has to resolve a name. It must also not start processes with sysutil.Start or
+// with Pdeathsig.
+func (n *Namespace) Do(f func() error) error {
+	return onNewThread(func() error {
+		var switchErr error
+		network, err := n.network.SyscallConn() // In contrast to Fd, this keeps the file from being closed meanwhile.
+		if err == nil {
+			err = network.Control(func(fd uintptr) { switchErr = unix.Setns(int(fd), unix.CLONE_NEWNET) })
+		}
+		if err := errors.Join(err, switchErr); err != nil {
+			return fmt.Errorf("cannot switch to the network namespace: %w", err)
+		}
+		return f()
+	})
+}
+
+// Netlink returns a handle to configure the interfaces, addresses and routes in the network namespace. It can be used on
+// any thread. Close it after use, because it keeps the network namespace alive.
+func (n *Namespace) Netlink() (*netlink.Handle, error) {
+	var handle *netlink.Handle
+	err := n.Do(func() (err error) {
+		handle, err = netlink.NewHandle(unix.NETLINK_ROUTE)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("cannot access the network configuration: %w", err)
+	}
+	return handle, nil
+}
+
+// onNewThread calls a function on a thread that ends afterwards. The function can change the thread in ways that cannot
+// be undone.
+func onNewThread(f func() error) error {
+	result := make(chan error, 1)
+	go func() {
+		// Without a call of UnlockOSThread, the thread ends together with the goroutine.
+		runtime.LockOSThread()
+		if unix.Gettid() != unix.Getpid() {
+			result <- f()
+			return
+		}
+		// This is the main thread, which would remain, because Go cannot end it. While it is locked, another goroutine gets
+		// another thread.
+		result <- onNewThread(f)
+		runtime.UnlockOSThread()
+	}()
+	return <-result
+}

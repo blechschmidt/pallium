@@ -49,8 +49,8 @@ privileges, no user namespace is needed, but the processes are the same. There i
 The Python version forks and calls `unshare` and `setns` in the child. A Go program cannot do that:
 
 - It always has several threads. The kernel refuses `unshare(CLONE_NEWUSER)` and `setns` to a user namespace in a
-  process with several threads, and `setns` to a mount namespace if the threads share their working directory, which they
-  do by default.
+  process with several threads, and `setns` to a mount namespace if the threads share their working directory, which
+  they do by default.
 - A fork copies only the calling thread. The Go runtime does not work in the child, which may therefore do nothing but
   call `execve`.
 
@@ -80,15 +80,16 @@ Front end and supervisor:
 Supervisor and init process:
 
 1. The supervisor creates a socket pair and starts the init process with the flags for all new namespaces.
-2. It sends the configuration: mounts, host name, the directory for changes to `/etc`.
-3. The init process prepares the namespaces from the inside, and answers `ready` or an error.
+2. It sends the configuration: mounts, host name, files in `/etc` and the directory for the changes to `/etc`.
+3. The init process [prepares the namespaces](#mounts) from the inside, activates the loopback interface, and answers
+   `ready` or an error.
 4. The supervisor opens the network namespace through `/proc/<pid>/ns/net` and configures it from the outside.
-5. The connection stays open. When the supervisor closes it, or ends for any reason, the init process ends. Then the
-   kernel kills all other processes in the PID namespace. The namespaces and their network interfaces disappear with the
-   last process.
+5. The connection stays open. The supervisor uses it for further mounts and changes to `/etc`. When the supervisor
+   closes it, or ends for any reason, the init process [ends all programs](#cleanup) and then itself. The namespaces and
+   their network interfaces disappear with the last process.
 
-The namespaces thus persist exactly as long as the init process. pallium does not mount them to files as `ip netns` does,
-because such mounts would remain after a crash.
+The namespaces thus persist exactly as long as the init process. pallium does not mount them to files as `ip netns`
+does, because such mounts would remain after a crash.
 
 The sets of an unprivileged session are siblings, which all belong to the user namespace of the supervisor:
 
@@ -102,8 +103,9 @@ user namespace of the host
 
 A program that runs as root in one set therefore has no power over the other sets.
 
-If user namespaces are not available, the error message names the setting that prevents them: the kernel parameters
-`kernel.unprivileged_userns_clone`, `user.max_user_namespaces` and `kernel.apparmor_restrict_unprivileged_userns`.
+If the system does not allow the namespaces, the error message names the kernel parameter that prevents them:
+`kernel.unprivileged_userns_clone`, `kernel.apparmor_restrict_unprivileged_userns` or one of the limits
+`user.max_*_namespaces`.
 
 ## User and group IDs
 
@@ -132,9 +134,9 @@ messages:
 | ← init | `exited` | Exit status |
 
 - A message consists of its length and a JSON object. File descriptors are attached to it with `SCM_RIGHTS`.
-- The program is the leader of a new session and process group.
+- The program is the leader of a new session and process group. It starts with the default behavior for all signals.
 - If the connection is closed before the program has ended, the init process ends the process group: first with
-  `SIGTERM`, and after a grace period with `SIGKILL`. A client that has crashed does not leave its program behind.
+  `SIGTERM`, and after two seconds with `SIGKILL`. A client that has crashed does not leave its program behind.
 - The init process looks up the program in the `PATH` of the program, because it sees the same files.
 - The init process collects all ended processes in its PID namespace, including those whose parents have ended. For
   this, it calls `wait4` for any child. This must not happen while a program is being started, because the Go standard
@@ -146,9 +148,9 @@ messages:
 
 1. The front end connects to the socket `control` in the directory of the session. Only the user can access it.
 2. It sends the index of the set and a file descriptor for its own PID namespace.
-3. The supervisor checks that the client has the same user and the same PID namespace as itself. Programs in a set are in
-   another PID namespace and cannot get a file descriptor for that of the host. So they cannot leave their set in this
-   way, even if they can access the socket.
+3. The supervisor checks that the client has the same user and the same PID namespace as itself. Programs in a set are
+   in another PID namespace. Without root privileges on the host, they cannot get a file descriptor for that of the
+   host. So they cannot leave their set in this way, even if they can access the socket.
 4. The supervisor passes the connection on to the init process and has no more part in it.
 5. The front end starts the program with the messages from the previous section.
 
@@ -161,9 +163,9 @@ Network namespaces are the exception: every thread can have its own. The supervi
 addresses, routes and firewall rules, and to open sockets in the namespaces of the hops.
 
 `Namespace.Do` runs a function on a separate thread in the network namespace of a set. The thread never returns to the
-Go scheduler. It ends together with the function, because it cannot always go back: switching to the network namespace of
-the host requires privileges in the user namespace of the host, which the supervisor of an unprivileged session does not
-have.
+Go scheduler. It ends together with the function, because it cannot always go back: switching to the network namespace
+of the host requires privileges in the user namespace of the host, which the supervisor of an unprivileged session does
+not have.
 
 - A socket belongs to the namespace in which it was created and can be used on every thread. `Do` only has to create it.
 - A goroutine that is started in the function runs on another thread, and thus in the network namespace of the host. The
@@ -179,23 +181,27 @@ The init process does the following in its mount namespace:
    USB drive, but the host does not see those of the namespace.
 2. It mounts an overlay on `/etc`. The lower layer is the `/etc` of the host. The changes are stored in the directory of
    the session.
-3. It opens the sources of the mounts in the configuration.
-4. It covers the runtime directory of pallium with an empty file system, so that programs cannot see the state of the
+3. It replaces the files in `/etc` that the configuration contains, such as `resolv.conf`.
+4. It mounts `/proc` for the new PID namespace.
+5. It opens the sources of the mounts in the configuration.
+6. It covers the runtime directory of pallium with an empty file system, so that programs cannot see the state of the
    sessions.
-5. It mounts `/proc` for the new PID namespace.
-6. It carries out the mounts.
+7. It carries out the mounts.
 
 The overlay is the reason that every set has its own `/etc/resolv.conf`. A bind mount of this single file would not be
 enough: it disappears when a program on the host replaces the file, as NetworkManager does. On many systems, the file is
-a symbolic link to a file outside of `/etc`. pallium always replaces the file instead of writing to it, because a program
-with root privileges would otherwise change the file of the host.
+a symbolic link to a file outside of `/etc`. pallium always replaces the file instead of writing to it, because with
+root privileges, it would otherwise change the file of the host. Without root privileges, the changed files belong to
+the user, so programs can change them as well. This affects only their own set.
 
 A mount has a source, a target, a type and options. It is a recursive bind mount if it has no type. Missing targets are
-created. All sources are opened before the first mount, so a mount never hides the source of another.
+created, also in directories of the host if nothing is mounted there. All sources are opened before the first mount, so
+a mount never hides the source of another. Sources can be *in* the runtime directory. If a source contains the whole
+runtime directory, as `/run` does, the runtime directory remains hidden at the target, too.
 
-A new file system for the root directory needs an additional step, because it does not take effect for processes that are
-already running. The init process mounts it elsewhere and then exchanges it for the old one with `pivot_root`. The old
-root directory is only detached after all other mounts, because it contains their sources.
+A new file system for the root directory needs an additional step, because it does not take effect for processes that
+are already running. The init process mounts it elsewhere and then exchanges it for the old one with `pivot_root`. The
+old root directory is only detached after all other mounts, because it contains their sources.
 
 ## Terminal and signals
 
@@ -208,15 +214,26 @@ If standard input, output and error of the front end are all terminals, the prog
 - When the size of the window changes, the front end changes the size of the new terminal.
 - The front end restores the mode of the terminal on every way out.
 
-Otherwise, the program gets the files of the front end directly. In both cases, the program has no access to the
-controlling terminal of the user, so it cannot type commands into it.
+Otherwise, the program gets the files of the front end directly, for example if the output goes to another program. In
+both cases, the terminal of the user is not the controlling terminal of the program, so the program cannot type commands
+into it.
 
 The front end passes `SIGINT`, `SIGQUIT`, `SIGTERM`, `SIGHUP`, `SIGUSR1` and `SIGUSR2` on to the process group of the
-program. It does not use signals that were ignored when it was started, as is the case after `nohup`. If the program does
-not end within a grace period after `SIGTERM` or `SIGHUP`, the front end ends the session.
+program. It keeps ignoring signals that were already ignored when it was started, as is the case after `nohup`. If the
+program does not end within five seconds after `SIGTERM` or `SIGHUP`, the front end sends `SIGKILL`.
 
-The supervisor has no terminal. Questions of its helpers, for example for the password of an SSH key, have to be asked by
-the front end.
+The shell of the user knows only the front end. The kernel does not apply its rules for background jobs to the program,
+because the program belongs to another session. The front end therefore has to do this:
+
+- When the user stops the front end with Ctrl+Z, it stops the program first. The shell continues both of them.
+- As a background job, for example after `pallium run firefox &`, the front end copies only the output of the new
+  terminal, because the input is for the shell. It checks regularly whether it has come to the foreground. Neither the
+  kernel nor every shell reports this.
+- A program that would get the terminal of the user directly gets `/dev/null` instead if it starts in the background.
+  Otherwise, it could take away what the user types into the shell.
+
+The supervisor and its helpers have no controlling terminal. Their questions, for example for the password of an SSH
+key, have to be asked by the front end.
 
 ## Cleanup
 
@@ -230,20 +247,27 @@ order, each of them once, and all of them even if some fail. Signals do not inte
 | `SIGINT` or `SIGTERM` during the setup | The front end closes the connection. The supervisor cancels the setup and cleans up |
 | An error during the setup | The supervisor cleans up and reports the error |
 | `SIGTERM` to the supervisor | It cleans up. The init processes end their programs, so the front end ends as well |
-| `SIGKILL` to the front end | The kernel closes the connection. The supervisor cleans up |
-| `SIGKILL` to the supervisor | The kernel closes the connections to the init processes and sends them `SIGKILL` (`PR_SET_PDEATHSIG`). Processes, namespaces and their interfaces disappear. Only files and changes to the network of the host remain |
+| `SIGKILL` to the front end | The kernel closes the connection. The supervisor cleans up, and reports errors itself |
+| `SIGKILL` to the supervisor | The kernel closes the connections to the init processes and sends them and the helpers `SIGKILL` (`PR_SET_PDEATHSIG`). Processes, namespaces and their interfaces disappear. Only files, changes to the network of the host and processes that a helper has started on the host remain |
 
-At the end of a session, the init process sends `SIGTERM` to all programs. After a grace period, it ends itself, and the
-kernel kills the rest.
+At the end of a session, the init process sends `SIGTERM` to all processes in its PID namespace, and `SIGKILL` if some
+of them still run after two seconds. It tells the front end how the program has ended, and then ends itself. The kernel
+would kill any remaining process.
 
-`PR_SET_PDEATHSIG` refers to the *thread* that has started a process. Go ends threads at times of its own choosing, which
-would kill the process too early. `sysutil.Start` therefore starts all processes with this setting on one thread that
-lives as long as the program.
+The kernel removes network interfaces in the background. When the supervisor has ended, an interface on the host that is
+connected with a namespace can still exist for a moment.
+
+`PR_SET_PDEATHSIG` refers to the *thread* that has started a process. Go ends threads at times of its own choosing,
+which would kill the process too early. `sysutil.Start` therefore starts all processes with this setting on one thread
+that lives as long as the program.
 
 ## Trust boundaries
 
-Programs in the namespaces are not trusted. If they run as root of their set, they can also control its init process.
-This has consequences:
+Programs in the namespaces are not trusted. If they run as the user, they have no power over their set. They have the
+same user ID as the init process, but the kernel does not let them control it like a debugger, because it belongs to
+another user namespace.
+
+If programs run as root of their set, they can also control its init process. This has consequences:
 
 - The supervisor does not carry out requests of an init process. It checks the answers like any other input.
 - The user namespaces of the sets are siblings, so taking over one init process does not help against another.
@@ -251,6 +275,12 @@ This has consequences:
   file system. If the user could change this file, pallium runs the init process from a sealed copy in memory instead.
   Otherwise, a program in a sandbox could replace pallium itself.
 - The environment of the init process is empty, because `/proc/1/environ` is readable for programs.
+- The init process has no file of the user open. Its error messages go through a pipe, because `/proc/1/fd/2` would lead
+  to the terminal of the user otherwise.
+
+Root of a set can also remove the mounts of the init process. What they have covered becomes visible again: the `/proc`
+of the host and the state of the sessions. Only a [new root directory](#mounts) prevents this, because nothing is below
+it. Without one, all programs can access the files of the user on the host anyway.
 
 With root privileges, programs that run as root are not confined by any of this: they are root of the host.
 
@@ -271,8 +301,9 @@ The isolation of the file system and restrictions of system calls are the task o
 ## Rules for new code
 
 - Do not call `unshare` or `setns` directly. Use `netns.Create` and `Namespace.Do`.
-- Do not use `netlink.NewHandleAt`, or functions of other libraries that switch to a namespace and back. They ignore that
-  the way back can fail, and the scheduler would use the thread for something else. Create the handle in `Namespace.Do`.
+- Do not use `netlink.NewHandleAt`, or functions of other libraries that switch to a namespace and back. They ignore
+  that the way back can fail, and the scheduler would use the thread for something else. Create the handle in
+  `Namespace.Do`.
 - Do not set `Pdeathsig` without `sysutil.Start`.
 - Do not call `signal.Ignore` in a process that starts programs, because they would inherit it. Use `signal.Notify`.
 - Register the cleanup immediately after each successful step, not at the end of the setup.
