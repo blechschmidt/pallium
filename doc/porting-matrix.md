@@ -105,7 +105,7 @@ row:
 | PRF-15 | Under `sudo`, the real user comes from `SUDO_UID` and `SUDO_GID` | `pallium/security.py:25` | `pallium/security.py` | `internal/security` | `TestRealUser` | pass |
 | PRF-16 | pallium works without root privileges | `README.md:11`, `doc/FAQ.md:17` | `pallium/netns.py`, `pallium/sandbox.py` | `internal/netns` | `integration.TestUnprivileged/run` | todo T04 |
 | PRF-17 | Expected errors print `Error: <message>` and exit with 1 ([F12](#findings)) | `pallium/cmd.py:365` | `pallium/cmd.py`, `pallium/exceptions.py` | `internal/cli` | `TestMain/user_error` | todo T06 |
-| PRF-18 | `paths` in `/etc/pallium/global.json` overrides the location of external programs. The file must belong to root and must not be writable by others | `pallium/util.py:584` | `pallium/util.py` | `internal/config` | `TestGlobalConfig` | pass |
+| PRF-18 | `paths` in `/etc/pallium/global.json` overrides the location of external programs. The file must belong to root and must not be writable by others | `pallium/util.py:584` | `pallium/util.py` | `internal/config`, `internal/sysutil` | `TestGlobalConfig`, `TestLookupTool/global_config` | todo T04 |
 | PRF-19 | Temporary files are kept in a directory that is removed on exit | `pallium/util.py:466` | `pallium/util.py` | `internal/sysutil` | `TestTempDir` | todo T04 |
 | PRF-20 | Everything is cleaned up after a normal exit, `SIGINT`, `SIGTERM` and a failed setup ([F46](#findings)) | `pallium/onexit.py:27`, `pallium/profiles.py:1277` | `pallium/onexit.py`, `pallium/profiles.py` | `internal/sysutil`, `internal/session` | `integration.TestCleanup` | todo T04 |
 | PRF-21 | By default, only the network is isolated. Host files and the X11 socket stay available | `README.md:282`, `doc/examples.md:129` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestDefaultIsolation` | todo T10 |
@@ -217,7 +217,7 @@ row:
 | CFG-04 | `chain` at the top level, an alias of `network.chain` | `doc/overview.md:13`, `pallium/config.py:223` | `pallium/config.py` | `internal/config` | `TestParseNetwork/top_level_chain` | pass |
 | CFG-05 | `chain` and `network` together are an error | `pallium/config.py:233` | `pallium/config.py` | `internal/config` | `TestParseNetwork/chain_and_network` | pass |
 | CFG-06 | `bridge` at the top level ([F02](#findings)) | `doc/overview.md:131` | `pallium/config.py` | `internal/config` | `TestParseNetwork/top_level_bridge` | pass |
-| CFG-07 | Unknown properties ([F03](#findings), [F57](#findings)) | `pallium/config.py:86` | `pallium/config.py` | `internal/config` | `TestParseProfile/unknown_property` | pass |
+| CFG-07 | Unknown properties ([F03](#findings), [F57](#findings)) | `pallium/config.py:86` | `pallium/config.py` | `internal/config`, `internal/cli` | `TestParseProfile/unknown_property`, `TestMain/profile_warnings` | todo T06 |
 | CFG-08 | A value of the wrong type is an error ([F04](#findings)) | `pallium/config.py:57`, `pallium/sandbox.py:570` | `pallium/config.py`, `pallium/sandbox.py`, `pallium/hops/hop.py` | `internal/config` | `TestParseProfile/wrong_type` | pass |
 | CFG-09 | A profile can be parsed without starting programs or writing files ([F08](#findings)) | `pallium/config.py:73` | `pallium/config.py`, `pallium/sandbox.py`, `pallium/xpra.py` | `internal/config` | `TestParseProfile/no_side_effects` | pass |
 
@@ -300,7 +300,7 @@ row:
 | HOP-05 | `dns` with `tcp://<ip>`, optionally with a port: queries are forwarded over TCP ([F32](#findings)) | `doc/overview.md:29` | `pallium/hops/hop.py`, `pallium/dnsproxy.py` | `internal/dns` | `TestTCPProxy`, `integration.TestDNS/tcp` | todo T08 |
 | HOP-06 | `dns` with both kinds of servers | `pallium/hops/hop.py:119` | `pallium/hops/hop.py`, `pallium/dnsproxy.py` | `internal/dns` | `integration.TestDNS/mixed` | todo T08 |
 | HOP-07 | Without `dns`, the servers provided by a hop are used in the next namespace | `doc/overview.md:29`, `pallium/hops/hop.py:312` | `pallium/hops/hop.py`, `pallium/resolvconf.py` | `internal/dns` | `integration.TestDNS/propagation` | todo T08 |
-| HOP-08 | `quiet` for a single hop | `pallium/hops/hop.py:95` | `pallium/hops/hop.py` | `internal/hops` | `TestParseHop/quiet` | pass |
+| HOP-08 | `quiet` for a single hop | `pallium/hops/hop.py:95` | `pallium/hops/hop.py` | `internal/hops` | `TestParseHop/quiet`, `integration.TestSOCKS/quiet` | todo T08 |
 | HOP-09 | `providing_routes` ([F07](#findings)) | `pallium/hops/hop.py:104` | `pallium/hops/hop.py` | `internal/hops` | `TestParseHop/providing_routes` | pass |
 | HOP-10 | Several hops form a chain: the last hop is reached through all previous ones | `README.md:139` | `pallium/profiles.py`, `pallium/hops/hop.py` | `internal/session` | `integration.TestChain/order` | todo T08 |
 | HOP-11 | A dummy hop is added to every chain and becomes the namespace of the application | `pallium/profiles.py:101` | `pallium/profiles.py`, `pallium/hops/dummy.py` | `internal/hops` | `integration.TestNoChain` | todo T06 |
