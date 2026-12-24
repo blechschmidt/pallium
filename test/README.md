@@ -87,6 +87,9 @@ Please follow these rules:
   the shard sets `internet`. Use the [service lab](#the-service-lab) instead.
 - A test that routes all traffic, or that can interrupt the network of the system in another way, must first call
   `guard.RequireRebootTimer(t)`. Its shard needs `"reboot_timer": true`.
+- Test what a session changes on the host with `thisMachine` as well, not only with a host in a namespace. udev changes
+  the hardware addresses and kernel parameters of new interfaces of the system a moment after their creation. It does
+  not see those in other network namespaces.
 - Write files that help to understand a failure, such as packet captures, to `$PALLIUM_TEST_ARTIFACTS`.
 - Do not create another package for integration tests, because the harness compiles only this one. Its function
   `TestMain` keeps the tests from running outside of a virtual machine.
@@ -101,6 +104,7 @@ These functions help to test code that uses namespaces, see [`doc/architecture.m
 | `newLeakCheck` | Compares the processes, namespaces, mounts, network interfaces and files before and after a session |
 | `startChain` | Connects two sets of namespaces with each other and with a host, optionally with a WireGuard tunnel and a bridge |
 | `thisMachine`, `clientOf`, `newHost` | Return a host for `startChain`: the virtual machine itself, the client of a [lab](#the-service-lab), or a new set of namespaces |
+| `cable` | Connects two hosts with a pair of network interfaces that udev leaves alone |
 | `host.expectRestored` | Checks at the end of the test that the interfaces, addresses, routes, firewall rules and network parameters of the host are the same as before |
 
 ## The service lab
