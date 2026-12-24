@@ -1,0 +1,106 @@
+package services
+
+import (
+	"bytes"
+	"encoding/binary"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+func TestFindLeaks(t *testing.T) {
+	t.Parallel()
+	hop, resolver := socksAddresses.IPv4, publicResolver.IPv4
+	sent := func(destination netip.Addr, port uint16) Packet {
+		return Packet{
+			Interface: "eth0", Sent: true, EtherType: unix.ETH_P_IP, Protocol: unix.IPPROTO_UDP,
+			Source:      netip.AddrPortFrom(clientAddresses.IPv4, 40000),
+			Destination: netip.AddrPortFrom(destination, port),
+		}
+	}
+	received := sent(resolver, 53)
+	received.Sent = false
+	// Every computer sends these packets.
+	solicitation := Packet{
+		Sent: true, EtherType: unix.ETH_P_IPV6, Protocol: unix.IPPROTO_ICMPV6, Type: 135,
+		Destination: netip.MustParseAddrPort("[ff02::1:ff00:1]:0"),
+	}
+	local := []Packet{
+		solicitation,
+		{Sent: true, EtherType: unix.ETH_P_ARP},
+		{Interface: "eth1", Sent: true, EtherType: unix.ETH_P_PPP_DISC},
+		{Interface: "eth1", Sent: true, EtherType: unix.ETH_P_PPP_SES, PPP: true},
+	}
+	ping := solicitation
+	ping.Type = 128
+	overPPP := sent(resolver, 53)
+	overPPP.Interface, overPPP.PPP = "eth1", true
+
+	for name, test := range map[string]struct {
+		packets []Packet
+		allowed []netip.Addr
+		want    []string // parts of the error
+	}{
+		"only the hop":       {append(local, sent(hop, 1080), received), []netip.Addr{hop}, nil},
+		"nothing is allowed": {append(local, received), nil, nil},
+		"DNS leak": {
+			[]Packet{sent(hop, 1080), sent(resolver, 53)}, []netip.Addr{hop}, []string{"1 packets", "> 1.1.1.1:53"}},
+		"leak over PPPoE": {
+			[]Packet{overPPP}, nil, []string{"1 packets", "eth1 ppp udp 203.0.113.10:40000 > 1.1.1.1:53"}},
+		"ping": {[]Packet{ping}, nil, []string{"1 packets", "icmp6"}},
+		// Unknown protocols could contain anything.
+		"unknown protocol": {
+			[]Packet{{Sent: true, EtherType: unix.ETH_P_IPX}}, nil, []string{"1 packets", "ethertype 0x8137"}},
+		"capture without packets": {local, []netip.Addr{hop}, []string{"has not sent any packet to " + hop.String()}},
+		"both errors": {
+			[]Packet{sent(resolver, 53), sent(resolver, 80)}, []netip.Addr{hop},
+			[]string{"2 packets", "> 1.1.1.1:53", "> 1.1.1.1:80", "has not sent any packet to " + hop.String()}},
+	} {
+		err := findLeaks(test.packets, test.allowed)
+		if (err != nil) != (test.want != nil) {
+			t.Errorf("%s: got the error %v", name, err)
+			continue
+		}
+		for _, part := range test.want {
+			if !strings.Contains(err.Error(), part) {
+				t.Errorf("%s: the error does not contain %q: %v", name, part, err)
+			}
+		}
+	}
+}
+
+func TestPcapFile(t *testing.T) {
+	t.Parallel()
+	var output bytes.Buffer
+	w := newPcapWriter(&output)
+	now := time.Date(2026, 12, 24, 12, 30, 0, 123_456_789, time.UTC)
+	small, large := []byte("frame"), bytes.Repeat([]byte("x"), captureLength+1)
+	for _, frame := range [][]byte{small, large} {
+		if err := w.write(now, frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.flush(); err != nil {
+		t.Fatal(err)
+	}
+	// See https://ietf-opsawg-wg.github.io/draft-ietf-opsawg-pcap/draft-ietf-opsawg-pcap.html
+	header := []uint32{0xa1b23c4d, 4<<16 | 2, 0, 0, captureLength, 1}
+	seconds, nanoseconds := uint32(now.Unix()), uint32(123_456_789)
+	var want []byte
+	for _, part := range []any{
+		header,
+		[]uint32{seconds, nanoseconds, 5, 5}, small,
+		[]uint32{seconds, nanoseconds, captureLength, captureLength + 1}, large[:captureLength],
+	} {
+		var err error
+		if want, err = binary.Append(want, binary.LittleEndian, part); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !bytes.Equal(output.Bytes(), want) {
+		t.Errorf("got the file % x, want % x", output.Bytes()[:80], want[:80])
+	}
+}

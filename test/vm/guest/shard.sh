@@ -20,9 +20,10 @@ start() {
   install -d -o "$user" "$results/artifacts"
   : > "$results/output.log"
   set -- --setenv=LANG=C.UTF-8 --setenv=PALLIUM_TEST_ARTIFACTS="$results/artifacts"
+  # The services of the unprivileged user provide its runtime directory and D-Bus, as after a login. Tests that run as
+  # root need them for the programs that they start as this user.
+  systemctl start "user@$(id -u tester).service"
   if [ "$uid" -ne 0 ]; then
-    # The services of the user provide the runtime directory and D-Bus, as after a login.
-    systemctl start "user@$uid.service"
     set -- "$@" --setenv=XDG_RUNTIME_DIR="/run/user/$uid" \
       --setenv=DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus"
   fi

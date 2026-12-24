@@ -8,6 +8,7 @@ The unit tests are next to the code. `go test ./...` runs them and skips the int
 
 - [Running the tests](#running-the-tests)
 - [Adding tests](#adding-tests)
+- [The service lab](#the-service-lab)
 - [The reboot timer](#the-reboot-timer)
 - [How the virtual machines work](#how-the-virtual-machines-work)
 - [Updating the disk image](#updating-the-disk-image)
@@ -64,8 +65,8 @@ These environment variables change the defaults:
 ## Adding tests
 
 The tests are in the package [`test/integration`](integration). They are compiled on the host and copied into the
-virtual machine, together with `extra` and `test/integration/testdata`. The programs `pallium` and `with-reboot-timer`
-are in the `PATH`. Other files of the repository are not available.
+virtual machine, together with `extra` and `test/integration/testdata`. The programs `pallium`, `with-reboot-timer` and
+[`lab`](#the-service-lab) are in the `PATH`. Other files of the repository are not available.
 
 [`shards.json`](integration/shards.json) assigns each test to at least one shard. Each shard gets its own virtual
 machine, in which its tests run one after another. `go test ./test/vm` reports tests that do not belong to any shard.
@@ -82,8 +83,8 @@ machine, in which its tests run one after another. `go test ./test/vm` reports t
 
 Please follow these rules:
 
-- Tests must not depend on external servers. Start the servers that you need in the virtual machine. It has neither a
-  default route nor a DNS server, unless the shard sets `internet`.
+- Tests must not depend on external servers. The virtual machine has neither a default route nor a DNS server, unless
+  the shard sets `internet`. Use the [service lab](#the-service-lab) instead.
 - A test that routes all traffic, or that can interrupt the network of the system in another way, must first call
   `guard.RequireRebootTimer(t)`. Its shard needs `"reboot_timer": true`.
 - Write files that help to understand a failure, such as packet captures, to `$PALLIUM_TEST_ARTIFACTS`.
@@ -98,6 +99,88 @@ These functions help to test code that uses namespaces, see [`doc/architecture.m
 | `startSession` | Starts a small session with two connected sets of namespaces, in which the test can run programs with `run` and `shell` |
 | `startFrontEnd` | Does the same in a separate process, which can get signals and use a terminal |
 | `newLeakCheck` | Compares the processes, namespaces, mounts, network interfaces and files before and after a session |
+
+## The service lab
+
+The package [`test/services`](services) contains a small internet for the tests. It consists of network namespaces in
+the virtual machine, so that it needs neither external servers nor a connection to the internet:
+
+```text
+client --------- home ------+                +------ servers ------ socks, http-proxy, ssh, openvpn,
+client2 -------- home ------+                |                      wireguard, openconnect, tor
+                            +--- internet ---+
+client --------- dsl -------+                |
+                                             +------ targets ------ target
+```
+
+pallium runs on the machine `client`. The machine `internet` is the router. It also belongs to the internet provider of
+the client. The machine `target` contains a web server that returns the address of its client. As each server has other
+addresses, the answer shows which way a connection has taken. Every start creates new keys and passwords.
+
+| Service | Server | Name | Addresses |
+|---|---|---|---|
+| (always) | Web server for HTTP and HTTPS, also known as `api.ipify.org`, `wtfismyip.com` and `check.torproject.org` | `web.test` | 192.0.2.80, 2001:db8:192::80 |
+| (always) | Public DNS server over UDP and TCP | `resolver.test` | 1.1.1.1, 2606:4700:4700::1111 |
+| (always) | DNS server of the provider, which the client uses by default | `resolver.test` | 203.0.113.1, 2001:db8:203::1 |
+| `SOCKS` | Dante with a password, forwards TCP and UDP | `socks.test` | 198.51.100.10, 2001:db8:198::10 |
+| `HTTPProxy` | Squid with a password | `http-proxy.test` | 198.51.100.20, 2001:db8:198::20 |
+| `SSH` | OpenSSH with a key and a password | `ssh.test` | 198.51.100.30, 2001:db8:198::30 |
+| `OpenVPN` | OpenVPN over UDP and TCP, with a certificate or a password, with DNS or only with routes | `openvpn.test` | 198.51.100.40, 2001:db8:198::40 |
+| `WireGuard` | WireGuard | `wireguard.test` | 198.51.100.50, 2001:db8:198::50 |
+| `OpenConnect` | ocserv with a password | `openconnect.test` | 198.51.100.60, 2001:db8:198::60 |
+| `PPPoE` | pppoe-server of the provider with a password, on the interface `eth1` of the client | | 100.64.0.0/24 for the clients |
+| `Tor` | Private Tor network with three authorities, two relays, an exit and an onion service. Tor clients use it by default. | | exit: 198.51.100.76, 2001:db8:198::76 |
+
+The client itself has the addresses 203.0.113.10 and 2001:db8:203::10. If a server sees one of them, a connection has
+bypassed the hops of pallium. The name `resolver.test` always has the address of the DNS server that has answered.
+
+### Using the lab in a test
+
+```go
+func TestSOCKS(t *testing.T) {
+	lab := services.Start(t, services.SOCKS) // stops at the end of the test
+	capture := lab.Capture(t)
+	profile := ... // with lab.SOCKS.IPv4, lab.SOCKS.Port, lab.SOCKS.Username and lab.SOCKS.Password
+	out, err := lab.Client.CommandAs(t.Context(), tester, "pallium", "exec", profile, "curl", "https://web.test").Output()
+	if err != nil || !lab.SOCKS.Contains(string(out)) {
+		t.Errorf("the web server sees the address %q, error: %v", out, err)
+	}
+	capture.CheckLeaks(t, lab.SOCKS.IPv4)
+}
+```
+
+| Function | Purpose |
+|---|---|
+| `Start` | Starts only the given services and returns when a client can use them. This takes one to five seconds without hardware virtualization, and half a minute with the Tor network. |
+| `Machine.Command`, `Machine.CommandAs` | Run a program on a machine, as root or as another user. The test needs root privileges (`"user": "root"`), but pallium should also be tested with `CommandAs` as `tester`. |
+| `Machine.Do` | Runs a Go function on a machine |
+| `Lab.Capture` | Records all packets that leave the client, whatever pallium does with namespaces and routes |
+| `Capture.CheckLeaks` | Fails if the client has sent packets to other addresses than the given ones, or if one of these addresses has not received any packet |
+| `DNSServers.Queries`, `WebServer.Requests` | What the servers have received |
+| `DNSServers.Add` | Adds a name |
+| `Lab.Check` | Uses a service with an ordinary client program, on another machine. This shows whether the service or pallium is the reason for a problem. |
+
+If the test fails, its artifacts contain the logs of all services, the state of the network of each machine and the
+recorded packets. The packets can contain passwords, but these were only valid in this lab.
+
+A profile without an option for the Tor network works in the lab: Tor reads `/etc/tor/torrc-defaults`, and this file
+exists on the client. The same applies to SSH, whose keys are in `/etc/ssh`.
+
+Programs in the lab share the processes, the file system and the D-Bus of the virtual machine. Only the network, the
+host name, `/etc` and `/sys` are separate. For example, `resolvectl` does not see the network of the client, but changes
+the DNS server of the virtual machine. The programs `vpnc-script` and `wg-quick` call it.
+
+### Using the lab on the command line
+
+The program `lab` starts the lab, runs a program on the client and stops the lab again. The environment variable
+`PALLIUM_LAB` contains the path of a JSON file with all addresses and passwords.
+
+```sh
+go run ./test/vm/cmd/vmtest shell                              # open a shell in a virtual machine, and then:
+lab                                                            # open a shell on the client, with all services
+lab -services socks,tor -user tester curl https://web.test     # run a program as another user
+lab -check                                                     # use each service with an ordinary client program
+```
 
 ## The reboot timer
 

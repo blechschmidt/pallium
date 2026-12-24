@@ -1,0 +1,151 @@
+package services
+
+import (
+	"encoding/binary"
+	"fmt"
+	"net/netip"
+	"slices"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// A Packet describes a packet that has been recorded.
+type Packet struct {
+	Time time.Time
+	// Interface is the network interface of the client.
+	Interface string
+	// Sent says that the client has sent the packet. Otherwise, it has received it.
+	Sent bool
+	// EtherType is the protocol in the Ethernet frame, for example unix.ETH_P_IP.
+	EtherType uint16
+	// PPP says that the packet belongs to a PPPoE connection. EtherType is then the protocol within the connection.
+	PPP bool
+	// Source and Destination are invalid if the packet does not belong to the internet protocol. The ports are 0 if the
+	// transport protocol has none.
+	Source, Destination netip.AddrPort
+	// Protocol is the transport protocol, for example unix.IPPROTO_TCP.
+	Protocol uint8
+	// Type is the type of an ICMP message.
+	Type uint8
+	// Length is the length of the whole frame.
+	Length int
+}
+
+var protocolNames = map[uint8]string{
+	unix.IPPROTO_TCP: "tcp", unix.IPPROTO_UDP: "udp", unix.IPPROTO_ICMP: "icmp", unix.IPPROTO_ICMPV6: "icmp6",
+}
+
+// String returns a line like "12:30:00.000000 eth0 udp 203.0.113.10:40000 > 1.1.1.1:53 (70 bytes)".
+func (p Packet) String() string {
+	content := fmt.Sprintf("ethertype 0x%04x", p.EtherType)
+	if p.Destination.IsValid() {
+		name, known := protocolNames[p.Protocol]
+		if !known {
+			name = fmt.Sprintf("protocol %d", p.Protocol)
+		}
+		content = fmt.Sprintf("%s %s > %s", name, p.Source, p.Destination)
+	}
+	if p.PPP {
+		content = "ppp " + content
+	}
+	return fmt.Sprintf("%s %s %s (%d bytes)", p.Time.Format("15:04:05.000000"), p.Interface, content, p.Length)
+}
+
+// The numbers with which PPP identifies the internet protocol.
+const (
+	pppIPv4 = 0x0021
+	pppIPv6 = 0x0057
+)
+
+// The lengths of the headers.
+const (
+	ethernetHeader = 14
+	pppoeHeader    = 8 // including the protocol number of PPP
+	ipv4Header     = 20
+	ipv6Header     = 40
+)
+
+// decodeFrame reads the headers of an Ethernet frame. If the frame is too short, the remaining fields are empty.
+func decodeFrame(frame []byte) Packet {
+	p := Packet{Length: len(frame)}
+	if len(frame) < ethernetHeader {
+		return p
+	}
+	p.EtherType = binary.BigEndian.Uint16(frame[12:])
+	content := frame[ethernetHeader:]
+	if p.EtherType == unix.ETH_P_PPP_SES && len(content) >= pppoeHeader {
+		p.PPP = true
+		switch binary.BigEndian.Uint16(content[6:]) {
+		case pppIPv4:
+			p.EtherType = unix.ETH_P_IP
+		case pppIPv6:
+			p.EtherType = unix.ETH_P_IPV6
+		}
+		content = content[pppoeHeader:]
+	}
+	switch {
+	case p.EtherType == unix.ETH_P_IP && len(content) >= ipv4Header:
+		p.decodeIPv4(content)
+	case p.EtherType == unix.ETH_P_IPV6 && len(content) >= ipv6Header:
+		p.decodeIPv6(content)
+	}
+	return p
+}
+
+func (p *Packet) decodeIPv4(packet []byte) {
+	p.Protocol = packet[9]
+	content := packet[min(len(packet), int(packet[0]&0xf)*4):]
+	if offset := binary.BigEndian.Uint16(packet[6:]) & 0x1fff; offset != 0 {
+		content = nil // Only the first fragment contains the header of the transport protocol.
+	}
+	p.decodeTransport(netip.AddrFrom4([4]byte(packet[12:])), netip.AddrFrom4([4]byte(packet[16:])), content)
+}
+
+// extensionHeaders are the headers that can be between those of IPv6 and of the transport protocol.
+var extensionHeaders = []uint8{unix.IPPROTO_HOPOPTS, unix.IPPROTO_ROUTING, unix.IPPROTO_FRAGMENT, unix.IPPROTO_DSTOPTS}
+
+func (p *Packet) decodeIPv6(packet []byte) {
+	p.Protocol = packet[6]
+	content := packet[ipv6Header:]
+	for len(content) >= 8 && slices.Contains(extensionHeaders, p.Protocol) {
+		length := (int(content[1]) + 1) * 8
+		if p.Protocol == unix.IPPROTO_FRAGMENT {
+			length = 8
+			if offset := binary.BigEndian.Uint16(content[2:]) >> 3; offset != 0 {
+				length = len(content)
+			}
+		}
+		p.Protocol = content[0]
+		content = content[min(len(content), length):]
+	}
+	p.decodeTransport(netip.AddrFrom16([16]byte(packet[8:])), netip.AddrFrom16([16]byte(packet[24:])), content)
+}
+
+func (p *Packet) decodeTransport(source, destination netip.Addr, content []byte) {
+	var sourcePort, destinationPort uint16
+	switch p.Protocol {
+	case unix.IPPROTO_TCP, unix.IPPROTO_UDP:
+		if len(content) >= 4 {
+			sourcePort, destinationPort = binary.BigEndian.Uint16(content), binary.BigEndian.Uint16(content[2:])
+		}
+	case unix.IPPROTO_ICMP, unix.IPPROTO_ICMPV6:
+		if len(content) >= 1 {
+			p.Type = content[0]
+		}
+	}
+	p.Source, p.Destination = netip.AddrPortFrom(source, sourcePort), netip.AddrPortFrom(destination, destinationPort)
+}
+
+// localMessages are the types of ICMPv6 messages that never leave the local network: multicast listener queries and
+// reports, and the messages with which computers find routers and neighbors.
+var localMessages = []uint8{130, 131, 132, 133, 134, 135, 136, 137, 143}
+
+// isLocal says whether the packet only serves to find other computers in the same network or to manage the line. All
+// computers send such packets.
+func (p Packet) isLocal() bool {
+	if p.Destination.IsValid() {
+		return p.Protocol == unix.IPPROTO_ICMPV6 && slices.Contains(localMessages, p.Type)
+	}
+	return p.PPP || p.EtherType == unix.ETH_P_ARP || p.EtherType == unix.ETH_P_PPP_DISC
+}
