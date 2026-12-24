@@ -114,7 +114,8 @@ func TestCompleteLab(t *testing.T) {
 	check.nothingRemains()
 }
 
-// TestLabNetwork examines what all labs have in common.
+// TestLabNetwork examines what all labs have in common. The SSH server is there because ssh has special demands when it
+// runs without root privileges.
 func TestLabNetwork(t *testing.T) {
 	// The lab must not change these files, although its machines have others.
 	systemState := func() string {
@@ -125,7 +126,7 @@ func TestLabNetwork(t *testing.T) {
 	before := systemState()
 	check := newLeakCheck(t, os.TempDir())
 	t.Run("lab", func(t *testing.T) {
-		lab := services.Start(t)
+		lab := services.Start(t, services.SSH)
 		if err := check.before.remains(t, nil, processes, namespaces); err != nil {
 			t.Errorf("the lab is visible on the system: %v", err)
 		}
@@ -288,6 +289,9 @@ func testLabUser(t *testing.T, lab *services.Lab) {
 		echo nameserver 192.0.2.1 > /mnt/resolv.conf
 		mount --bind /mnt/resolv.conf "$(realpath /etc/resolv.conf)"
 		grep -q 192.0.2.1 /etc/resolv.conf`)
+	// There, the files of root seem to belong to nobody. ssh rejects some of its configuration files in this case.
+	destination := lab.SSH.Username + "@" + lab.SSH.IPv4.String()
+	asTester("unshare", "--user", "--map-current-user", "ssh", "-o", "BatchMode=yes", destination, "true")
 }
 
 // testLabCommands checks that a command on a machine behaves like any other command.

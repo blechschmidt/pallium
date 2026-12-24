@@ -149,8 +149,13 @@ func (s *SSHServer) logIn(ctx context.Context, m *Machine, password string) erro
 }
 
 func (s *SSHServer) prepareClient(l *Lab, client *Machine) error {
-	config := fmt.Sprintf("Host %s %s %s\n\tIdentityFile %s\n", sshName, s.IPv4, s.IPv6, s.KeyFile)
-	if err := client.writeEtc("ssh/ssh_config.d/lab.conf", config, 0o644); err != nil {
+	// In the user namespaces of pallium, there is no root user to whom the files could belong. In this case, ssh rejects
+	// files in the directory ssh_config.d, but not this one.
+	err := client.Do(func() error {
+		config := fmt.Sprintf("\nHost %s %s %s\n\tIdentityFile %s\n", sshName, s.IPv4, s.IPv6, s.KeyFile)
+		return appendFile("/etc/ssh/ssh_config", config)
+	})
+	if err != nil {
 		return err
 	}
 	knownHosts, err := os.ReadFile(s.KnownHostsFile)

@@ -366,7 +366,7 @@ of the row:
 | HOP-46 | `user`: as root, the local user that runs `ssh` | `pallium/hops/ssh.py:10` | `pallium/hops/ssh.py`, `pallium/hops/socksapp.py` | `internal/hops` | `integration.TestSSH/local_user` | todo T08 |
 | HOP-47 | `ssh_args` | `pallium/hops/ssh.py:11` | `pallium/hops/ssh.py` | `internal/hops` | `TestSSHCommand/args` | todo T08 |
 | HOP-48 | `timeout` in seconds (default 30) ([F27](#findings)) | `pallium/hops/ssh.py:12` | `pallium/hops/ssh.py`, `pallium/hops/socksapp.py` | `internal/hops` | `integration.TestSSH/timeout` | stub T08 |
-| HOP-49 | Without root, `ssh` uses the home directory and the keys of the real user | `pallium/hops/ssh.py:28` | `pallium/hops/ssh.py` | `internal/hops` | `integration.TestSSH/real_home` | todo T08 |
+| HOP-49 | Without root, `ssh` uses the home directory and the keys of the real user ([F61](#findings)) | `pallium/hops/ssh.py:28` | `pallium/hops/ssh.py` | `internal/hops` | `integration.TestSSH/real_home` | todo T08 |
 | HOP-50 | If `ssh` fails, the error contains its output | `pallium/hops/socksapp.py:98` | `pallium/hops/socksapp.py` | `internal/hops` | `integration.TestSSH/error_output` | todo T08 |
 
 ### WireGuard
@@ -396,7 +396,7 @@ of the row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| HOP-64 | `ppp`: an additional PPPoE connection | `pallium/hops/ppp.py:2` | `pallium/hops/ppp.py` | `internal/hops` | `integration.TestPPP/egress` | todo T09 |
+| HOP-64 | `ppp`: an additional PPPoE connection ([F62](#findings)) | `pallium/hops/ppp.py:2` | `pallium/hops/ppp.py` | `internal/hops` | `integration.TestPPP/egress` | todo T09 |
 | HOP-65 | `provider` (default `provider`): file in `/etc/ppp/peers` | `pallium/hops/ppp.py:38` | `pallium/hops/ppp.py` | `internal/hops` | `TestParsePPPProvider` | todo T09 |
 | HOP-66 | `device` (default: the device in the provider file) | `pallium/hops/ppp.py:50` | `pallium/hops/ppp.py` | `internal/hops` | `TestParsePPPProvider/device` | todo T09 |
 | HOP-67 | The hop requires root and must be the first one | `pallium/hops/ppp.py:21` | `pallium/hops/ppp.py` | `internal/hops` | `integration.TestPPP/errors` | todo T09 |
@@ -659,9 +659,9 @@ Where the code of each file goes, and in which step.
 Differences between the Python version and its documentation, and defects that the port should not copy. "run" means
 that the behavior was observed by running the unmodified Python code, and "code" that the finding follows from reading
 the source. For F01 to F57, the code ran without namespaces (Python 3.14, pyroute2 0.9.8), so only the code up to that
-point was run. The tests in `tests/test_api.py` have led to F58 and the following ones, in the
-[service lab](../test/README.md#the-service-lab) with Python 3.12. The other Python tests that need namespaces have not
-been run.
+point was run. F58 and the following ones come from complete sessions in the
+[service lab](../test/README.md#the-service-lab) with Python 3.12, including the tests in `tests/test_api.py`. The other
+Python tests that need namespaces have not been run.
 
 | ID | Finding | Evidence | Plan for Go |
 |---|---|---|---|
@@ -725,3 +725,5 @@ been run.
 | F58 | With a current version of pyroute2, such as 0.9.8, no session starts as root: adding a firewall rule fails with an `AttributeError`. `setup.py` accepts all versions. Version 0.7.12 works. | run | Not affected, because the Go version does not use pyroute2. |
 | F59 | `install.sh` installs the latest version of tun2socks. Version 2.7.0 reads the options `-device` and `-proxy` as `-d` and `-p`. It starts without an error, but all connections through SOCKS, HTTP, SSH and Tor hops hang. | run | Use `--device` and `--proxy`, which older versions accept as well. |
 | F60 | If a VPN server announces an IPv6 DNS server, a bridge with `dhcp` has no DHCP server. pallium writes all DNS servers into the option for IPv4, so dnsmasq rejects its configuration and ends. The session continues without an error. | run | Announce IPv6 servers over DHCPv6. Report an error if dnsmasq ends. |
+| F61 | Without root privileges, an SSH hop fails with "Bad owner or permissions" if there is a file in `/etc/ssh/ssh_config.d`. Current versions of systemd create one. `ssh` accepts these files only from root, who does not exist in the user namespace. | run | Give `ssh` files that belong to the user, for example as copies in the overlay on `/etc`. |
+| F62 | The PPP hop does not wait for the connection. Programs start before the route and the DNS servers exist, so their first requests fail. | run | Wait until the connection is established. |

@@ -91,12 +91,20 @@ func TestWaitUntilStopsWithTheContext(t *testing.T) {
 	d := startScript(t, "echo still starting; sleep 60")
 	reason := errors.New("another service has failed")
 	ctx, cancel := context.WithCancelCause(t.Context())
+	attempts := 0
 	err := d.waitUntil(ctx, func(context.Context) error {
+		if attempts++; attempts == 1 {
+			return errors.New("connection refused")
+		}
 		cancel(reason)
-		return errors.New("connection refused")
+		return errors.New("signal: killed")
 	})
 	if !errors.Is(err, reason) {
 		t.Fatalf("got the error %v", err)
+	}
+	// The error of an interrupted attempt would hide the real problem.
+	if strings.Contains(err.Error(), "killed") {
+		t.Errorf("the error describes the interrupted attempt: %v", err)
 	}
 	for _, part := range []string{"script is not ready", "connection refused"} {
 		if !strings.Contains(err.Error(), part) {

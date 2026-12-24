@@ -15,7 +15,8 @@ import (
 )
 
 // OpenVPNServer is a machine with several OpenVPN servers, which differ in how they treat their clients. All of them
-// give the clients an IPv4 and an IPv6 address. The clients use the internet with the addresses of the machine.
+// accept connections on both addresses of the machine and give the clients an IPv4 and an IPv6 address. The clients use
+// the internet with the addresses of the machine.
 type OpenVPNServer struct {
 	Addresses
 	// UDP and TCP have clients with a certificate, which is part of the configuration file.
@@ -31,7 +32,7 @@ type OpenVPNServer struct {
 
 // An OpenVPNTunnel is one of the servers.
 type OpenVPNTunnel struct {
-	// ConfigFile is the configuration of the client. Every user can read it.
+	// ConfigFile is the configuration of the client, which connects to the IPv4 address. Every user can read it.
 	ConfigFile string `json:"config_file"`
 	// DNS has the addresses of a DNS server that can only be reached through the VPN. The server tells its clients to use
 	// it, except for RouteOnly.
@@ -125,7 +126,13 @@ func (t *OpenVPNTunnel) start(ctx context.Context, l *Lab, m *Machine, serverCon
 	if err != nil {
 		return err
 	}
-	return daemon.waitUntil(ctx, func(ctx context.Context) error { return t.probe(ctx, l.router, m.IPv4) })
+	for _, address := range m.All() {
+		err := daemon.waitUntil(ctx, func(ctx context.Context) error { return t.probe(ctx, l.router, address) })
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // newOpenVPNIdentity returns a new certificate and its key as part of a configuration.

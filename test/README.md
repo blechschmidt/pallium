@@ -151,7 +151,7 @@ func TestSOCKS(t *testing.T) {
 
 | Function | Purpose |
 |---|---|
-| `Start` | Starts only the given services and returns when a client can use them. This takes one to five seconds without hardware virtualization, and half a minute with the Tor network. |
+| `Start` | Starts only the given services and returns when a client can use them. Without hardware virtualization, this takes one to six seconds, or 30 to 50 with the Tor network. |
 | `Machine.Command`, `Machine.CommandAs` | Run a program on a machine, as root or as another user. The test needs root privileges (`"user": "root"`), but pallium should also be tested with `CommandAs` as `tester`. |
 | `Machine.Do` | Runs a Go function on a machine |
 | `Lab.Capture` | Records all packets that leave the client, whatever pallium does with namespaces and routes |
@@ -163,8 +163,8 @@ func TestSOCKS(t *testing.T) {
 If the test fails, its artifacts contain the logs of all services, the state of the network of each machine and the
 recorded packets. The packets can contain passwords, but these were only valid in this lab.
 
-A profile without an option for the Tor network works in the lab: Tor reads `/etc/tor/torrc-defaults`, and this file
-exists on the client. The same applies to SSH, whose keys are in `/etc/ssh`.
+Profiles need no special options for Tor and SSH. On the client, `/etc/tor/torrc-defaults` makes Tor use the private
+network. `/etc/ssh/ssh_config` names the key for the SSH server, and `/etc/ssh/ssh_known_hosts` contains its public key.
 
 Programs in the lab share the processes, the file system and the D-Bus of the virtual machine. Only the network, the
 host name, `/etc` and `/sys` are separate. For example, `resolvectl` does not see the network of the client, but changes

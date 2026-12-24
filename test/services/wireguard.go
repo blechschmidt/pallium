@@ -109,11 +109,8 @@ func (s *WireGuardServer) prepareClient(l *Lab, client *Machine) error {
 	rand.Read(secret)
 	sharedKey := base64.StdEncoding.EncodeToString(secret)
 
-	s.mu.Lock()
-	s.last = Addresses{s.last.IPv4.Next(), s.last.IPv6.Next()}
-	addresses := fmt.Sprintf("%s/32, %s/128", s.last.IPv4, s.last.IPv6)
-	s.mu.Unlock()
-
+	peer := s.nextAddresses()
+	addresses := fmt.Sprintf("%s/32, %s/128", peer.IPv4, peer.IPv6)
 	_, err = s.machine.run(context.Background(), sharedKey, "wg", "set", wireGuardInterface, "peer", publicKey,
 		"preshared-key", "/dev/stdin", "allowed-ips", addresses)
 	if err != nil {
@@ -131,6 +128,14 @@ func (s *WireGuardServer) prepareClient(l *Lab, client *Machine) error {
 		fmt.Sprintf("Endpoint = %s", netip.AddrPortFrom(s.IPv4, s.Port)),
 		"AllowedIPs = 0.0.0.0/0, ::/0",
 	}, "\n")+"\n", 0o644)
+}
+
+// nextAddresses returns addresses that no other peer has.
+func (s *WireGuardServer) nextAddresses() Addresses {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.last = Addresses{s.last.IPv4.Next(), s.last.IPv6.Next()}
+	return s.last
 }
 
 func (s *WireGuardServer) check(ctx context.Context, l *Lab, client *Machine) error {

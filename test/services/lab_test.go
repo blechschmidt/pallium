@@ -247,6 +247,25 @@ func TestAddressesAreUnique(t *testing.T) {
 	}
 }
 
+// If two peers had the same address, the server would send the packets of both to the one that came last.
+func TestWireGuardPeersHaveDifferentAddresses(t *testing.T) {
+	t.Parallel()
+	s := newWireGuardServer()
+	seen := map[netip.Addr]bool{s.DNS.IPv4: true, s.DNS.IPv6: true}
+	for range 3 {
+		addresses := s.nextAddresses()
+		if !wireGuardNetwork.Contains(addresses.IPv4) || !wireGuardNetwork6.Contains(addresses.IPv6) {
+			t.Errorf("the addresses %v do not belong to the VPN", addresses)
+		}
+		for _, address := range addresses.All() {
+			if seen[address] {
+				t.Errorf("the address %s is not unique", address)
+			}
+			seen[address] = true
+		}
+	}
+}
+
 func TestAddressesContain(t *testing.T) {
 	t.Parallel()
 	for text, want := range map[string]bool{

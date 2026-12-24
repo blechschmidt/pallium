@@ -75,12 +75,17 @@ func (l *Lab) startDaemon(m *Machine, name, program string, args ...string) (*da
 func (d *daemon) waitUntil(ctx context.Context, attempt func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, readyTimeout)
 	defer cancel()
+	var previous error
 	for {
 		// If the daemon has ended, the last attempt can still succeed, for example because of its last message.
 		ended := d.hasEnded()
 		attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
 		err := attempt(attemptCtx)
 		cancel()
+		if err != nil && ctx.Err() != nil && previous != nil {
+			err = previous // This attempt was interrupted, so its own error does not explain anything.
+		}
+		previous = err
 		switch {
 		case err == nil:
 			return nil
