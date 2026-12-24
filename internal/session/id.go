@@ -17,8 +17,6 @@ import (
 const (
 	// idPrefix marks the names that belong to pallium.
 	idPrefix = "pm"
-	// interfaceBytes is the length of the part of an ID that fits into the name of a network interface.
-	interfaceBytes = 6
 
 	profilePrefix = "profile_"
 	sessionPrefix = "session_"
@@ -36,12 +34,6 @@ func NewID(location string) ID {
 // String returns the ID in a format that is suitable for file names.
 func (id ID) String() string {
 	return idPrefix + base64.RawURLEncoding.EncodeToString(id[:])
-}
-
-// InterfaceName returns a name for a network interface. The index distinguishes the interfaces that belong to the same
-// ID. It must be less than 100000, because Linux limits the names to 15 bytes.
-func (id ID) InterfaceName(index int) string {
-	return idPrefix + base64.RawURLEncoding.EncodeToString(id[:interfaceBytes]) + strconv.Itoa(index)
 }
 
 // ProfileDir is the directory that contains the state of all running sessions of a profile.

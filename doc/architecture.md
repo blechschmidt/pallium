@@ -1,8 +1,9 @@
 # Architecture
 
-This document describes the processes, namespaces and mounts of the Go version of pallium: who creates them, who may use
-them, and who removes them. Read it before you change `internal/netns`, `internal/supervisor`, `internal/terminal` or
-`internal/sysutil`, or if you want to run something in the namespaces of a session.
+This document describes the processes, namespaces, mounts and network links of the Go version of pallium: who creates
+them, who may use them, and who removes them. Read it before you change `internal/netns`, `internal/network`,
+`internal/supervisor`, `internal/terminal` or `internal/sysutil`, or if you want to run something in the namespaces of a
+session.
 
 - [Processes](#processes)
 - [Why pallium starts itself again](#why-pallium-starts-itself-again)
@@ -11,6 +12,9 @@ them, and who removes them. Read it before you change `internal/netns`, `interna
 - [Running programs](#running-programs)
 - [Joining a session](#joining-a-session)
 - [Network namespaces and threads](#network-namespaces-and-threads)
+- [Links between namespaces](#links-between-namespaces)
+- [Network of the host](#network-of-the-host)
+- [Bridge](#bridge)
 - [Mounts](#mounts)
 - [Terminal and signals](#terminal-and-signals)
 - [Cleanup](#cleanup)
@@ -173,6 +177,121 @@ not have.
 - Files in `/proc/sys/net` belong to the namespace of the thread that opens them.
 - The main thread of a Go program never ends. `Do` does not use it, because it would keep the namespace alive.
 
+## Links between namespaces
+
+A link is a pair of virtual network interfaces (veth). It leads from an inner namespace to an outer one, which is its
+gateway. The bridge is a link, too, but there the host is the inner namespace:
+
+```
+            link                       link
+host ─────────────────── first set ─────────────── last set
+ │   outer        inner            outer     inner    │
+ │ inner                                        outer │
+ └────────────────────── bridge ──────────────────────┘
+```
+
+- **Addresses:** A link has a network for each IP version, with 28 bits for IPv4 and 64 bits for IPv6. The outer end has
+  the first address, and the inner end the second one. A `network.Pool` chooses the networks from the private ones and
+  avoids those for which the host has an address or a route. Other networks that a session needs, such as those of a
+  VPN, have to be passed to `NewPool`.
+- **Forwarding:** The outer namespace forwards the packets of the inner one and replaces the sender by its own address.
+  Connections in the opposite direction are not possible.
+- **Kill switch:** The packets of the next set may leave a set only through the interface that its hop provides. While
+  the hop does not work, they are dropped instead of leaving through the previous link. A `network.Filter` can contain
+  exceptions.
+- **Order:** The firewall rules exist before the interface, so there is never any traffic without them.
+- **IPv6:** Addresses can be used immediately, because the kernel does not look for duplicates. An interface without an
+  IPv6 network has no IPv6 address at all.
+
+## Network of the host
+
+With root privileges, the first set is connected with the host, which has to forward its packets. Everything that a
+session changes on the host goes through `network.Host`:
+
+| Change | When |
+|---|---|
+| A link to the first set. By default, the interface has a name such as `pallium0` | always |
+| An nftables table `pallium-<interface>` with the rules for this link | always |
+| A chain `pallium.<interface>` in the table `filter` of iptables, and a jump to it from the chain `FORWARD` | if `FORWARD` exists |
+| The kernel parameters for IP forwarding | if forwarding was disabled |
+| The policy `drop` for the chain `FORWARD`, so that the host does not become a router for other computers | if pallium has enabled forwarding |
+| Routing rules and a routing table. They have the protocol number 112 | for `outbound_interface` and the routes of a bridge |
+| Another link, and an Ethernet bridge | for a bridge |
+
+- **Cleanup:** Everything that belongs to a session contains the name of one of its interfaces. The kernel removes the
+  interface together with the namespace at its other end, even if the supervisor has been killed. Whatever refers to an
+  interface that does not exist any more is therefore left over from an earlier session. Each session looks for this at
+  its beginning and at its end, and removes it. As the kernel needs a moment for the removal, a session waits for it if
+  it is the only one.
+- **Shared state:** Some values cannot be found out later, such as the original value of a kernel parameter. Before a
+  session changes one, it writes the original values to the file `network-<ID of the network namespace>.json` in the
+  runtime directory. Every session holds a shared lock on this file. Whoever can get an exclusive lock is alone and
+  restores the original values: normally the last session at its end, and after a crash the next one at its beginning. A
+  second file, `network.lock`, is locked during every change.
+- **Forwarding:** When forwarding is enabled, the kernel also changes other settings: for IPv4, the acceptance of
+  redirects and the large receive offload of the interfaces, for IPv6, the behavior of every single interface. For
+  example, an interface would ignore router advertisements and lose its default route. pallium sets the parameters of
+  the individual interfaces back at once. The kernel still forwards packets, because only the global one matters for
+  this.
+- **Other programs:** If there are more firewall rules for forwarded packets at the end than at the beginning, another
+  program needs forwarding by now, for example Docker. Forwarding stays enabled in this case, and the policy remains,
+  too.
+
+Every firewall can drop a packet, no matter what the others say. pallium cooperates with iptables as described above. If
+another one drops the packets of the first link, such as firewalld, iptables-legacy or custom nftables rules, it needs a
+rule that accepts them.
+
+## Bridge
+
+A bridge lets programs of the host and other machines use a session. The user can send all traffic through it with the
+route `0.0.0.0/0`. If this were an ordinary default route, the packets of the session itself would also take it and
+never arrive anywhere. VPN programs avoid this with a separate route to their server. pallium does not know all servers
+that its hops use, as in the case of Tor. It distinguishes the packets by their origin instead:
+
+1. The routes through the bridge are in a second routing table.
+2. An nftables chain sees all packets of local programs. It marks those that should use the bridge, and the kernel then
+   chooses the route again. The mark is the number of the table.
+3. A routing rule sends marked packets to the second table.
+
+The packets of the session come from another namespace. The host only forwards them, so they do not pass this chain, and
+the main routing table applies. The same is true for other machines that use the host as their router.
+
+The chain does not mark these packets:
+
+| Packets | Reason |
+|---|---|
+| Those that already have a mark | Another program has its own rules for them. For example, WireGuard marks its packets to keep them out of its tunnel |
+| Answers to connections from outside | The computer can still be reached, for example over SSH |
+| TCP connections from outside that are older than the session | The same. The kernel does not know who has opened them if it has not tracked connections before. That is why pallium reads them from `/proc/net/tcp` |
+| Those to private and reserved addresses, unless `reserved_bypass` is `false` | The local network can still be reached |
+
+Some more settings are necessary:
+
+- The kernel chooses a route before a packet gets its mark, and gives up if there is none, for example if the host has
+  no IPv6 connection. For such packets, there is a second routing rule. It has the lowest priority and applies only to
+  local programs.
+- The answers arrive on another interface than the main routing table suggests. The reverse path filter of the bridge is
+  therefore in its loose mode.
+- A program has chosen its own address for the route in the main table. The host replaces it by that of the bridge.
+- The kernel does not calculate checksums for packets that leave through a virtual interface. DHCP clients and virtual
+  machines would discard them, because they read the packets directly from the interface. pallium disables this
+  optimization at both ends of the bridge.
+- An Ethernet bridge (`eth_bridge`) contains the interface of the bridge and other interfaces of the host, for example
+  that of a virtual machine. It has the addresses of the host, because the kernel does not receive packets on the
+  interfaces that it contains. If one of them had addresses before, they do not work during the session.
+- The DHCP server is dnsmasq. It runs in the last set. It announces the DNS servers of the last hop, or itself if they
+  can only be reached in the set.
+
+Limits:
+
+- Connections that programs of the host have opened before the session are interrupted if the bridge has a route for
+  them. If they continued, they would bypass the hops.
+- For UDP, the kernel considers whoever sends the first packet that it sees as the one who has opened the connection. If
+  this is a server on the host that already had a client before the session, its answers use the bridge until both sides
+  have been silent for two minutes.
+- systemd-networkd removes the routing rules of other programs when it starts, unless its configuration contains
+  `ManageForeignRoutingPolicyRules=no`. The traffic of the host then bypasses the bridge.
+
 ## Mounts
 
 The init process does the following in its mount namespace:
@@ -248,7 +367,7 @@ order, each of them once, and all of them even if some fail. Signals do not inte
 | An error during the setup | The supervisor cleans up and reports the error |
 | `SIGTERM` to the supervisor | It cleans up. The init processes end their programs, so the front end ends as well |
 | `SIGKILL` to the front end | The kernel closes the connection. The supervisor cleans up, and reports errors itself |
-| `SIGKILL` to the supervisor | The kernel closes the connections to the init processes and sends them and the helpers `SIGKILL` (`PR_SET_PDEATHSIG`). Processes, namespaces and their interfaces disappear. Only files, changes to the network of the host and processes that a helper has started on the host remain |
+| `SIGKILL` to the supervisor | The kernel closes the connections to the init processes and sends them and the helpers `SIGKILL` (`PR_SET_PDEATHSIG`). Processes, namespaces and their interfaces disappear. Only files, [changes to the network of the host](#network-of-the-host) and processes that a helper has started on the host remain |
 
 At the end of a session, the init process sends `SIGTERM` to all processes in its PID namespace, and `SIGKILL` if some
 of them still run after two seconds. It tells the front end how the program has ended, and then ends itself. The kernel
@@ -292,9 +411,12 @@ The isolation of the file system and restrictions of system calls are the task o
 |---|---|
 | `internal/reexec` | Hidden commands: starting pallium again in another role |
 | `internal/ipc` | Messages with file descriptors over Unix sockets |
-| `internal/sysutil` | Cleanup, processes in the background, external programs, kernel parameters |
+| `internal/sysutil` | Cleanup, processes in the background, their output, external programs, kernel parameters |
 | `internal/supervisor` | Both sides of the connection between front end and supervisor |
 | `internal/netns` | Sets of namespaces, the init process, mounts, starting programs and joining sessions |
+| `internal/network` | Links between namespaces, addresses, routes, forwarding, the bridge, and the state of the host |
+| `internal/nft` | Firewall rules, address translation and packet marks. Does not need the program `nft` |
+| `internal/dhcp` | DHCP server of the bridge |
 | `internal/terminal` | Pseudoterminals, raw mode, copying between two terminals |
 | `internal/dns` | Reading and writing `resolv.conf` |
 
@@ -304,6 +426,9 @@ The isolation of the file system and restrictions of system calls are the task o
 - Do not use `netlink.NewHandleAt`, or functions of other libraries that switch to a namespace and back. They ignore
   that the way back can fail, and the scheduler would use the thread for something else. Create the handle in
   `Namespace.Do`.
+- Change the network of the host only in `network.Host`, which holds the lock. Every change must be removable by another
+  session, so it has to contain the name of an interface, or the original state has to be in the shared state first.
+- Do not run `ip`, `nft`, `iptables` or `sysctl`. They may be missing, and their output is not meant for programs.
 - Do not set `Pdeathsig` without `sysutil.Start`.
 - Do not call `signal.Ignore` in a process that starts programs, because they would inherit it. Use `signal.Notify`.
 - Register the cleanup immediately after each successful step, not at the end of the setup.

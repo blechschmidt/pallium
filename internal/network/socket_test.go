@@ -1,0 +1,146 @@
+package network
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/blechschmidt/pallium/internal/nft"
+)
+
+func TestParseSockets(t *testing.T) {
+	if binary.NativeEndian.Uint16([]byte{1, 0}) != 1 {
+		t.Skip("the examples are from a computer with another byte order")
+	}
+	for _, test := range []struct{ name, table, want string }{
+		{"IPv4", `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 16528 1 0000000000000000 100 0 0 10 0
+   1: 0100090A:0016 0200090A:ACA6 01 00000000:00000000 00:00000000 00000000     0        0 16529 2 0000000000000000 20 0 0 10 -1
+`, "0.0.0.0:22 0.0.0.0:0, 10.9.0.1:22 10.9.0.2:44198"},
+		{"IPv6", `  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000000000000000000000000000:0050 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1
+   1: 0000000000000000FFFF00000100090A:0050 0000000000000000FFFF00000200090A:0400 01 00000000:00000000 00:00000000 00000000     0        0 2
+   2: B80D0120000000000000000001000000:0050 B80D0120000000000000000002000000:FFFF 01 00000000:00000000 00:00000000 00000000     0        0 3
+`, "[::]:80 [::]:0, 10.9.0.1:80 10.9.0.2:1024, [2001:db8::1]:80 [2001:db8::2]:65535"},
+		{"no sockets", "titles\n", ""},
+		{"empty", "", ""},
+		{"incomplete line", "titles\n 0: 00000000:0016\n", `unexpected line " 0: 00000000:0016"`},
+		{"no port", "titles\n 0: 00000000 00000000:0000\n", `strconv.ParseUint: parsing "": invalid syntax`},
+		{"no hexadecimal number", "titles\n 0: 0000000g:0016 00000000:0000\n", "encoding/hex: invalid byte: U+0067 'g'"},
+		{"unknown length", "titles\n 0: 0000000000:0016 00000000:0000\n", `invalid address "0000000000:0016"`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sockets, err := parseSockets(strings.NewReader(test.table))
+			var texts []string
+			for _, s := range sockets {
+				texts = append(texts, fmt.Sprint(s.local, " ", s.remote))
+			}
+			got := strings.Join(texts, ", ")
+			if err != nil {
+				got = err.Error()
+			}
+			if got != test.want {
+				t.Errorf("got %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestListSockets(t *testing.T) {
+	for _, address := range []string{"127.0.0.1:0", "[::1]:0", "[::]:0"} {
+		listener, err := net.Listen("tcp", address)
+		if err != nil {
+			t.Logf("cannot listen on %s: %v", address, err)
+			continue
+		}
+		defer listener.Close()
+		own := listener.Addr().(*net.TCPAddr).AddrPort()
+		target := own
+		if own.Addr().IsUnspecified() { // An IPv4 connection of an IPv6 socket
+			target = netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), own.Port())
+		}
+		client, err := net.Dial("tcp", target.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		sockets, err := listSockets(nft.TCP)
+		if err != nil {
+			t.Fatal(err)
+		}
+		from := client.LocalAddr().(*net.TCPAddr).AddrPort()
+		for _, want := range []socket{
+			{own, netip.AddrPortFrom(unspecified(own.Addr()), 0)}, {target, from}, {from, target},
+		} {
+			if !slices.Contains(sockets, want) {
+				t.Errorf("%s: the list does not contain the socket %v", address, want)
+			}
+		}
+	}
+}
+
+func TestSelectIncoming(t *testing.T) {
+	var sockets []socket
+	for _, text := range []string{
+		"0.0.0.0:22 0.0.0.0:0", "[::]:80 [::]:0", // servers
+		"192.0.2.1:22 198.51.100.7:50000", "[2001:db8::1]:80 [2001:db8::7]:50000", "192.0.2.1:80 198.51.100.7:50001",
+		"203.0.113.1:22 198.51.100.7:50000", // the same port for another address of the computer
+		"192.0.2.1:40000 198.51.100.7:22",   // opened by the computer itself
+		"127.0.0.1:22 127.0.0.1:50002", "[::1]:80 [::1]:50002", "127.0.0.1:50002 127.0.0.1:22",
+	} {
+		local, remote, _ := strings.Cut(text, " ")
+		sockets = append(sockets, socket{netip.MustParseAddrPort(local), netip.MustParseAddrPort(remote)})
+	}
+	want := []nft.Connection{
+		{LocalPort: 22, Remote: netip.MustParseAddrPort("198.51.100.7:50000")},
+		{LocalPort: 80, Remote: netip.MustParseAddrPort("198.51.100.7:50001")},
+		{LocalPort: 80, Remote: netip.MustParseAddrPort("[2001:db8::7]:50000")},
+	}
+	if got := selectIncoming(sockets); !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func unspecified(address netip.Addr) netip.Addr {
+	if address.Is4() {
+		return netip.IPv4Unspecified()
+	}
+	return netip.IPv6Unspecified()
+}
+
+func TestWaitForListener(t *testing.T) {
+	conn, err := net.ListenUDP("udp", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := uint16(conn.LocalAddr().(*net.UDPAddr).Port)
+	if err := WaitForListener(t.Context(), Current, nft.UDP, port); err != nil {
+		t.Error(err)
+	}
+	conn.Close()
+	// A client that uses the same port does not count, and neither does another server.
+	loopback := net.IPv4(127, 0, 0, 1)
+	client, err := net.DialUDP("udp", &net.UDPAddr{IP: loopback, Port: int(port)}, &net.UDPAddr{IP: loopback, Port: 9})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	other, err := net.ListenUDP("udp", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	ctx, cancel := context.WithTimeoutCause(t.Context(), 50*time.Millisecond, errors.New("the reason"))
+	defer cancel()
+	err = WaitForListener(ctx, Current, nft.UDP, port)
+	if want := fmt.Sprintf("no program listens on the udp port %d: the reason", port); err == nil || err.Error() != want {
+		t.Errorf("got the error %v, want %q", err, want)
+	}
+}

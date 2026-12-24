@@ -1,0 +1,152 @@
+package network
+
+import (
+	"bufio"
+	"cmp"
+	"context"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/netip"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/blechschmidt/pallium/internal/nft"
+)
+
+// listenerInterval is the time between two attempts to find a listener.
+const listenerInterval = 20 * time.Millisecond
+
+// WaitForListener waits until a program in the network namespace accepts packets or connections on a port of any
+// address.
+func WaitForListener(ctx context.Context, space Space, protocol nft.Protocol, port uint16) error {
+	ticker := time.NewTicker(listenerInterval)
+	defer ticker.Stop()
+	for {
+		var sockets []socket
+		err := space.Do(func() (err error) {
+			sockets, err = listSockets(protocol)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(sockets, func(s socket) bool { return s.listens() && s.local.Port() == port }) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("no program listens on the %s port %d: %w", protocol, port, context.Cause(ctx))
+		case <-ticker.C:
+		}
+	}
+}
+
+// incomingConnections returns the TCP connections that other computers have opened to programs in the network namespace
+// of the calling thread.
+func incomingConnections() ([]nft.Connection, error) {
+	sockets, err := listSockets(nft.TCP)
+	if err != nil {
+		return nil, err
+	}
+	return selectIncoming(sockets), nil
+}
+
+// selectIncoming returns the connections to servers, which are those whose local port accepts connections.
+func selectIncoming(sockets []socket) []nft.Connection {
+	listening := make(map[uint16]bool)
+	for _, socket := range sockets {
+		if socket.listens() {
+			listening[socket.local.Port()] = true
+		}
+	}
+	var connections []nft.Connection
+	for _, socket := range sockets {
+		if !socket.listens() && listening[socket.local.Port()] && !socket.remote.Addr().IsLoopback() {
+			connections = append(connections, nft.Connection{LocalPort: socket.local.Port(), Remote: socket.remote})
+		}
+	}
+	// The same computer can use the same port for connections with several local addresses.
+	slices.SortFunc(connections, func(a, b nft.Connection) int {
+		return cmp.Or(cmp.Compare(a.LocalPort, b.LocalPort), a.Remote.Compare(b.Remote))
+	})
+	return slices.Compact(connections)
+}
+
+// socket is a socket of any program.
+type socket struct{ local, remote netip.AddrPort }
+
+// listens says whether the socket is not connected with a certain other one.
+func (s socket) listens() bool { return s.remote.Port() == 0 }
+
+// listSockets returns the sockets in the network namespace of the calling thread that have a local port.
+func listSockets(protocol nft.Protocol) ([]socket, error) {
+	var sockets []socket
+	for _, suffix := range []string{"", "6"} {
+		file, err := os.Open("/proc/thread-self/net/" + protocol.String() + suffix)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // The kernel does not support IPv6.
+		}
+		if err != nil {
+			return nil, err
+		}
+		found, err := parseSockets(file)
+		file.Close()
+		if err != nil {
+			return nil, fmt.Errorf("cannot read the list of sockets %s: %w", file.Name(), err)
+		}
+		sockets = append(sockets, found...)
+	}
+	return sockets, nil
+}
+
+// parseSockets reads a table like /proc/net/tcp.
+func parseSockets(input io.Reader) ([]socket, error) {
+	var sockets []socket
+	lines := bufio.NewScanner(input)
+	lines.Scan() // titles
+	for lines.Scan() {
+		// The first fields are the number of the line, and the local and the remote address.
+		fields := strings.Fields(lines.Text())
+		if len(fields) < 3 {
+			return nil, fmt.Errorf("unexpected line %q", lines.Text())
+		}
+		local, err := parseSocketAddress(fields[1])
+		if err != nil {
+			return nil, err
+		}
+		remote, err := parseSocketAddress(fields[2])
+		if err != nil {
+			return nil, err
+		}
+		sockets = append(sockets, socket{local, remote})
+	}
+	return sockets, lines.Err()
+}
+
+// parseSocketAddress parses an address such as 0100007F:0016. It consists of numbers with 32 bits, each of which the
+// kernel has read in the byte order of the computer, although they are in that of the network.
+func parseSocketAddress(text string) (netip.AddrPort, error) {
+	host, port, _ := strings.Cut(text, ":")
+	bytes, err := hex.DecodeString(host)
+	number, portErr := strconv.ParseUint(port, 16, 16)
+	if err := errors.Join(err, portErr); err != nil {
+		return netip.AddrPort{}, err
+	}
+	for word := range slices.Chunk(bytes, 4) {
+		if len(word) == 4 {
+			binary.NativeEndian.PutUint32(word, binary.BigEndian.Uint32(word))
+		}
+	}
+	address, ok := netip.AddrFromSlice(bytes)
+	if !ok {
+		return netip.AddrPort{}, fmt.Errorf("invalid address %q", text)
+	}
+	return netip.AddrPortFrom(address.Unmap(), uint16(number)), nil
+}
