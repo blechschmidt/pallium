@@ -115,7 +115,11 @@ func (b Bridge) table(device string, networks []netip.Prefix, incoming []nft.Con
 				chain.Rules = append(chain.Rules, nft.Rule{nft.ToSet(set), nft.SetMark(mark)})
 			}
 		}
-		table.Chains = append(table.Chains, chain)
+		table.Chains = append(table.Chains, chain, nft.Chain{Name: "prerouting", Hook: nft.Arrival, Rules: []nft.Rule{
+			// With the mark, the reverse path filter looks for the route to the sender in the table of the bridge. Answers for
+			// other computers have to leave through the default table, so they do not get it.
+			{nft.In(device), nft.ToHost(), nft.SetMark(mark)},
+		}})
 	}
 	// The sender has chosen its address for the default route. The addresses of the bridge itself can remain. If the kernel
 	// filters the traffic of Ethernet bridges, this includes that of other machines, which must not use the address of the

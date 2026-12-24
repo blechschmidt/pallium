@@ -151,9 +151,12 @@ func (b Bridge) route(handle *netlink.Handle, link Link, device string, table in
 	if len(b.Routes) == 0 {
 		return nil
 	}
-	// According to the main table, the answers should arrive on another interface. In its strict mode, the kernel would
-	// discard them. The larger one of this value and that for all interfaces applies.
-	if err := sysutil.WriteSysctl("net/ipv4/conf/"+device+"/rp_filter", "2"); err != nil {
+	// According to the main table, the answers should arrive on another interface. In its strict mode, the reverse path
+	// filter would discard them. The larger one of this value and that for all interfaces applies. On some systems, udev
+	// restores the strict mode a moment later. The answers pass the filter anyway if it takes their mark into account.
+	directory := "net/ipv4/conf/" + device + "/"
+	err := errors.Join(sysutil.WriteSysctl(directory+"rp_filter", "2"), sysutil.WriteSysctl(directory+"src_valid_mark", "1"))
+	if err != nil {
 		return err
 	}
 	if err := link.addRoutes(handle, device, b.Routes, table); err != nil {

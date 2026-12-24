@@ -52,6 +52,7 @@ func TestBridge(t *testing.T) {
 	run("generated_name", client, testGeneratedName)
 	run("routes", client, testBridgeRoutes)
 	run("forwarded_traffic", client, testForwardedTraffic)
+	run("reverse_path", client, testReversePath)
 	run("no_default_route", client, testNoDefaultRoute)
 	run("dhcp", client, testBridgeDHCP)
 	run("dhcp_dns", client, testBridgeDNS)
@@ -216,7 +217,7 @@ func testPolicyRouting(t *testing.T, lab *services.Lab, h host, config chainConf
 	config.Bridge.Routes = prefixes("0.0.0.0/0", "::/0")
 	c, _ := startChain(t, h, config)
 	got := h.shell(t, `{ ip -4 rule; ip -4 route show table 7367789; ip -6 rule; ip -6 route show table 7367789
-		cat /proc/sys/net/ipv4/conf/vpn/rp_filter
+		cat /proc/sys/net/ipv4/conf/vpn/rp_filter /proc/sys/net/ipv4/conf/vpn/src_valid_mark
 		nft list table inet pallium-vpn; } | sed -E 's/([^[:blank:]])[[:blank:]]+/\1 /g; s/ $//'`)
 	// Connections from outside of the virtual machine, such as that of the harness
 	got = regexp.MustCompile(`(?s)\tset incoming4 \{\n\t\ttype inet_service \. ipv4_addr \. inet_service\n[^}]*\}\n\t\}\n\n`).
@@ -234,6 +235,7 @@ default via 10.112.108.33 dev vpn proto 112
 32768: from all iif lo lookup 7367789 proto 112
 default via fd70:616c:6c69:2::1 dev vpn proto 112 metric 1024 pref medium
 2
+1
 table inet pallium-vpn {
 	set reserved4 {
 		type ipv4_addr
@@ -286,6 +288,11 @@ table inet pallium-vpn {
 		ip6 daddr @reserved6 return
 		ip daddr @routes4 meta mark set 0x00706c6d
 		ip6 daddr @routes6 meta mark set 0x00706c6d
+	}
+
+	chain prerouting {
+		type filter hook prerouting priority dstnat + 10; policy accept;
+		iifname "vpn" fib daddr type local meta mark set 0x00706c6d
 	}
 
 	chain forward {
@@ -439,6 +446,31 @@ func testForwardedTraffic(t *testing.T, lab *services.Lab, h host, config chainC
 	}
 	conn.Close()
 	last.expectUnreachable(t, address)
+}
+
+// testReversePath checks that the bridge works if the host discards packets that arrive on another interface than it would
+// use itself. The session cannot rely on its own settings here: udev can apply the configuration of the system to a new
+// interface when the session already uses it.
+func testReversePath(t *testing.T, lab *services.Lab, h host, config chainConfig) {
+	h.shell(t, "sysctl -qw net.ipv4.conf.all.rp_filter=1 net.ipv4.conf.default.rp_filter=1")
+	t.Cleanup(func() { h.shell(t, "sysctl -qw net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.default.rp_filter=2") })
+	config.Bridge.Routes = prefixes("0.0.0.0/0", "::/0")
+	startChain(t, h, config)
+	h.shell(t, "sysctl -qw net.ipv4.conf.pallium1.rp_filter=1")
+	h.expectSeenAs(t, public4, lab.WireGuard.IPv4)
+
+	// The user can let other computers use the bridge as well.
+	const rule = "iif downlink lookup 7367789"
+	h.shell(t, "ip -4 rule add "+rule+"; ip -6 rule add "+rule)
+	t.Cleanup(func() { h.shell(t, "ip -4 rule delete "+rule+"; ip -6 rule delete "+rule) })
+	thisMachine.expectSeenAs(t, public4, lab.WireGuard.IPv4)
+	thisMachine.expectSeenAs(t, public6, lab.WireGuard.IPv6)
+
+	// The kernel has no such filter for IPv6, but firewalld creates this rule.
+	h.shell(t, `nft 'add table inet test; add chain inet test prerouting { type filter hook prerouting priority 10; }
+		add rule inet test prerouting meta nfproto ipv6 fib saddr . mark . iif oif missing drop'`)
+	t.Cleanup(func() { h.shell(t, "nft delete table inet test") })
+	h.expectSeenAs(t, public6, lab.WireGuard.IPv6)
 }
 
 // testNoDefaultRoute checks that a host uses the bridge for destinations to which it has no route itself.

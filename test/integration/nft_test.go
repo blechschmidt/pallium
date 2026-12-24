@@ -82,6 +82,7 @@ func TestNftRules(t *testing.T) {
 					one(nft.ToSet(reserved6), nft.Return()),
 					one(nft.ToSet(everything), nft.SetMark(0x706c6d)),
 				}},
+				{Name: "arrival", Hook: nft.Arrival, Rules: []nft.Rule{one(nft.In("eth0"), nft.ToHost(), nft.SetMark(1))}},
 				{Name: "prerouting", Hook: nft.DestinationNAT, Rules: []nft.Rule{
 					one(nft.ToPort(nft.UDP, 53), nft.DNAT(netip.MustParseAddrPort("10.0.0.2:1053"))),
 					one(nft.ToPort(nft.TCP, 80), nft.DNAT(netip.MustParseAddrPort("[fd00::2]:8080"))),

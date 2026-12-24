@@ -137,6 +137,12 @@ func matchNetwork(version ipVersion, key string, offset uint32, network netip.Pr
 	return and(version.check(), Expr{text, code})
 }
 
+// ToHost matches packets whose destination is an address of this computer.
+func ToHost() Expr {
+	return match("fib daddr type local", &expr.Fib{Register: register, FlagDADDR: true, ResultADDRTYPE: true}, expr.CmpOpEq,
+		binaryutil.NativeEndian.PutUint32(unix.RTN_LOCAL))
+}
+
 // ToSet matches packets with a destination address in a [Set] of the same table, which consists of networks.
 func ToSet(set Set) Expr {
 	version := set.version()

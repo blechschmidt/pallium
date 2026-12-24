@@ -274,7 +274,9 @@ Some more settings are necessary:
   no IPv6 connection. For such packets, there is a second routing rule. It has the lowest priority and applies only to
   local programs.
 - The answers arrive on another interface than the main routing table suggests. The reverse path filter of the bridge is
-  therefore in its loose mode.
+  therefore in its loose mode. On some systems, such as RHEL 9, udev restores the strict mode when the session already
+  uses the interface. That is why the answers get the mark, too. A strict filter then looks for their route in the second
+  table (`src_valid_mark`). The rule of firewalld for IPv6 does the same.
 - A program has chosen its own address for the route in the main table. The host replaces it by that of the bridge.
 - The kernel does not calculate checksums for packets that leave through a virtual interface. DHCP clients and virtual
   machines would discard them, because they read the packets directly from the interface. pallium disables this

@@ -80,6 +80,10 @@ var (
 	// Reroute sees the packets of local programs as well. If a rule sets their mark, the kernel chooses the route again.
 	Reroute = Hook{"type route hook output priority mangle",
 		nftables.ChainTypeRoute, nftables.ChainHookOutput, nftables.ChainPriorityMangle}
+	// Arrival sees all packets from other computers before the kernel chooses their route. The destination of an answer is
+	// already the original one if its connection uses address translation.
+	Arrival = Hook{"type filter hook prerouting priority dstnat + 10",
+		nftables.ChainTypeFilter, nftables.ChainHookPrerouting, nftables.ChainPriorityRef(*nftables.ChainPriorityNATDest + 10)}
 	// DestinationNAT sees the first packet of a connection when it arrives.
 	DestinationNAT = Hook{"type nat hook prerouting priority dstnat",
 		nftables.ChainTypeNAT, nftables.ChainHookPrerouting, nftables.ChainPriorityNATDest}
