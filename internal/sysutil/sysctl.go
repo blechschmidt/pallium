@@ -1,7 +1,9 @@
 package sysutil
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +22,28 @@ func ReadSysctl(name string) (string, error) {
 		return "", fmt.Errorf("cannot read the kernel parameter %s: %w", dotted(name), err)
 	}
 	return strings.TrimSpace(string(value)), nil
+}
+
+// ReadSysctls returns the values of all kernel parameters whose names match a pattern of [filepath.Match], such as
+// net/ipv4/conf/*/forwarding.
+func ReadSysctls(pattern string) (map[string]string, error) {
+	paths, err := filepath.Glob(filepath.Join(sysctlDirectory, pattern))
+	if err != nil {
+		return nil, err
+	}
+	values := make(map[string]string, len(paths))
+	for _, path := range paths {
+		name := strings.TrimPrefix(path, sysctlDirectory+"/")
+		value, err := ReadSysctl(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // The network interface has just disappeared.
+		}
+		if err != nil {
+			return nil, err
+		}
+		values[name] = value
+	}
+	return values, nil
 }
 
 // WriteSysctl changes a kernel parameter. The name has the same format as that for ReadSysctl.
