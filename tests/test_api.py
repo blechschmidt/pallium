@@ -3,15 +3,12 @@ import ipaddress
 import json
 import logging
 import os
-import secrets
-import string
+import signal
 import subprocess
-import tempfile
 import time
 import unittest
 import warnings
 
-import dotenv
 import requests
 from pyroute2.iproute import IPRoute
 
@@ -22,7 +19,6 @@ from pallium.hops.hop import DnsTcpProxy
 from pallium.hops.tor import TorHop
 from pallium.nftables import NFTables, NFPROTO_INET
 from pallium.profiles import Profile
-from provision import DigitalOceanProvisioner, Machine
 from pallium.config import Configuration
 import pallium.config as config
 
@@ -43,14 +39,6 @@ class PalliumTestCase(unittest.TestCase):
 
 class TestException(Exception):
     pass
-
-
-class TestMachine:
-    def __init__(self, ip):
-        pass
-
-    def get_public_ips(self):
-        pass
 
 
 def reload_resolvconf():
@@ -79,54 +67,38 @@ def config_from_chain(chain):
     )
 
 
+def kill_openvpn_clients():
+    """Kill the OpenVPN processes of pallium, but not the servers of the lab."""
+    for pid, name in sysutil.ps():
+        if name == 'openvpn':
+            with open('/proc/%d/cmdline' % pid, 'rb') as f:
+                is_client = b'--management' in f.read()
+            if is_client:
+                os.kill(pid, signal.SIGTERM)
+
+
 class TestPythonInterface(PalliumTestCase):
-    machines = []
-    provisioner = None
+    """These tests need the local servers of test/services. They run on the client of this lab:
+
+        lab python3 test_api.py
+    """
+    lab = None
     ovpn_config_file = None
-    password = None
 
     @classmethod
     def setUpClass(cls):
-        dotenv.load_dotenv(os.path.join(os.path.dirname(__file__), '.env'))
+        # The program lab sets this variable to the path of a file that describes all servers.
+        description = os.environ.get('PALLIUM_LAB')
+        if description is None:
+            raise unittest.SkipTest('These tests need the servers of the test lab')
+        with open(description) as f:
+            cls.lab = json.load(f)
+        # Tor does not transport UDP, so this must be the server that uses TCP.
+        cls.ovpn_config_file = cls.lab['openvpn']['tcp']['config_file']
 
-        if os.environ.get('PALLIUM_TEST_PROVISIONER', '').lower() == 'digitalocean':
-            cls.password = ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(16))
-
-            with warnings.catch_warnings():
-                warnings.simplefilter('ignore', category=ResourceWarning)
-                cls.provisioner = DigitalOceanProvisioner()
-                logging.getLogger(__name__).info('Provisioning machine ...')
-                machine = cls.provisioner.provision()
-
-            logging.getLogger(__name__).info('Installing OpenVPN ...')
-            ovpn_config = machine.install_openvpn()
-            cls.ovpn_config_file = tempfile.mktemp()
-            with open(cls.ovpn_config_file, 'wb') as f:
-                f.write(ovpn_config)
-
-            logging.getLogger(__name__).info('Installing Dante ...')
-            machine.install_dante(cls.password)
-
-            logging.getLogger(__name__).info('Installing Squid ...')
-            machine.install_squid(cls.password)
-
-            cls.machines.append(machine)
-            logging.getLogger(__name__).info('Running tests ...')
-        else:
-            cls.password = os.environ.get('PALLIUM_TEST_PASSWORD')
-            ips = [os.environ.get('PALLIUM_TEST_SERVER_IPV4'), os.environ.get('PALLIUM_TEST_SERVER_IPV6')]
-            ips = [ip for ip in ips if ip is not None]
-            cls.machines = [Machine(ips)]
-
-            ovpn_config = os.environ.get('PALLIUM_TEST_OPENVPN_CERT', '').encode()
-            cls.ovpn_config_file = tempfile.mktemp()
-            with open(cls.ovpn_config_file, 'wb') as f:
-                f.write(ovpn_config)
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        for machine in cls.machines:
-            machine.destroy()
+    def get_public_ips(self, service):
+        """Get all public IP addresses of a server."""
+        return [ipaddress.ip_address(self.lab[service][version]) for version in ('ipv4', 'ipv6')]
 
     @classmethod
     def require_net_admin(cls):
@@ -218,23 +190,8 @@ class TestPythonInterface(PalliumTestCase):
 
     @fresh_resolvconf
     def test_tor_onion_url(self):
-        onion_urls = [
-            'http://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion',  # Tor project
-            'http://facebookwkhpilnemxj7asaniu7vnjjbiltxjqhye3mhbshg7kx5tfyd.onion',  # Facebook
-            'http://duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion',  # DuckDuckGo
-        ]
-
         def check_tor():
-            # Tor is slow and onion services are frequently unreliable. This is not our fault.
-            # Therefore, we try multiple URLs. At least one of them should be up.
-            for url in onion_urls:
-                try:
-                    response = requests.get(url)
-                    if response.status_code == 200:
-                        return True
-                except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
-                    continue
-            return False
+            return requests.get('http://' + self.lab['tor']['onion']).status_code == 200
 
         with Profile(config.Configuration(
             network=config.Network(
@@ -244,7 +201,7 @@ class TestPythonInterface(PalliumTestCase):
             assert session.execute(check_tor)
 
     def _test_ssh_url(self, url, dns=None, allow_redirects=True, return_response=False):
-        machine = self.machines[0]
+        destination = self.lab['ssh']['username'] + '@' + self.lab['ssh']['ipv4']
 
         def check_connectivity():
             response = requests.get(url, allow_redirects=allow_redirects)
@@ -252,13 +209,11 @@ class TestPythonInterface(PalliumTestCase):
                 return response
             return response.text
 
-        # We are seeing this server for the first time
-        ssh_args = ['-o', 'StrictHostKeyChecking=no']
         with Profile(
             config.Configuration(
                 network=config.Network(
                     chain=[
-                        pallium.hops.ssh.SshHop(machine.get_ssh_destination(), ssh_args=ssh_args, dns=dns)
+                        pallium.hops.ssh.SshHop(destination, dns=dns)
                     ]
                 ),
                 run=config.Run()
@@ -276,43 +231,44 @@ class TestPythonInterface(PalliumTestCase):
     @fresh_resolvconf
     def test_ssh_dns(self):
         result = json.loads(self._test_ssh_url('https://check.torproject.org/api/ip', dns=[DnsTcpProxy('1.1.1.1')]))
-        assert ipaddress.ip_address(result['IP']) in self.machines[0].get_public_ips()
+        assert ipaddress.ip_address(result['IP']) in self.get_public_ips('ssh')
 
     @fresh_resolvconf
     def test_openvpn(self):
         with Profile(config_from_chain([pallium.hops.openvpn.OpenVpnHop(config=self.ovpn_config_file)])) as session:
             result = session.execute(self.get_ip)
-        assert ipaddress.ip_address(result) in self.machines[0].get_public_ips()
+        assert ipaddress.ip_address(result) in self.get_public_ips('openvpn')
 
     @fresh_resolvconf
     def test_openvpn_ipv6(self):
         with Profile(config_from_chain([pallium.hops.openvpn.OpenVpnHop(config=self.ovpn_config_file)])) as session:
             result = session.execute(self.get_ipv6)
 
-        assert ipaddress.ip_address(result) in self.machines[0].get_public_ips()
+        assert ipaddress.ip_address(result) in self.get_public_ips('openvpn')
 
     @fresh_resolvconf
     def test_tor_openvpn_ipv4(self):
         with Profile(config_from_chain([TorHop(), pallium.hops.openvpn.OpenVpnHop(config=self.ovpn_config_file)])) as session:
             result = session.execute(self.get_ipv4)
 
-        assert ipaddress.ip_address(result) in self.machines[0].get_public_ips()
+        assert ipaddress.ip_address(result) in self.get_public_ips('openvpn')
 
     @fresh_resolvconf
     def test_socks5_dns_udp(self):
-        machine_ip = self.machines[0].get_public_ips()[0]
-        socks5 = pallium.hops.socks.SocksHop((machine_ip, 1080), 'pmtest', self.password, dns=['1.1.1.1'])
+        server = self.lab['socks']
+        socks5 = pallium.hops.socks.SocksHop((server['ipv4'], server['port']), server['username'], server['password'],
+                                             dns=['1.1.1.1'])
         with Profile(config_from_chain([socks5])) as session:
             result = session.execute(self.get_ip)
-        assert ipaddress.ip_address(result) in self.machines[0].get_public_ips()
+        assert ipaddress.ip_address(result) in self.get_public_ips('socks')
 
     @fresh_resolvconf
     def test_http_no_dns(self):
         def check_connectivity():
             return requests.get('https://1.1.1.1', allow_redirects=False)
 
-        machine_ip = self.machines[0].get_public_ips()[0]
-        http = pallium.hops.socks.HttpHop((machine_ip, 3128), 'pmtest', self.password)
+        server = self.lab['http_proxy']
+        http = pallium.hops.socks.HttpHop((server['ipv4'], server['port']), server['username'], server['password'])
         with Profile(config_from_chain([http])) as session:
             result = session.execute(check_connectivity)
         assert result.ok
@@ -346,7 +302,7 @@ class TestPythonInterface(PalliumTestCase):
         conf.network.bridge = config.Bridge(routes=['0.0.0.0/0'], dhcp=False)
         with Profile(conf) as session:
             result = session.execute(lambda: self.get_ip(4))
-        assert ipaddress.ip_address(result) in self.machines[0].get_public_ips()
+        assert ipaddress.ip_address(result) in self.get_public_ips('openvpn')
 
     @fresh_resolvconf
     def test_bridge_ipv6(self):
@@ -355,13 +311,13 @@ class TestPythonInterface(PalliumTestCase):
         conf.network.bridge = config.Bridge(routes=['::/0'], dhcp=False)
         with Profile(conf) as session:
             result = session.execute(lambda: self.get_ip(6))
-        assert ipaddress.ip_address(result) in self.machines[0].get_public_ips()
+        assert ipaddress.ip_address(result) in self.get_public_ips('openvpn')
 
     @fresh_resolvconf
     def test_openvpn_ipv4_route_only(self):
         def inside_ns():
             result = self.get_ip(4)
-            assert ipaddress.ip_address(result) in self.machines[0].get_public_ips()
+            assert ipaddress.ip_address(result) in self.get_public_ips('openvpn')
 
             raised = False
             try:
@@ -448,8 +404,8 @@ class TestPythonInterface(PalliumTestCase):
                     sysutil.write_blocking(write_to_child, b'1')
                     ipv4_addr = ipaddress.ip_address(sysutil.read_blocking(read_from_child, 4))
                     ipv6_addr = ipaddress.ip_address(sysutil.read_blocking(read_from_child, 16))
-                    assert ipv4_addr in self.machines[0].get_public_ips()
-                    assert ipv6_addr in self.machines[0].get_public_ips()
+                    assert ipv4_addr in self.get_public_ips('openvpn')
+                    assert ipv6_addr in self.get_public_ips('openvpn')
                     os.close(read_from_child)
                     os.close(write_to_child)
         finally:
@@ -473,14 +429,14 @@ class TestPythonInterface(PalliumTestCase):
         conf.network.kill_switch = False
         with Profile(conf) as session:
             vpn_ip = ipaddress.ip_address(session.execute(self.get_ipv4))
-            assert vpn_ip in self.machines[0].get_public_ips()
+            assert vpn_ip in self.get_public_ips('openvpn')
 
             # OpenVPN may be run inside a PID namespace, so we don't know its real PID.
             # Killing all OpenVPN instances is not nice, but it's probably good enough for a dirty test.
             # TODO: Cleaner solution.
             # os.kill(ovpn_hop.pid, signal.SIGINT)
 
-            sysutil.killall('openvpn')
+            kill_openvpn_clients()
             try:
                 os.waitpid(ovpn_hop.pid, 0)
             except OSError:
@@ -493,10 +449,10 @@ class TestPythonInterface(PalliumTestCase):
         conf2.network.kill_switch = True
         with Profile(conf2) as session:
             vpn_ip = ipaddress.ip_address(session.execute(self.get_ipv4))
-            assert vpn_ip in self.machines[0].get_public_ips()
+            assert vpn_ip in self.get_public_ips('openvpn')
 
             # os.kill(ovpn_hop.pid, signal.SIGINT)
-            sysutil.killall('openvpn')
+            kill_openvpn_clients()
             try:
                 os.waitpid(ovpn_hop.pid, 0)
             except OSError:

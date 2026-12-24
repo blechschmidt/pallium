@@ -8,7 +8,6 @@ build/
 *.egg-info/
 *.secret
 *.secrets
-/tests/templates/*secrets
 *.spec
 bin/
 htmlcov/

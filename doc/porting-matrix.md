@@ -325,7 +325,7 @@ of the row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| HOP-23 | `socks` | `doc/overview.md:48` | `pallium/hops/socks.py` | `internal/hops` | `integration.TestSOCKS/egress` | todo T08 |
+| HOP-23 | `socks` ([F59](#findings)) | `doc/overview.md:48` | `pallium/hops/socks.py` | `internal/hops` | `integration.TestSOCKS/egress` | todo T08 |
 | HOP-24 | `address` (default port 1080) ([F09](#findings)) | `doc/overview.md:49`, `pallium/hops/socks.py:77` | `pallium/hops/socks.py`, `pallium/util.py` | `internal/hops` | `TestParseHop/address` | todo T08 |
 | HOP-25 | `username` | `doc/overview.md:50` | `pallium/hops/socks.py` | `internal/hops` | `integration.TestSOCKS/authentication` | todo T08 |
 | HOP-26 | `password` ([F31](#findings)) | `doc/overview.md:51` | `pallium/hops/socks.py` | `internal/hops` | `TestProxyURL`, `integration.TestSOCKS/authentication` | todo T08 |
@@ -337,7 +337,7 @@ of the row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| HOP-30 | `http`, with the `CONNECT` method | `README.md:23`, `doc/overview.md:61` | `pallium/hops/socks.py` | `internal/hops` | `integration.TestHTTPProxy/egress` | todo T08 |
+| HOP-30 | `http`, with the `CONNECT` method ([F59](#findings)) | `README.md:23`, `doc/overview.md:61` | `pallium/hops/socks.py` | `internal/hops` | `integration.TestHTTPProxy/egress` | todo T08 |
 | HOP-31 | `address` (default port 3128) ([F09](#findings)) | `doc/overview.md:62`, `pallium/hops/socks.py:84` | `pallium/hops/socks.py`, `pallium/util.py` | `internal/hops` | `TestParseHop/address` | todo T08 |
 | HOP-32 | `username` | `doc/overview.md:63` | `pallium/hops/socks.py` | `internal/hops` | `integration.TestHTTPProxy/authentication` | todo T08 |
 | HOP-33 | `password` ([F31](#findings)) | `doc/overview.md:64` | `pallium/hops/socks.py` | `internal/hops` | `TestProxyURL`, `integration.TestHTTPProxy/authentication` | todo T08 |
@@ -447,7 +447,7 @@ of the row:
 | NET-09 | IPv6 is offered only if the host has a default route for it | `pallium/runtime.py:26`, `pallium/util.py:259` | `pallium/runtime.py`, `pallium/util.py` | `internal/netns` | `TestHasDefaultRoute` | todo T07 |
 | NET-10 | A namespace gets only those routes that the previous hop provides | `pallium/hops/hop.py:365`, `pallium/util.py:127` | `pallium/hops/hop.py`, `pallium/util.py` | `internal/netns` | `TestIntersectNetworks` | todo T08 |
 | NET-11 | IPv6 addresses are usable immediately, without duplicate address detection | `pallium/profiles.py:985`, `pallium/sysutil.py:273` | `pallium/profiles.py`, `pallium/sysutil.py` | `internal/netns` | `integration.TestNetworkSetup/ipv6_addresses` | todo T05 |
-| NET-12 | nftables rules are managed over netlink, without the `nft` program | `pallium/nftables.py:27` | `pallium/nftables.py`, `pallium/nft/constants.py`, `pallium/nft/datatypes.py` | `internal/nft` | `integration.TestNftRules` | todo T05 |
+| NET-12 | nftables rules are managed over netlink, without the `nft` program ([F58](#findings)) | `pallium/nftables.py:27` | `pallium/nftables.py`, `pallium/nft/constants.py`, `pallium/nft/datatypes.py` | `internal/nft` | `integration.TestNftRules` | todo T05 |
 | NET-13 | Without root, slirpnetstack is preferred over slirp4netns | `README.md:86`, `pallium/slirp.py:34` | `pallium/slirp.py` | `internal/slirp` | `TestSelectBackend` | todo T07 |
 | NET-14 | slirpnetstack as the backend ([F47](#findings)) | `pallium/slirp.py:80` | `pallium/slirp.py` | `internal/slirp` | `integration.TestSlirp/slirpnetstack` | todo T07 |
 | NET-15 | slirp4netns as the backend | `pallium/slirp.py:47` | `pallium/slirp.py` | `internal/slirp` | `integration.TestSlirp/slirp4netns` | todo T07 |
@@ -465,7 +465,7 @@ the whole system run in a virtual machine and under the reboot timer of step 2.
 | BRG-02 | Route the traffic of the whole system through a chain with `0.0.0.0/0` and `::/0` | `doc/overview.md:129`, `doc/overview.md:137` | `pallium/profiles.py` | `internal/netns`, `internal/nft` | `integration.TestBridge/route_all_ipv4`, `integration.TestBridge/route_all_ipv6` | todo T05 |
 | BRG-03 | Local traffic is marked and uses a second routing table, while forwarded traffic keeps using the default one | `doc/overview.md:139` | `pallium/profiles.py`, `pallium/util.py` | `internal/netns`, `internal/nft` | `integration.TestBridge/policy_routing` | todo T05 |
 | BRG-04 | A virtual machine on the bridge gets an address over DHCP and uses the chain | `doc/overview.md:136`, `doc/examples.md:152` | `pallium/dhcp.py`, `pallium/profiles.py` | `internal/dhcp` | `integration.TestBridge/dhcp` | todo T05 |
-| BRG-05 | The DHCP server announces the DNS servers of the chain | `pallium/profiles.py:1020`, `pallium/dhcp.py:53` | `pallium/dhcp.py`, `pallium/profiles.py`, `pallium/resolvconf.py` | `internal/dhcp` | `TestDnsmasqConfig`, `integration.TestBridge/dhcp_dns` | todo T05 |
+| BRG-05 | The DHCP server announces the DNS servers of the chain ([F60](#findings)) | `pallium/profiles.py:1020`, `pallium/dhcp.py:53` | `pallium/dhcp.py`, `pallium/profiles.py`, `pallium/resolvconf.py` | `internal/dhcp` | `TestDnsmasqConfig`, `integration.TestBridge/dhcp_dns` | todo T05 |
 | BRG-06 | A bridge name that is in use and a missing `eth_bridge` device cause clear errors | `pallium/profiles.py:457`, `pallium/profiles.py:1132` | `pallium/profiles.py`, `pallium/exceptions.py` | `internal/session` | `integration.TestBridge/errors` | todo T05 |
 | BRG-07 | Ending the session removes the bridge and its routes and rules ([F46](#findings)) | `pallium/profiles.py:1065` | `pallium/profiles.py` | `internal/netns`, `internal/nft` | `integration.TestBridge/restore` | todo T05 |
 
@@ -509,8 +509,12 @@ the whole system run in a virtual machine and under the reboot timer of step 2.
 
 ## Python tests
 
-Each test in `tests/` with its Go equivalent. The tests in `tests/test_api.py` need local replacements for the servers
-on the internet that they use now ([F51](#findings)).
+Each test in `tests/` with its Go equivalent.
+
+The tests in `tests/test_api.py` use the [service lab](../test/README.md#the-service-lab) now instead of servers on the
+internet ([F51](#findings)). They show how the Python version behaves there: all of them pass except `test_bridge_dhcp`
+([F60](#findings)). This requires pyroute2 0.7.12 ([F58](#findings)) and a wrapper for tun2socks, which passes the
+options `-device` and `-proxy` on with two dashes ([F59](#findings)).
 
 ### `tests/test_api.py`, class `TestPythonInterface`
 
@@ -642,8 +646,8 @@ Where the code of each file goes, and in which step.
 | `pallium/virtuser.py` | `internal/sandbox` | T10 |  |
 | `pallium/xlib.py` | `internal/gui` | T11 |  |
 | `pallium/xpra.py` | `internal/gui` | T11 |  |
-| `tests/provision.py` | `test/services`, `test/vm` | T02, T12 | Replaces the servers at DigitalOcean and the Vagrant boxes |
-| `tests/templates/` | `test/services` | T12 | Server configuration files |
+| `tests/provision.py` | `test/services`, `test/vm` | T02, T12 | Removed. Local servers replace those at DigitalOcean, and the virtual machines of the harness replace the Vagrant boxes |
+| `tests/templates/` | `test/services` | T12 | Removed. The configurations of the servers are part of the code that starts them |
 | `dist/` | – | T14 | Replaced by a static Go build |
 | `setup.py` | – | T14 | Replaced by `go install` and `install.sh` |
 | `examples/tor.py` | `pkg/pallium` | T15 | Becomes a Go example |
@@ -653,9 +657,11 @@ Where the code of each file goes, and in which step.
 ## Findings
 
 Differences between the Python version and its documentation, and defects that the port should not copy. "run" means
-that the behavior was observed by running the unmodified Python code (Python 3.14, pyroute2 0.9.8). Namespaces were not
-available there, so only the code up to that point was run. "code" means that the finding follows from reading the
-source. The Python integration tests have not been run.
+that the behavior was observed by running the unmodified Python code, and "code" that the finding follows from reading
+the source. For F01 to F57, the code ran without namespaces (Python 3.14, pyroute2 0.9.8), so only the code up to that
+point was run. The tests in `tests/test_api.py` have led to F58 and the following ones, in the
+[service lab](../test/README.md#the-service-lab) with Python 3.12. The other Python tests that need namespaces have not
+been run.
 
 | ID | Finding | Evidence | Plan for Go |
 |---|---|---|---|
@@ -709,10 +715,13 @@ source. The Python integration tests have not been run.
 | F48 | Namespaces that were entered in the calling process cannot be left again: `NetworkNamespace.exit` fails with a `TypeError`. | run | Do not offer it. Go programs cannot switch all namespaces of a running process. |
 | F49 | `examples/tor.py` does not run, because the constructor of `Profile` has changed. The option `enter=True` that it mentions no longer exists. | run | Write a new example for the Go API. |
 | F50 | Two of the three tests in `tests/test_config.py` fail on `master`: they use an old form of the decorator and the old property name `networking`. The third one needs Xpra. | run | Port them with the current names. |
-| F51 | Most tests in `tests/test_api.py` need a server on the internet, and the CI workflow creates one at DigitalOcean. The code that deletes the server is commented out. | code | Use local servers only. |
+| F51 | Most tests in `tests/test_api.py` need a server on the internet, and the CI workflow creates one at DigitalOcean. The code that deletes the server is commented out. | code | Use local servers only. They are in `test/services`. |
 | F52 | According to the README, `install.sh` installs slirp4netns. In fact, it installs slirpnetstack and gVisor. | code | Correct the documentation. |
 | F53 | The section "File System" in `doc/overview.md` consists of a TODO. The properties of the SSH hop, the script, PPP and dummy hops, and most properties of `network` and `sandbox` are undocumented. | code | Document them. |
 | F54 | `install.sh` and `dist/build.sh` cannot download gVisor any more: since the release `20260831.0`, there is no separate file `runsc`, only the archive `gvisor.tar.bz2`. `runsc` needs the programs in its directory `gvisor-bin`. | run | Install the whole archive. |
 | F55 | The port of a DNS server without `tcp://`, and the password of a proxy without a username, are silently ignored. | run | Report an error. |
 | F56 | A path rule of the sandbox that is not absolute, such as `~/.ssh`, is silently ignored if it matches nothing in the current directory. If it does match, the session fails with an `AssertionError`. | run | Report an error. |
 | F57 | If a property appears twice in the same object of a profile, the last one silently wins. | run | Report an error. |
+| F58 | With a current version of pyroute2, such as 0.9.8, no session starts as root: adding a firewall rule fails with an `AttributeError`. `setup.py` accepts all versions. Version 0.7.12 works. | run | Not affected, because the Go version does not use pyroute2. |
+| F59 | `install.sh` installs the latest version of tun2socks. Version 2.7.0 reads the options `-device` and `-proxy` as `-d` and `-p`. It starts without an error, but all connections through SOCKS, HTTP, SSH and Tor hops hang. | run | Use `--device` and `--proxy`, which older versions accept as well. |
+| F60 | If a VPN server announces an IPv6 DNS server, a bridge with `dhcp` has no DHCP server. pallium writes all DNS servers into the option for IPv4, so dnsmasq rejects its configuration and ends. The session continues without an error. | run | Announce IPv6 servers over DHCPv6. Report an error if dnsmasq ends. |

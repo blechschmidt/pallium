@@ -182,6 +182,10 @@ lab -services socks,tor -user tester curl https://web.test     # run a program a
 lab -check                                                     # use each service with an ordinary client program
 ```
 
+The tests of the Python version in `tests/test_api.py` use the lab, too: `lab python3 test_api.py`. The virtual machine
+does not contain the Python version, so it has to be copied there first. The
+[porting matrix](../doc/porting-matrix.md#python-tests) explains what else is necessary.
+
 ## The reboot timer
 
 A test that routes all traffic can cut the network connection of a system for good. That is why such tests run under

@@ -19,19 +19,10 @@ jobs:
           sudo ./install.sh --noconfirm --dependencies-only --test-dependencies
           sudo apt-get -y install python3-seccomp openvpn tor nftables dnsmasq isc-dhcp-client socat
           sudo systemctl disable dnsmasq.service
-          sudo pip install python-digitalocean python-dotenv
       - name: Install pallium
         run: sudo pip install -vvvv .
       - name: Prepare environment
-        env:
-          SSH_KEY: ${{ secrets.SSH_KEY }}
         run: |
-          mkdir -p ~/.ssh
-          echo "$SSH_KEY" > ~/.ssh/id_rsa
-          chmod 600 ~/.ssh/id_rsa
-          sudo mkdir -p /root/.ssh
-          sudo cp ~/.ssh/id_rsa /root/.ssh/id_rsa
-          sudo chmod 600 /root/.ssh/id_rsa
           sudo systemctl stop systemd-resolved
           sudo bash -c 'rm /etc/resolv.conf
           echo "nameserver 1.1.1.1" > /etc/resolv.conf'
@@ -46,18 +37,10 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_unconfined=0
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
-      - name: Populate .env
-        env:
-          DOTENV: ${{ secrets.DOTENV }}
-        run: echo "$DOTENV" > tests/.env
       - name: Run CLI tests
         timeout-minutes: 30
         run: cd tests && python test_cli.py -v
       - name: Run sandbox tests
         timeout-minutes: 30
         run: cd tests && python test_sandbox.py -v
-      - name: Run API tests
-        timeout-minutes: 30
-        env:
-          DIGITALOCEAN_API_KEY: ${{ secrets.DIGITALOCEAN_API_KEY }}
-        run: cd tests && sudo -E python test_api.py -v
+      # The API tests need the servers of test/services, which run in the virtual machines of test/vm. See test/README.md.
