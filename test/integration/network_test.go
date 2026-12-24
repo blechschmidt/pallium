@@ -1,7 +1,7 @@
 package integration
 
 import (
-	"net"
+	"net/netip"
 	"os/exec"
 	"testing"
 	"time"
@@ -42,7 +42,7 @@ func TestInterruptedNetwork(t *testing.T) {
 
 // connectToBeacon connects to a port that the harness provides outside of the virtual machine.
 func connectToBeacon() error {
-	conn, err := net.DialTimeout("tcp", guard.Beacon, 5*time.Second)
+	conn, err := thisMachine.connect(netip.MustParseAddrPort(guard.Beacon), 5*time.Second)
 	if err != nil {
 		return err
 	}

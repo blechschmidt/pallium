@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -165,6 +166,7 @@ func testForwarding(t *testing.T, lab *services.Lab, client host, config chainCo
 	neighbor.shell(t, `echo 0 > /proc/sys/net/ipv6/conf/eth0/accept_dad
 		ip address add 10.1.0.2/24 dev eth0; ip address add fd01::2/64 dev eth0; ip link set eth0 up
 		ip route add default via 10.1.0.1; ip -6 route add default via fd01::1`)
+	client.waitForLink(t, "neighbor")
 	const parameters = "cat /proc/sys/net/ipv4/ip_forward /proc/sys/net/ipv6/conf/all/forwarding"
 	expect := func(t *testing.T, want string) {
 		t.Helper()
@@ -335,14 +337,24 @@ func testDelayedRemoval(t *testing.T, lab *services.Lab, client host, config cha
 	inSet(c.sets[1]).expectSeenAs(t, public4, lab.Client.IPv4)
 }
 
-// withoutIdentity removes what differs between two interfaces with the same name from the state of a network.
+// withoutIdentity removes what differs between two interfaces with the same name from the state of a network: random
+// addresses, and their effect on the order of the IPv6 routes, which the kernel sorts by address.
 func withoutIdentity(state string) string {
 	for _, pattern := range []string{
 		`([0-9a-f]{2}:){5}[0-9a-f]{2}`, `(link-netnsid |@if|link: |address: )[0-9]+`, `fe80::[0-9a-f:]+`, `ff02::1:ff[0-9a-f:]+`,
 	} {
 		state = regexp.MustCompile(pattern).ReplaceAllString(state, "…")
 	}
-	return state
+	var routes, others []string
+	for _, line := range strings.Split(state, "\n") {
+		if strings.HasPrefix(line, "IPv6: ") {
+			routes = append(routes, line)
+		} else {
+			others = append(others, line)
+		}
+	}
+	slices.Sort(routes)
+	return strings.Join(append(others, routes...), "\n")
 }
 
 // uplink connects a host with an internet of its own, in which a web server has the public addresses. The host gets the

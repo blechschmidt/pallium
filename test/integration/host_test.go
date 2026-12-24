@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -131,15 +132,25 @@ func compareLines(before, after string) string {
 			difference = append(difference, "+ "+line)
 		}
 	}
-	if difference == nil {
-		return "the same lines have another order or number:\n" + after
+	if difference != nil {
+		return strings.Join(difference, "\n")
 	}
-	return strings.Join(difference, "\n")
+	first := 0
+	for first < min(len(old), len(new)) && old[first] == new[first] {
+		first++
+	}
+	excerpt := func(lines []string) string { return strings.Join(lines[first:min(first+3, len(lines))], "\n") }
+	return fmt.Sprintf("the same lines have another order or number, starting with the line %d:\n%s\ninstead of\n%s",
+		first+1, excerpt(new), excerpt(old))
 }
+
+// cables is the number of cables so far.
+var cables atomic.Uint32
 
 // cable connects two hosts with a pair of network interfaces.
 func cable(t *testing.T, a network.Space, nameA string, b network.Space, nameB string) {
 	t.Helper()
+	number := byte(cables.Add(1))
 	var namespace *os.File
 	err := b.Do(func() (err error) {
 		namespace, err = os.Open("/proc/thread-self/ns/net")
@@ -151,9 +162,11 @@ func cable(t *testing.T, a network.Space, nameA string, b network.Space, nameB s
 	defer namespace.Close()
 	err = a.Do(func() error {
 		attributes := netlink.NewLinkAttrs()
-		attributes.Name = nameA
+		// udev would replace a random address a moment later. Packets to the old one would be lost.
+		attributes.Name, attributes.HardwareAddr = nameA, net.HardwareAddr{2, 0, 0, 1, number, 1}
 		return netlink.LinkAdd(&netlink.Veth{
-			LinkAttrs: attributes, PeerName: nameB, PeerNamespace: netlink.NsFd(int(namespace.Fd())),
+			LinkAttrs: attributes, PeerName: nameB, PeerHardwareAddr: net.HardwareAddr{2, 0, 0, 1, number, 2},
+			PeerNamespace: netlink.NsFd(int(namespace.Fd())),
 		})
 	})
 	if err != nil {
@@ -229,7 +242,9 @@ func fromAddress(address netip.Addr) option {
 	}
 }
 
-// connect opens a connection from the host.
+// connect opens a connection from the host. It ends with a reset. Otherwise, its last packets could be repeated during the
+// next test. Besides, there are servers that never close their end, such as the beacon outside of the virtual machine.
+// QEMU would keep such a connection, and could ignore a later one with the same port.
 func (h host) connect(address netip.AddrPort, timeout time.Duration, options ...option) (net.Conn, error) {
 	dialer := net.Dialer{Timeout: timeout, Control: func(_, _ string, conn syscall.RawConn) error {
 		var errs []error
@@ -242,8 +257,10 @@ func (h host) connect(address netip.AddrPort, timeout time.Duration, options ...
 	}}
 	var conn net.Conn
 	err := h.Do(func() (err error) {
-		conn, err = dialer.DialContext(context.Background(), "tcp", address.String())
-		return err
+		if conn, err = dialer.DialContext(context.Background(), "tcp", address.String()); err != nil {
+			return err
+		}
+		return conn.(*net.TCPConn).SetLinger(0)
 	})
 	return conn, err
 }

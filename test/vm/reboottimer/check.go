@@ -48,7 +48,8 @@ func (c Check) attempt(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		return conn.Close()
+		// A reset releases the connection even if the other end never closes it, like the beacon of the test machines.
+		return errors.Join(conn.(*net.TCPConn).SetLinger(0), conn.Close())
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url.String(), nil)
 	if err != nil {
