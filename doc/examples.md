@@ -44,9 +44,9 @@ As you can see, instead of supplying a name or a file path to a profile, you can
 `-` is passed as the profile name. Here, we use the empty profile which only sets up the namespaces required to get
 connectivity through the default namespace and run the Wireshark script inside the application namespace as root.
 (As we make use of unprivileged user namespaces, this does not mean that you need to have root privileges on the host.)
-The script will start `tcpdump`, execute its arguments and then open the packet capture inside Wireshark.
-With the help of some [NFLOG](https://wiki.wireshark.org/CaptureSetup/NFLOG.md) filter rules, the noise inside the
-packet capture is eliminated.
+The script will start `dumpcap`, which belongs to Wireshark, execute its arguments and then open the packet capture
+inside Wireshark. There is no noise inside the packet capture, because the packets of other programs do not pass the
+network interface of the application namespace.
 
 ## Unprivileged Zoom sandbox
 The following is an example for running Zoom in a pallium sandbox. In this case, pallium makes use of

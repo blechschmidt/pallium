@@ -84,6 +84,7 @@ of the row:
 | INS-21 | `dist/build.sh --install` is the entry point of the build container | `dist/build.sh:6` | `dist/build.sh` | `cmd/pallium` | ci | todo T14 |
 | INS-22 | Pushing a tag such as `v1.2.3` builds, attests and drafts a release | `.github/workflows/deploy.yml:4` | `.github/workflows/deploy.yml` | – | ci | todo T14 |
 | INS-23 | CI runs the tests on every push ([F51](#findings)) | `.github/workflows/run-tests.yml:2` | `.github/workflows/run-tests.yml` | – | ci | todo T14 |
+| INS-24 | Apart from the programs in the documentation, nothing has to be installed, not even tools such as `ip`, `nft`, `iptables`, `unshare`, `mount`, `dnsmasq` or `tcpdump` | `README.md:75` | `pallium/dhcp.py`, `pallium/debugging.py`, `pallium/slirp.py` | `cmd/pallium` | `TestExternalPrograms`, `TestDependencies`, `integration.TestWithoutPrograms` | pass |
 
 ## Profiles, sessions and runtime behavior
 
@@ -480,7 +481,7 @@ the whole system run in a virtual machine and under the reboot timer of step 2.
 | EXM-03 | Chain of SOCKS, Tor and OpenVPN over TCP, with a virtual user, GUI and audio | `README.md:128`, `README.md:147` | `pallium/profiles.py`, `pallium/hops/socks.py`, `pallium/hops/tor.py`, `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestExamples/network_chaining` | todo T13 |
 | EXM-04 | Demo: `run` and then `shell` in the same Tor session | `README.md:247` | `pallium/cmd.py`, `pallium/hops/tor.py` | `internal/session` | `integration.TestExamples/demo` | todo T13 |
 | EXM-05 | Virtual user `johndoe` with a shared folder at `/mnt` ([F01](#findings)) | `doc/examples.md:4` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/sandbox` | `integration.TestExamples/virtual_user` | todo T13 |
-| EXM-06 | Capture the traffic of one program with `extra/scripts/wireshark` and the empty profile | `doc/examples.md:47`, `extra/scripts/wireshark:3` | `extra/scripts/wireshark` | `internal/session` | `integration.TestExamples/wireshark` | todo T13 |
+| EXM-06 | Capture the traffic of one program with `extra/scripts/wireshark` and the empty profile | `doc/examples.md:47`, `extra/scripts/wireshark:3` | `extra/scripts/wireshark` | `internal/session` | `integration.TestExamples/wireshark` | substituted |
 | EXM-07 | Zoom with GUI, audio and whitelisted paths | `doc/examples.md:63` | `pallium/sandbox.py`, `pallium/xpra.py`, `pallium/audio.py` | `internal/sandbox` | `integration.TestExamples/zoom` | todo T13 |
 | EXM-08 | BitTorrent client behind OpenVPN, using the X11 socket of the host | `doc/examples.md:112` | `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestExamples/bittorrent` | todo T13 |
 | EXM-09 | Virtual machine behind Tor, connected to the bridge `torbr` | `doc/examples.md:133` | `pallium/profiles.py`, `pallium/dhcp.py`, `pallium/hops/tor.py` | `internal/session` | `integration.TestExamples/vm_behind_tor` | todo T13 |
@@ -494,6 +495,9 @@ the whole system run in a virtual machine and under the reboot timer of step 2.
 | EXM-17 | `firefox_wrapper.py -s`, `--setting <name> <value>` | `extra/tor-browser/firefox_wrapper.py:49` | `extra/tor-browser/firefox_wrapper.py` | – | `integration.TestFirefoxWrapper/setting` | todo T11 |
 | EXM-18 | `firefox_wrapper.py -d`, `--install-dir <directory>` (default `/usr/lib/firefox`) | `extra/tor-browser/firefox_wrapper.py:50` | `extra/tor-browser/firefox_wrapper.py` | – | `integration.TestFirefoxWrapper/install_dir` | todo T11 |
 | EXM-19 | `firefox_wrapper.py <command>` (default `firefox`) | `extra/tor-browser/firefox_wrapper.py:51` | `extra/tor-browser/firefox_wrapper.py` | – | `integration.TestFirefoxWrapper/command` | todo T11 |
+
+- **EXM-06:** Wireshark needs a graphical desktop, so a script takes its place. It copies the packets, which the test
+  then examines. `dumpcap`, the part of Wireshark that records them, is the real one.
 
 ## Programming interface
 

@@ -73,8 +73,8 @@
   },
   {
     "name": "profiles-network",
-    "description": "Networks of profiles: no chain, dummy hops, DNS, routes, bridge and packet captures, for root and other users",
-    "tests": "^(TestNoChain|TestChain|TestEtc|TestRoutes|TestProfileBridge|TestDebugCapture)$",
+    "description": "Networks of profiles: no chain, dummy hops, DNS, routes, bridge, packet captures, examples, and everything without other programs, for root and other users",
+    "tests": "^(TestNoChain|TestChain|TestEtc|TestRoutes|TestProfileBridge|TestDebugCapture|TestWithoutPrograms|TestExamples)$",
     "user": "root"
   },
   {

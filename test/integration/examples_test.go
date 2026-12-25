@@ -1,0 +1,69 @@
+package integration
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// TestExamples checks the examples in doc/examples.md.
+func TestExamples(t *testing.T) {
+	c := newPalliumClient(t)
+	t.Run("wireshark", func(t *testing.T) { c.forEachUser(t, testWireshark) })
+}
+
+// testWireshark records the packets of a program. A script stands for Wireshark and copies them.
+func testWireshark(t *testing.T, c palliumClient) {
+	script, err := filepath.Abs("../../extra/scripts/wireshark")
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := c.ownDir(t)
+	viewer, copied := filepath.Join(directory, "wireshark"), filepath.Join(directory, "copy.pcap")
+	writeFile(t, viewer, "#!/bin/sh\necho 'Opening capture ...'\ncp \"$1\" "+copied+"; rm \"$1\"\n")
+	if err := os.Chmod(viewer, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(cmd *exec.Cmd, input string) outcome {
+		t.Helper()
+		cmd.Env = append(cmd.Environ(), "PATH="+directory+":"+os.Getenv("PATH"))
+		return runCommand(t, cmd, input)
+	}
+
+	fetch := fmt.Sprintf("curl -sS --max-time 20 http://%s http://[%s]", public4, public6)
+	run(c.command("exec", "--root", "-", script, "sh", "-c", fetch), "{}").expect(t, 0, fmt.Sprintf(
+		"Starting capture ...\nRunning command ...\n%s%sFinalizing capture ...\nOpening capture ...\n",
+		c.lab.Client.IPv4, c.lab.Client.IPv6), "")
+
+	// The file contains the two complete connections and nothing else.
+	packets, err := exec.Command("tcpdump", "-n", "-r", copied).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers, connections := []string{public4, public6}, make([]string, 2)
+	for line := range strings.Lines(string(packets)) {
+		connection := slices.IndexFunc(servers, func(server string) bool { return strings.Contains(line, " "+server+".80") })
+		if connection < 0 {
+			t.Errorf("this packet does not belong to the program: %s", line)
+			continue
+		}
+		connections[connection] += line
+	}
+	for i, server := range servers {
+		for _, want := range []string{"Flags [S]", "GET / HTTP/1.1", "HTTP/1.1 200 OK", "Flags [F.]"} {
+			if !strings.Contains(connections[i], want) {
+				t.Errorf("a packet with %q is missing in the connection to %s:\n%s", want, server, connections[i])
+			}
+		}
+	}
+
+	got := run(c.lab.Client.Command(context.Background(), script, "echo", "started"), "")
+	if got.status != 1 || got.stdout != "Starting capture ...\n" || !strings.Contains(got.stderr, "previous") {
+		t.Errorf("got %+v although there is no session", got)
+	}
+}

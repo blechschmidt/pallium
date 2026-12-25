@@ -31,6 +31,8 @@ type palliumClient struct {
 	account *user.User
 	// logLevel is the value of the option --loglevel. By default, there are no warnings.
 	logLevel string
+	// emptyRoot is the path of a mount namespace from newEmptyRoot if pallium runs in one.
+	emptyRoot string
 }
 
 // newPalliumClient starts a lab. The user of the client is root.
@@ -57,6 +59,9 @@ func (c palliumClient) forEachUser(t *testing.T, test func(*testing.T, palliumCl
 // command returns a command that runs pallium.
 func (c palliumClient) command(args ...string) *exec.Cmd {
 	args = append([]string{"--loglevel", cmp.Or(c.logLevel, "ERROR")}, args...)
+	if c.emptyRoot != "" {
+		return c.commandInEmptyRoot(args)
+	}
 	if c.account == nil {
 		return c.lab.Client.Command(context.Background(), "pallium", args...)
 	}

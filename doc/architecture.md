@@ -26,6 +26,7 @@ session.
 - [Terminal and signals](#terminal-and-signals)
 - [Cleanup](#cleanup)
 - [Trust boundaries](#trust-boundaries)
+- [External programs](#external-programs)
 - [Packages](#packages)
 - [Rules for new code](#rules-for-new-code)
 
@@ -652,6 +653,35 @@ With root privileges, programs that run as root are not confined by any of this:
 
 The isolation of the file system and restrictions of system calls are the task of the sandbox, not of the namespaces.
 
+## External programs
+
+pallium does itself what the kernel or a Go library offers. It does not need tools such as these:
+
+| Purpose | Tools | Package that does it |
+|---|---|---|
+| Creating namespaces and running programs in them | `unshare`, `nsenter`, `setpriv` | `internal/reexec`, `internal/netns` |
+| Mounts, the root directory | `mount`, `umount`, `pivot_root` | `internal/netns` |
+| Interfaces, addresses, routes, routing rules, kernel parameters | `ip`, `bridge`, `ethtool`, `sysctl` | `internal/network` |
+| Firewall rules, address translation, marks | `nft`, `iptables` | `internal/nft` |
+| Network access without root privileges | `slirp4netns`, `slirpnetstack` | `internal/netstack` |
+| Configuration of the machines at a bridge | `dnsmasq` | `internal/dhcp`, `internal/dns` |
+| Recording packets | `tcpdump` | `internal/capture` |
+
+A session therefore does not depend on what is installed, not even on the versions of these tools. Errors come from the
+kernel instead of the output of a program, and nothing has to be parsed. `TestWithoutPrograms` runs pallium in a root
+directory that contains no other program.
+
+There are only three reasons to start another program:
+
+- The user wants to run it in a session.
+- A profile asks for `slirpnetstack` or `slirp4netns` with the property `slirp_backend`.
+- It is an application that no Go library can replace, such as OpenVPN.
+
+`sysutil.LookupTool` finds such a program. The user can replace it in the global configuration, and `pallium debug`
+shows whether it is installed. `TestExternalPrograms` in `cmd/pallium` knows all places in the source code that may look
+for programs or start them, and fails if there is a new one. `TestDependencies` makes sure that other modules do not
+start any.
+
 ## Packages
 
 | Package | Content |
@@ -693,7 +723,8 @@ The isolation of the file system and restrictions of system calls are the task o
   `Namespace.Do`.
 - Change the network of the host only in `network.Host`, which holds the lock. Every change must be removable by another
   session, so it has to contain the name of an interface, or the original state has to be in the shared state first.
-- Do not run `ip`, `nft`, `iptables` or `sysctl`. They may be missing, and their output is not meant for programs.
+- Do not run tools such as `ip`, `nft`, `mount` or `sysctl`. Use a system call, netlink or a Go library, see
+  [External programs](#external-programs).
 - Do not set `Pdeathsig` without `sysutil.Start`.
 - Do not call `signal.Ignore` in a process that starts programs, because they would inherit it. Use `signal.Notify`.
 - Register the cleanup immediately after each successful step, not at the end of the setup.
