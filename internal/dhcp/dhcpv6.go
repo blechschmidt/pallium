@@ -46,7 +46,7 @@ type server6 struct {
 
 func newServer6(link *network.Interface, conn net.PacketConn, dns []netip.Addr) (*server6, error) {
 	s := &server6{serverID(link.HardwareAddr), dns, ipv6.NewPacketConn(conn)}
-	return s, join(s.conn, link, allServers)
+	return s, s.conn.JoinGroup(&net.Interface{Index: link.Index}, &net.UDPAddr{IP: allServers.AsSlice()})
 }
 
 // serverID returns the identifier of a server with the given hardware address.

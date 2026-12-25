@@ -18,6 +18,7 @@ import (
 // whether they can use the session.
 func TestDHCP(t *testing.T) {
 	t.Run("clients", testDHCPClients)
+	t.Run("router", testRouter)
 	t.Run("address_in_use", testAddressInUse)
 	t.Run("wrong_address", testWrongAddress)
 	t.Run("end", testDHCPEnd)
@@ -136,6 +137,20 @@ func testDHCPClients(t *testing.T) {
 			}
 		})
 	}
+}
+
+// testRouter checks that machines get an IPv6 address no matter whether they ask for it.
+func testRouter(t *testing.T) {
+	l := newLAN(t)
+	quiet, impatient := l.newMachine(t), l.newMachine(t)
+	// The first one is already at the bridge when the session starts, and has given up asking.
+	quiet.shell(t, "echo 0 > /proc/sys/net/ipv6/conf/eth0/router_solicitations; ip link set eth0 up")
+	l.serve(t)
+	quiet.waitForIPv6(t)
+	// The second one only receives the answer to its question.
+	impatient.shell(t, `nft 'table ip6 filter { chain input { type filter hook input priority 0; ip6 daddr ff02::1 drop; }; }'
+		ip link set eth0 up`)
+	impatient.waitForIPv6(t)
 }
 
 // ask uses a DHCP client to get an address, preferably the wanted one, and assigns it to the machine.

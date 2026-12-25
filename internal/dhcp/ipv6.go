@@ -61,40 +61,38 @@ const (
 	solicitationLength = 8
 )
 
-var (
-	allNodes   = netip.MustParseAddr("ff02::1")
-	allRouters = netip.MustParseAddr("ff02::2")
-)
+var allNodes = netip.MustParseAddr("ff02::1")
 
 var errNoLinkLocal = errors.New("the bridge has no link-local address yet")
 
+// routerConn is the socket of a router. It is implemented by [ipv6.PacketConn].
+type routerConn interface {
+	ReadFrom(message []byte) (size int, control *ipv6.ControlMessage, from net.Addr, err error)
+	WriteTo(message []byte, control *ipv6.ControlMessage, to net.Addr) (size int, err error)
+}
+
 // router announces itself as the gateway for IPv6. The machines choose their addresses themselves.
 type router struct {
-	link   *network.Interface
-	prefix netip.Prefix
-	dns    []netip.Addr
-	conn   *ipv6.PacketConn
+	link *network.Interface
+	// linkLocal returns the address of the router. As long as there is none, the result is invalid.
+	linkLocal func() (netip.Addr, error)
+	prefix    netip.Prefix
+	dns       []netip.Addr
+	conn      routerConn
 	// solicited gets a value if a machine without an address has asked for an advertisement.
 	solicited chan struct{}
 }
 
 func newRouter(link *network.Interface, conn net.PacketConn, prefix netip.Prefix, dns []netip.Addr) (*router, error) {
-	r := &router{link, prefix, dns, ipv6.NewPacketConn(conn), make(chan struct{}, 1)}
+	socket := ipv6.NewPacketConn(conn)
+	// The kernel receives the messages to all routers anyway, because forwarding is enabled.
 	var filter ipv6.ICMPFilter
 	filter.SetAll(true)
 	filter.Accept(ipv6.ICMPTypeRouterSolicitation)
-	err := errors.Join(
-		r.conn.SetICMPFilter(&filter), r.conn.SetControlMessage(ipv6.FlagHopLimit, true), join(r.conn, link, allRouters),
-	)
-	if err != nil {
+	if err := errors.Join(socket.SetICMPFilter(&filter), socket.SetControlMessage(ipv6.FlagHopLimit, true)); err != nil {
 		return nil, fmt.Errorf("cannot announce a router: %w", err)
 	}
-	return r, nil
-}
-
-// join lets a socket receive the messages to a multicast group.
-func join(conn *ipv6.PacketConn, link *network.Interface, group netip.Addr) error {
-	return conn.JoinGroup(&net.Interface{Index: link.Index}, &net.IPAddr{IP: group.AsSlice()})
+	return &router{link, link.LinkLocal, prefix, dns, socket, make(chan struct{}, 1)}, nil
 }
 
 // serve answers the questions of the machines until the context is cancelled.
@@ -181,7 +179,7 @@ func nextInterval(count int) time.Duration {
 
 // send sends an advertisement to an address.
 func (r *router) send(to netip.Addr, end bool) error {
-	from, err := r.link.LinkLocal()
+	from, err := r.linkLocal()
 	if err != nil {
 		return err
 	}

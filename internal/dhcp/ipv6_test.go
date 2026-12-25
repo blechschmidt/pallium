@@ -2,11 +2,21 @@ package dhcp
 
 import (
 	"bytes"
+	"context"
+	"encoding/binary"
 	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
 	"net/netip"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"golang.org/x/net/ipv6"
 
 	"github.com/blechschmidt/pallium/internal/network"
 )
@@ -75,6 +85,120 @@ func TestIsSolicitation(t *testing.T) {
 			t.Errorf("%s: got %v", test.name, got)
 		}
 	}
+}
+
+// solicitation is a message that a router receives in a test.
+type solicitation struct {
+	from     string
+	hopLimit int
+	err      error
+}
+
+// lan6 is the network of a router in a test.
+type lan6 struct {
+	start     time.Time
+	questions chan solicitation
+	// unreachable is a machine to which the router cannot send anything.
+	unreachable string
+
+	mutex sync.Mutex
+	sent  []string
+}
+
+func (l *lan6) ReadFrom(message []byte) (int, *ipv6.ControlMessage, net.Addr, error) {
+	question := <-l.questions
+	size := copy(message, "\x85\x00\x00\x00\x00\x00\x00\x00")
+	from := &net.IPAddr{IP: net.ParseIP(question.from), Zone: "br0"}
+	return size, &ipv6.ControlMessage{HopLimit: question.hopLimit}, from, question.err
+}
+
+func (l *lan6) WriteTo(message []byte, control *ipv6.ControlMessage, to net.Addr) (int, error) {
+	if to.String() == l.unreachable {
+		return 0, errors.New("a problem")
+	}
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+	l.sent = append(l.sent, fmt.Sprintf("%v: to %s from %s at %d with the hop limit %d, valid for %d s", time.Since(l.start),
+		to, control.Src, control.IfIndex, control.HopLimit, binary.BigEndian.Uint16(message[6:])))
+	return len(message), nil
+}
+
+// linkLocal returns the address of the router, which it only gets after a moment.
+func (l *lan6) linkLocal() (netip.Addr, error) {
+	if time.Since(l.start) < 120*time.Millisecond {
+		return netip.Addr{}, nil
+	}
+	return netip.MustParseAddr("fe80::1"), nil
+}
+
+// TestRouter checks when a router sends advertisements.
+func TestRouter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := &lan6{start: time.Now(), questions: make(chan solicitation), unreachable: "fe80::3"}
+		r := &router{
+			link: &network.Interface{Index: 7, HardwareAddr: hardwareOf(1), MTU: 1400}, linkLocal: l.linkLocal,
+			prefix: netip.MustParsePrefix("fd70:616c:6c69::1/64"), conn: l, solicited: make(chan struct{}, 1),
+		}
+		ctx, end := context.WithCancel(t.Context())
+		var routines sync.WaitGroup
+		routines.Go(func() { r.advertise(ctx) })
+		routines.Go(func() { r.serve(ctx) })
+		stop := sync.OnceFunc(func() {
+			end()
+			close(l.questions)
+			routines.Wait()
+		})
+		defer stop()
+		wait := func(until time.Duration) { time.Sleep(time.Until(l.start.Add(until))) }
+		for _, question := range []struct {
+			time time.Duration
+			solicitation
+		}{
+			{time.Second, solicitation{"fe80::2", 255, nil}},
+			{2 * time.Second, solicitation{"::", 255, nil}},
+			{2500 * time.Millisecond, solicitation{"::", 255, nil}},
+			{10 * time.Second, solicitation{"fe80::2", 254, nil}},
+			{11 * time.Second, solicitation{"::", 254, nil}},
+			{25 * time.Second, solicitation{"::", 255, nil}},
+			{26 * time.Second, solicitation{"fe80::3", 255, nil}},
+			{32 * time.Second, solicitation{"2001:db8::2", 255, nil}},
+			{40 * time.Second, solicitation{"", 0, errors.New("a problem")}},
+			{40500 * time.Millisecond, solicitation{"fe80::4", 255, nil}},
+		} {
+			wait(question.time)
+			select {
+			case l.questions <- question.solicitation:
+			case <-time.After(time.Minute):
+				t.Fatal("The router does not receive messages any more.")
+			}
+		}
+		const others = " from fe80::1 at 7 with the hop limit 255, valid for "
+		want := []string{
+			"150ms: to ff02::1" + others + "1800 s",
+			"1s: to fe80::2" + others + "1800 s", // The machine does not have to wait.
+			"3.15s: to ff02::1" + others + "1800 s",
+			"19.15s: to ff02::1" + others + "1800 s",
+			"25s: to ff02::1" + others + "1800 s",
+			"28s: to ff02::1" + others + "1800 s",
+			"32s: to ff02::1" + others + "1800 s",
+			"41s: to fe80::4" + others + "1800 s", // The router waits a second after an error.
+		}
+		wait(32*time.Second + minInterval - 1)
+		synctest.Wait()
+		if !slices.Equal(l.sent, want) {
+			t.Fatalf("got the advertisements\n%s", strings.Join(l.sent, "\n"))
+		}
+		wait(32*time.Second + maxInterval)
+		synctest.Wait()
+		if len(l.sent) <= len(want) {
+			t.Error("The router does not send any further advertisements.")
+		}
+		sent := len(l.sent)
+		stop()
+		if last := time.Since(l.start).String() + ": to ff02::1" + others + "0 s"; !slices.Equal(l.sent[sent:], []string{last}) {
+			t.Errorf("at the end, got the advertisements\n%s", strings.Join(l.sent[sent:], "\n"))
+		}
+	})
 }
 
 func TestNextInterval(t *testing.T) {
