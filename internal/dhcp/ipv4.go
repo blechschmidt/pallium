@@ -20,7 +20,8 @@ const (
 	// probeTime is the time in which a machine has to say that it already uses an address.
 	probeTime = 500 * time.Millisecond
 	// probeInterval is the time for which the server relies on the result. Otherwise, a machine that asks for one address
-	// after the other would keep it so busy that nobody else gets an answer.
+	// after the other would keep it so busy that nobody else gets an answer. The network of a bridge is so small that
+	// looking for the users of all addresses takes much less time.
 	probeInterval = 30 * time.Second
 )
 
