@@ -1,16 +1,19 @@
 # Architecture
 
 This document describes the processes, namespaces, mounts and network links of the Go version of pallium: who creates
-them, who may use them, and who removes them. Read it before you change `internal/netns`, `internal/network`,
-`internal/supervisor`, `internal/terminal` or `internal/sysutil`, or if you want to run something in the namespaces of a
-session.
+them, who may use them, and who removes them. Read it before you change `internal/session`, `internal/netns`,
+`internal/network`, `internal/transfer`, `internal/supervisor`, `internal/terminal` or `internal/sysutil`, or if you
+want to run something in the namespaces of a session.
 
 - [Processes](#processes)
 - [Why pallium starts itself again](#why-pallium-starts-itself-again)
 - [Creating namespaces](#creating-namespaces)
+- [Building a session](#building-a-session)
+- [Files of a session](#files-of-a-session)
 - [User and group IDs](#user-and-group-ids)
 - [Running programs](#running-programs)
-- [Joining a session](#joining-a-session)
+- [Access from other processes](#access-from-other-processes)
+- [Copying files from and to a sandbox](#copying-files-from-and-to-a-sandbox)
 - [Network namespaces and threads](#network-namespaces-and-threads)
 - [Links between namespaces](#links-between-namespaces)
 - [Network of the host](#network-of-the-host)
@@ -111,6 +114,64 @@ If the system does not allow the namespaces, the error message names the kernel 
 `kernel.unprivileged_userns_clone`, `kernel.apparmor_restrict_unprivileged_userns` or one of the limits
 `user.max_*_namespaces`.
 
+## Building a session
+
+The supervisor builds a session in this order. If a step fails, it removes everything that the previous ones have
+created.
+
+1. It creates the [directory of the session](#files-of-a-session) and the socket `control`.
+2. For each hop of the chain, it creates a set of namespaces and connects it with the previous one, the first one
+   [with the host](#network-of-the-host). Without root privileges, there is no connection with the host yet.
+3. It connects the last set with the host in the opposite direction if the profile contains a [bridge](#bridge).
+4. It writes the file `state` and answers `ready`. From then on, other processes can use the session.
+
+The programs of the user run in the last set. If they shared it with a hop, they could interfere with it, for example
+with its routes. That is why the session adds a hop of the type `dummy` to the chain, which does nothing. This is not
+necessary if the chain already ends with one, unless that one has the property `dns`.
+
+The property `dns` of a hop is for whoever uses the hop, that is, for the next set. The first set gets the servers of
+the host. If they can only be reached on the host, as is the case with systemd-resolved, it gets those that
+systemd-resolved uses itself.
+
+The function `checkSupport` rejects every property that the session cannot fulfill. Ignoring one with only a warning
+would be dangerous, because the user relies on it.
+
+The supervisor ends the session as soon as one of its sets or an indispensable helper, such as the DHCP server of a
+bridge, ends unexpectedly.
+
+If the front end asks for it, `tcpdump` records the packets of every link, at both ends. It runs in the namespaces of
+the hops, and on the host for the interfaces there.
+
+## Files of a session
+
+The runtime directory contains the state of all sessions of a user. It is `/run/pallium` for root. For other users, it
+is the directory `pallium` in `$XDG_RUNTIME_DIR` or in `/run/user/<uid>`, or else `/dev/shm/pallium-<uid>`. Only its
+owner can write to it.
+
+```
+/run/pallium/
+├─ sessions.lock                      locked while a directory of a session is created, removed or examined
+├─ network.lock, network-<ID>.json    see "Network of the host"
+└─ profile_pm<hash>/                  one per profile. The hash is that of its location, such as file:///etc/…/tor.json
+   └─ session_<index>/                one per session
+      ├─ lock                         locked as long as the supervisor runs
+      ├─ pid                          process ID of the supervisor
+      ├─ control                      socket of the supervisor
+      ├─ state                        process IDs and namespaces of all hops, as JSON
+      └─ netns/etc/<index>/           changes to /etc in the set with this index
+```
+
+- **Index:** A session gets the first index that no other session of the profile uses. The supervisor chooses it while
+  it holds the lock `sessions.lock`, so that sessions can start at the same time.
+- **Does a session still run?** Only the file `lock` answers this question. The kernel removes the lock when the
+  supervisor ends, for whatever reason. A process ID could already belong to another process. If the supervisor was
+  killed, its files remain until the user starts the next session of any profile. All commands ignore them.
+- **State:** The file `state` exists as soon as the session is ready. Nobody ever sees it incomplete, because it is
+  written with another name first. Scripts can use it, too. For example, `jq '.chain[-1].netns.pid' state` prints the
+  process ID of the init process in the last set.
+- **Profiles without a file**, such as those on the command line, have a random location. No other process can find
+  their sessions by the profile, but they appear in the output of `pallium debug`.
+
 ## User and group IDs
 
 Without root privileges, a user may map only one ID to a user namespace, which is their own. pallium maps it to 0,
@@ -132,7 +193,7 @@ messages:
 
 | Direction | Message | Content |
 |---|---|---|
-| → init | `program` | Arguments, environment, working directory, user, size of the terminal. File descriptors for standard input, output and error, and further files |
+| → init | `program` | Arguments, environment, working directory, umask, user, size of the terminal. File descriptors for standard input, output and error, and further files |
 | ← init | `started` or `error` | Process ID and, if requested, the terminal |
 | → init | `signal` | A signal for the process group of the program |
 | ← init | `exited` | Exit status |
@@ -146,20 +207,46 @@ messages:
   this, it calls `wait4` for any child. This must not happen while a program is being started, because the Go standard
   library waits for the new process itself if the start fails. A lock ensures this.
 
-## Joining a session
+## Access from other processes
 
-`pallium exec` runs a program in a session that already exists:
+Other processes, such as `pallium exec`, use a session through the socket `control` in its directory. Only the user can
+access it. A connection carries a single request:
 
-1. The front end connects to the socket `control` in the directory of the session. Only the user can access it.
-2. It sends the index of the set and a file descriptor for its own PID namespace.
-3. The supervisor checks that the client has the same user and the same PID namespace as itself. Programs in a set are
-   in another PID namespace. Without root privileges on the host, they cannot get a file descriptor for that of the
-   host. So they cannot leave their set in this way, even if they can access the socket.
-4. The supervisor passes the connection on to the init process and has no more part in it.
-5. The front end starts the program with the messages from the previous section.
+| Request | Sent by | Answer |
+|---|---|---|
+| `start` | `exec`, `shell` and `run` | None. The connection now leads to the init process of the set with the given index, and the client starts a program with the messages from the previous section |
+| `open root` | `cp` and `mv` | A file descriptor for the root directory of the set |
+| `stop` | `stop` | None. The session begins to end. The client waits for the lock of the session, which the supervisor releases at the very end |
+
+Together with the request, the client sends a file descriptor for its own PID namespace. The supervisor checks that the
+client has the same user and the same PID namespace as itself. Programs in a set are in another PID namespace. Without
+root privileges on the host, they cannot get a file descriptor for that of the host. So they cannot leave their set in
+this way, even if they can access the socket.
 
 The owner of a session can also use other tools, for example
 `nsenter --target <pid of an init process> --user --net --mount`.
+
+The front end that has started a session uses the socket as well: `pallium run` starts its command in the same way as
+`pallium exec`. The end of its command is the end of the session, whatever else is still running in it.
+
+## Copying files from and to a sandbox
+
+`pallium cp` and `pallium mv` get the root directory of the last set from the supervisor. The programs in the sandbox
+control everything below it. They can replace a directory by a symbolic link at any time, even between two system calls
+of pallium. Checking a path before its use is therefore not enough. `internal/transfer` does the following instead:
+
+- The kernel resolves every path in a sandbox relative to its root directory (`openat2` with `RESOLVE_IN_ROOT`). Links
+  and `..` cannot lead out of it. This requires Linux 5.6.
+- Below a directory, everything is opened and created relative to the file descriptor of the directory, without
+  following links.
+- pallium never waits when it opens a file, and it rejects devices, sockets and named pipes in a sandbox. Otherwise, a
+  program could make it hang.
+- Copies belong to whoever runs pallium. They get the permissions of the original, but never the bits that change the
+  user or group of a program. Otherwise, a program from a sandbox could run as root on the host.
+
+A sandbox and the host have different mounts, so the kernel refuses to move a file from one to the other, even if both
+see the same file system. `pallium mv` copies the file with a temporary name, renames the copy, and deletes the original
+only then. If something fails before that, the original remains, and the copy does not.
 
 ## Network namespaces and threads
 
@@ -203,8 +290,8 @@ host ─────────────────── first set ──�
 - **IPv6:** Addresses can be used immediately, because the kernel does not look for duplicates. An interface without an
   IPv6 network has no IPv6 address at all.
 - **Hardware addresses:** pallium creates its interfaces with random addresses instead of leaving the choice to the
-  kernel. Otherwise, udev would replace them a moment later on systems with systemd. If the other end of the link already
-  knew the old address by then, its packets would be lost for several seconds.
+  kernel. Otherwise, udev would replace them a moment later on systems with systemd. If the other end of the link
+  already knew the old address by then, its packets would be lost for several seconds.
 
 ## Network of the host
 
@@ -275,8 +362,8 @@ Some more settings are necessary:
   local programs.
 - The answers arrive on another interface than the main routing table suggests. The reverse path filter of the bridge is
   therefore in its loose mode. On some systems, such as RHEL 9, udev restores the strict mode when the session already
-  uses the interface. That is why the answers get the mark, too. A strict filter then looks for their route in the second
-  table (`src_valid_mark`). The rule of firewalld for IPv6 does the same.
+  uses the interface. That is why the answers get the mark, too. A strict filter then looks for their route in the
+  second table (`src_valid_mark`). The rule of firewalld for IPv6 does the same.
 - A program has chosen its own address for the route in the main table. The host replaces it by that of the bridge.
 - The kernel does not calculate checksums for packets that leave through a virtual interface. DHCP clients and virtual
   machines would discard them, because they read the packets directly from the interface. pallium disables this
@@ -414,6 +501,16 @@ The isolation of the file system and restrictions of system calls are the task o
 
 | Package | Content |
 |---|---|
+| `cmd/pallium` | The program |
+| `pkg/pallium` | The Go package for other programs |
+| `internal/cli` | Commands, their arguments and their output |
+| `internal/config`, `internal/jsonconf` | Reading and checking profiles, and the directories that pallium uses |
+| `internal/hops` | The types of hops with their properties |
+| `internal/session` | Building a session, its files, and finding and stopping sessions |
+| `internal/transfer` | Copying and moving files between sandboxes and the host |
+| `internal/logging` | Format and level of log messages |
+| `internal/security` | Privileges of pallium, and the user on whose behalf it runs |
+| `internal/netaddr` | Parsing addresses and networks |
 | `internal/reexec` | Hidden commands: starting pallium again in another role |
 | `internal/ipc` | Messages with file descriptors over Unix sockets |
 | `internal/sysutil` | Cleanup, processes in the background, their output, external programs, kernel parameters |
@@ -428,6 +525,9 @@ The isolation of the file system and restrictions of system calls are the task o
 ## Rules for new code
 
 - Do not call `unshare` or `setns` directly. Use `netns.Create` and `Namespace.Do`.
+- Do not open a path in a sandbox with the functions of the package `os`. Use `internal/transfer`, or `openat2` with
+  `RESOLVE_IN_ROOT`.
+- A property of a profile that has no effect must be an error. Remove it from `checkSupport` only when it works.
 - Do not use `netlink.NewHandleAt`, or functions of other libraries that switch to a namespace and back. They ignore
   that the way back can fail, and the scheduler would use the thread for something else. Create the handle in
   `Namespace.Do`.

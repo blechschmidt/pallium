@@ -98,6 +98,7 @@ For a more detailed documentation on pallium's features and its configuration,
 please consult [the docs](./doc/overview.md).
 
 Pallium can also be used programmatically through its Python interface. Examples can be found in the `examples` folder.
+Go programs can use the package [`pkg/pallium`](/pkg/pallium) in order to start sessions and to run programs in them.
 
 
 ## Examples
@@ -195,7 +196,12 @@ For more information on virtual users, please refer to [the overview](/doc/overv
 
 ## CLI
 
-Having installed pallium, it supports a range of commands:
+Having installed pallium, it supports a range of commands. `pallium --help` lists them, and `pallium <command> --help`
+explains the arguments of a command. The option `--loglevel` in front of the command determines which messages are shown
+(`DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`), for example `pallium --loglevel WARNING run my_profile`.
+
+A profile is selected by its name. An argument that contains a slash is the path of a file instead, such as
+`./my_profile.json`.
 
 ### run
 
@@ -211,7 +217,8 @@ such as `shell` etc., support the `-s` parameter to specify the session index. I
 session 0 is assumed.
 
 Additionally, a `--quiet` argument is supported, which turns off the output regarding connection establishment as
-produced by the helper tools.
+produced by the helper tools. With `--pid-file <file>`, pallium writes the process ID of the first process in the
+application namespace to a file. Tools such as `nsenter` can use it.
 
 ### shell
 
@@ -225,14 +232,28 @@ namespace.
 For debugging purposes, you can also specify the network namespace index using `--namespace`, which supports
 Python-style indexes. Note that entering namespaces this way may disable sandbox features such as gvisor.
 
+The options `--quiet` and `--pid-file` work as in `run`.
+
 ### exec
 
 `pallium exec my_profile <command>` works similar to `pallium shell my_profile`, except that it executes the command
-following the profile name instead of opening a shell. The command consists of all arguments following the profile name.
+following the profile name instead of opening a shell. The command consists of all arguments following the profile name,
+so the options of pallium have to precede it.
+
+`shell` and `exec` also accept the profile itself instead of its name, as a JSON object or through standard input. In
+this case, they always create a new session:
+
+```shell
+pallium exec '{"network": {"chain": [{"type": "tor"}]}}' curl https://check.torproject.org/api/ip
+generate-profile | pallium shell -
+```
+
+If the profile comes from standard input, the program in the session uses the terminal as its standard input.
 
 ### stop
 
-`pallium stop my_profile` stops a session and terminates all programs inside the session.
+`pallium stop my_profile` stops a session and terminates all programs inside the session. It returns when nothing is
+left of the session.
 
 ### cp
 `pallium cp --from my_profile /file/in/sandbox.txt /file/on/host.txt` copies a file from within the `my_profile` sandbox
@@ -240,8 +261,65 @@ to the host. The command supports recursive copying of directories through the `
 With `pallium cp --from sandbox1 /file/in/sandbox1.txt --to sandbox2 /file/in/sandbox2.txt`, a file can be
 moved between sandboxes. Without `--from` or `--to`, the respective arguments refer to paths on the host.
 
+The profiles must have a running session. Relative paths in a sandbox start in its root directory. If the destination is
+an existing directory, the copy is created in this directory.
+
+`cp` copies the file that a symbolic link refers to, while `mv` moves the link itself. A link in a sandbox never leads
+to a file outside of this sandbox. New files belong to the user who runs pallium. They have the permissions of the
+original files, apart from those that the umask removes, and without the set-user-ID and set-group-ID bits.
+
+`cp` overwrites existing files, but `cp -r` does not write to an existing copy of a directory. Access to the files of a
+sandbox requires Linux 5.6 or later.
+
 ### mv
 The `pallium mv` command works analogously to the copy command but moves files and directories instead of copying them.
+It deletes the original only after everything has been copied.
+
+### list
+
+`pallium list` shows all profiles in the profile directory with the indexes of their running sessions.
+
+### debug
+
+`pallium debug` describes the system: the version of pallium, the kernel, the directories, the settings for namespaces,
+the external programs and all running sessions. Please add this information to bug reports.
+
+`pallium debug --pyshell` opens a console with the following commands. It also reads them from standard input if that is
+not a terminal.
+
+| Command                          | Purpose                                                                            |
+|----------------------------------|------------------------------------------------------------------------------------|
+| `system`                         | Shows the same as `pallium debug`                                                  |
+| `profiles`                       | Lists all profiles, and the mistakes in them                                       |
+| `profile <config>`               | Shows how pallium interprets a profile, with all defaults but without passwords    |
+| `session <config> [<index>]`     | Shows the processes and namespaces of a session                                    |
+| `capture <config> [<directory>]` | Runs a profile and records the packets on each of its network links with `tcpdump` |
+| `help`, `exit`                   | Lists the commands, or leaves the console                                          |
+
+In the Python version of pallium, this option opened a Python shell inside of pallium. The Go version does not contain
+an interpreter, so the console has these fixed commands instead and cannot run any code. If you want to control pallium
+with a program, use its [Go package](/pkg/pallium).
+
+### licenses
+
+`pallium licenses` shows the licenses of all software that pallium contains.
+
+### Exit status
+
+| Status          | Meaning                                                                              |
+|-----------------|--------------------------------------------------------------------------------------|
+| 1               | pallium could not do what it was asked to do. The error message contains the reason. |
+| 2               | The arguments are wrong.                                                             |
+| 130             | Ctrl+C or `pallium stop` has interrupted pallium.                                    |
+| any other value | The exit status of the program that `run`, `shell` or `exec` has started             |
+
+If a signal terminates this program, the exit status is 128 plus the number of the signal, as in a shell.
+
+### Completion
+
+Bash can complete the commands, their options and the names of the profiles with the file
+[extra/completions/bash/pallium](/extra/completions/bash/pallium). Copy it to
+`~/.local/share/bash-completion/completions/`, or to `/usr/share/bash-completion/completions/` for all users.
 
 
 ## Demo
