@@ -88,6 +88,76 @@ WireGuard will make use of the Linux kernel implementation. Therefore, it does n
 | **config** | Path to the WireGuard configuration file. |
 
 
+## Network
+
+The object `network` of a profile can contain the chain, a [bridge](#bridging) and the following properties:
+
+| Name               | Value                                                                                                                                                                                                 |
+|--------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| routes             | Array of networks in CIDR notation, such as `10.0.0.0/8`. Programs can only reach these networks through the chain. They have to contain the DNS servers. By default, programs can reach everything.  |
+| outbound_interface | Name of a network interface of the host. The first hop uses this interface, even if other programs of the host use another one. If the interface does not work, the session has no network.           |
+| force_slirp        | If set to `true`, sessions with root privileges are connected with the host in the same way as [those without](#network-without-root-privileges).                                                    |
+| slirp_backend      | The [network stack](#network-without-root-privileges) for sessions without root privileges: `embedded` (default), `slirpnetstack`, `slirp4netns`, or `external` for one of the last two.             |
+| port_forwarding    | Makes servers in the session available on the host, see [Port forwarding](#port-forwarding).                                                                                                          |
+
+### Network without root privileges
+
+Without root privileges, a session cannot use the network of the host directly. Its packets go to a small network stack
+that is part of pallium. It opens the connections on behalf of the programs, like a proxy that the programs do not
+notice. It supports TCP, UDP and `ping` with IPv4 and IPv6. Some details differ from a session with root privileges:
+
+* The data rate is lower than with root privileges.
+* `ping` only works if the kernel parameter `net.ipv4.ping_group_range` of the host permits it to your user. Otherwise,
+  `ping` reports that a packet has been filtered.
+* Protocols other than TCP, UDP and ICMP echo requests do not leave the session.
+
+In place of the embedded network stack, you can use one of the external programs
+[slirpnetstack](https://github.com/tun2proxy/slirpnetstack) and
+[slirp4netns](https://github.com/rootless-containers/slirp4netns). `"slirp_backend": "external"` uses slirpnetstack if
+it is installed, and slirp4netns otherwise. They cannot be combined with `outbound_interface` or a bridge.
+
+### Port forwarding
+
+A server in a session can only be reached from inside the session. The property `port_forwarding` makes its port
+available on the host. It contains an array called `local` with strings of the form
+`<protocol>://<host address>:<host port>:<session address>:<session port>`. The protocol is `tcp` or `udp`, and the
+addresses are IPv4 addresses. For example, this profile runs a web server that you can open at `http://127.0.0.1:8080`:
+
+```json
+{
+  "network": {
+    "port_forwarding": {
+      "local": ["tcp://127.0.0.1:8080:127.0.0.1:8000"]
+    }
+  },
+  "run": {
+    "command": "python3 -m http.server 8000"
+  }
+}
+```
+
+With `0.0.0.0` as the host address, other computers can use the port, too. For ports of the host below 1024, pallium
+usually needs root privileges. The session address can also be that of a computer that is only reachable through the
+chain, for example a server in the network of a VPN.
+
+### Access to the host
+
+Services that only listen at a loopback address of the host, such as `127.0.0.1`, cannot be reached from a session. All
+other services of the host can be reached like from any other computer in the network. Restrict them with `routes` if
+this is not desired.
+
+If the only DNS server of the host listens at a loopback address, sessions without root privileges can use it
+nevertheless. With root privileges, they cannot, so there is a warning. In this case, set another server with the
+property `dns` of a hop. If you do not need any other hop, use one of the type `dummy`, which does nothing:
+
+```json
+{
+  "network": {
+    "chain": [{"type": "dummy", "dns": ["9.9.9.9"]}]
+  }
+}
+```
+
 ## Sandbox
 
 The sandbox feature is currently in an early stage of development. It is **unstable and details may change**.

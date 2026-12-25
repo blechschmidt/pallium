@@ -23,18 +23,6 @@ You can now run the profile:
 [you@computer /]$ ls /home/you/Downloads
 file1 file2
 [you@computer /]$ pallium run john
-WARNING: Support for IPv6 is experimental
-sent tapfd=5 for pmQratkj1H1
-received tapfd=5
-Starting slirp
-* MTU:             1500
-* Network:         10.0.2.0
-* Netmask:         255.255.255.0
-* Gateway:         10.0.2.2
-* DNS:             10.0.2.3
-* DHCP begin:      10.0.2.15
-* DHCP end:        10.0.2.30
-* Recommended IP:  10.0.2.100
 [johndoe@pallium ~]$ id
 uid=1000(johndoe) gid=1000(johndoe) groups=1000(johndoe),65534(nobody)
 [johndoe@pallium ~]$ pwd

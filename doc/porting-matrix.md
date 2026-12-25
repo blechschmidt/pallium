@@ -73,7 +73,7 @@ of the row:
 | INS-11 | The installer adds a Tor profile at `/etc/pallium/profiles/tor.json` that only root can read | `install.sh:222` | `install.sh` | – | `integration.TestInstallScript/default_profile` | todo T14 |
 | INS-12 | Install manually without root: `pip install .`, in Go `go install` | `README.md:66` | `setup.py` | `cmd/pallium` | ci | todo T14 |
 | INS-13 | An installation as root adds the Bash completion and `/etc/pallium/profiles` | `setup.py:14` | `setup.py` | – | `integration.TestInstallScript/completion` | todo T14 |
-| INS-14 | A feature needs only its own external programs, and a missing program causes a clear error | `README.md:75` | `pallium/util.py`, `pallium/slirp.py`, `pallium/sandbox.py`, `pallium/hops/hop.py` | `internal/sysutil` | `TestLookupTool/missing`, `integration.TestSlirp/missing_program` | ported T07 |
+| INS-14 | A feature needs only its own external programs, and a missing program causes a clear error | `README.md:75` | `pallium/util.py`, `pallium/slirp.py`, `pallium/sandbox.py`, `pallium/hops/hop.py` | `internal/sysutil` | `TestLookupTool/missing`, `integration.TestSlirp/missing_program` | pass |
 | INS-15 | Programs from the bundle take precedence over `PATH`, and Tor uses its bundled libraries | `pallium/util.py:534` | `pallium/util.py` | `internal/sysutil` | `TestLookupTool/bundled` | todo T14 |
 | INS-16 | `dist/build.sh` without options builds a standalone binary | `dist/build.sh:11` | `dist/build.sh` | `cmd/pallium` | ci | todo T14 |
 | INS-17 | `dist/build.sh --bundle` adds the external programs and their licenses ([F54](#findings)) | `dist/build.sh:9` | `dist/build.sh` | `cmd/pallium` | ci | todo T14 |
@@ -103,9 +103,9 @@ of the row:
 | PRF-13 | Session directory with `pid`, `mounts`, `state` and `netns/{fds,etc,pids}`, all with restricted permissions. Go needs no `mounts`, `netns/fds` and `netns/pids`. Instead, the `state` contains the paths of the network namespaces. New files are `lock`, which exists as long as the session, and the socket `control` | `pallium/profiles.py:640` | `pallium/profiles.py` | `internal/session` | `TestSessionFiles` | pass |
 | PRF-14 | pallium refuses to run as a set-user-ID program and exits with 1 | `README.md:272`, `pallium/cmd.py:287` | `pallium/security.py`, `pallium/cmd.py` | `internal/security` | `TestIsSetuid`, `integration.TestSetuid` | pass |
 | PRF-15 | Under `sudo`, the real user comes from `SUDO_UID` and `SUDO_GID` | `pallium/security.py:25` | `pallium/security.py` | `internal/security` | `TestRealUser` | pass |
-| PRF-16 | pallium works without root privileges | `README.md:11`, `doc/FAQ.md:17` | `pallium/netns.py`, `pallium/sandbox.py` | `internal/netns`, `internal/supervisor` | `integration.TestUnprivileged/run` | ported T07 |
+| PRF-16 | pallium works without root privileges | `README.md:11`, `doc/FAQ.md:17` | `pallium/netns.py`, `pallium/sandbox.py` | `internal/netns`, `internal/supervisor` | `integration.TestUnprivileged/run` | pass |
 | PRF-17 | Expected errors print `Error: <message>` and exit with 1 ([F12](#findings)) | `pallium/cmd.py:365` | `pallium/cmd.py`, `pallium/exceptions.py` | `internal/cli` | `TestCommandLine/user_error` | pass |
-| PRF-18 | `paths` in `/etc/pallium/global.json` overrides the location of external programs. The file must belong to root and must not be writable by others | `pallium/util.py:584` | `pallium/util.py` | `internal/config`, `internal/sysutil` | `TestGlobalConfig`, `TestLookupTool/global_config`, `integration.TestSlirp/global_config` | ported T07 |
+| PRF-18 | `paths` in `/etc/pallium/global.json` overrides the location of external programs. The file must belong to root and must not be writable by others | `pallium/util.py:584` | `pallium/util.py` | `internal/config`, `internal/sysutil` | `TestGlobalConfig`, `TestLookupTool/global_config`, `integration.TestSlirp/global_config` | pass |
 | PRF-19 | Temporary files are kept in a directory that is removed on exit | `pallium/util.py:466` | `pallium/util.py` | `internal/sysutil` | `TestTempDir`, `integration.TestCleanup` | ported T08 |
 | PRF-20 | Everything is cleaned up after a normal exit, `SIGINT`, `SIGTERM` and a failed setup ([F46](#findings)) | `pallium/onexit.py:27`, `pallium/profiles.py:1277` | `pallium/onexit.py`, `pallium/profiles.py` | `internal/sysutil`, `internal/netns`, `internal/supervisor`, `internal/session` | `integration.TestCleanup`, `integration.TestSupervisorCleanup` | pass |
 | PRF-21 | By default, only the network is isolated. Host files and the X11 socket stay available | `README.md:282`, `doc/examples.md:129` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestDefaultIsolation` | todo T10 |
@@ -237,14 +237,14 @@ of the row:
 |---|---|---|---|---|---|---|
 | CFG-15 | `network.chain` | `README.md:155`, `pallium/config.py:215` | `pallium/config.py` | `internal/config` | `TestParseNetwork/chain` | pass |
 | CFG-16 | `network.bridge` | `doc/examples.md:145`, `pallium/config.py:216` | `pallium/config.py` | `internal/config` | `TestParseNetwork/bridge` | pass |
-| CFG-17 | `network.routes`: networks that the application can reach through the chain (default: all) | `pallium/config.py:217` | `pallium/config.py`, `pallium/profiles.py` | `internal/session` | `integration.TestRoutes` | ported T07 |
+| CFG-17 | `network.routes`: networks that the application can reach through the chain (default: all) | `pallium/config.py:217` | `pallium/config.py`, `pallium/profiles.py` | `internal/session` | `integration.TestRoutes` | pass |
 | CFG-18 | `network.kill_switch` (default `true`): if a hop fails, traffic is blocked instead of bypassing it | `pallium/config.py:218`, `pallium/hops/hop.py:269` | `pallium/config.py`, `pallium/profiles.py` | `internal/network` | `integration.TestNetworkSetup/kill_switch`, `integration.TestKillSwitch/enabled`, `integration.TestKillSwitch/disabled` | ported T08 |
-| CFG-19 | `network.outbound_interface`: use the routes of this interface ([F45](#findings)) | `pallium/config.py:219` | `pallium/config.py`, `pallium/profiles.py` | `internal/network` | `integration.TestHostConfigurations/outbound_interface`, `integration.TestProfileBridge/errors` | ported T07 |
-| CFG-20 | `network.force_slirp` (default `false`): use slirp as root, too | `pallium/config.py:220` | `pallium/config.py`, `pallium/profiles.py` | `internal/slirp` | `integration.TestSlirp/forced_as_root` | todo T07 |
-| CFG-21 | `network.port_forwarding.local` with `tcp://<host_ip>:<host_port>:<guest_ip>:<guest_port>` | `pallium/config.py:185`, `tests/test_cli.py:161` | `pallium/config.py`, `pallium/profiles.py`, `pallium/slirp.py` | `internal/slirp` | `integration.TestPortForwarding/tcp` | todo T07 |
-| CFG-22 | `network.port_forwarding.local` with `udp://` | `pallium/config.py:153` | `pallium/config.py`, `pallium/profiles.py`, `pallium/slirp.py` | `internal/slirp` | `integration.TestPortForwarding/udp` | todo T07 |
-| CFG-23 | Port forwarding to a loopback address in the sandbox | `pallium/profiles.py:889` | `pallium/profiles.py` | `internal/session` | `integration.TestPortForwarding/loopback_guest` | todo T07 |
-| CFG-24 | Port forwarding in every network mode ([F44](#findings)) | `pallium/slirp.py:49` | `pallium/slirp.py`, `pallium/profiles.py` | `internal/slirp` | `integration.TestPortForwarding/modes` | stub T07 |
+| CFG-19 | `network.outbound_interface`: use the routes of this interface ([F45](#findings)) | `pallium/config.py:219` | `pallium/config.py`, `pallium/profiles.py` | `internal/network`, `internal/netstack` | `integration.TestHostConfigurations/outbound_interface`, `integration.TestSlirp/outbound_interface`, `integration.TestProfileBridge/errors` | pass |
+| CFG-20 | `network.force_slirp` (default `false`): use slirp as root, too | `pallium/config.py:220` | `pallium/config.py`, `pallium/profiles.py` | `internal/slirp` | `integration.TestSlirp/forced_as_root` | pass |
+| CFG-21 | `network.port_forwarding.local` with `tcp://<host_ip>:<host_port>:<guest_ip>:<guest_port>` | `pallium/config.py:185`, `tests/test_cli.py:161` | `pallium/config.py`, `pallium/profiles.py`, `pallium/slirp.py` | `internal/forward` | `integration.TestPortForwarding/tcp` | pass |
+| CFG-22 | `network.port_forwarding.local` with `udp://` | `pallium/config.py:153` | `pallium/config.py`, `pallium/profiles.py`, `pallium/slirp.py` | `internal/forward` | `integration.TestPortForwarding/udp` | pass |
+| CFG-23 | Port forwarding to a loopback address in the sandbox | `pallium/profiles.py:889` | `pallium/profiles.py` | `internal/forward` | `integration.TestPortForwarding/loopback_guest` | pass |
+| CFG-24 | Port forwarding in every network mode ([F44](#findings)) | `pallium/slirp.py:49` | `pallium/slirp.py`, `pallium/profiles.py` | `internal/forward` | `integration.TestPortForwarding/modes` | pass |
 | CFG-25 | Invalid port forwardings are rejected ([F10](#findings)) | `pallium/config.py:156` | `pallium/config.py` | `internal/config` | `TestParsePortForwarding/invalid` | pass |
 
 ### `network.bridge`
@@ -444,15 +444,15 @@ of the row:
 | NET-05 | No traffic and no DNS query leaves the host outside the chain | `README.md:14` | `pallium/profiles.py` | `internal/session` | `integration.TestLeaks` | todo T13 |
 | NET-06 | Each namespace has its own overlay on `/etc`, so that changes to `resolv.conf` do not affect the host | `pallium/filesystem.py:11`, `pallium/netns.py:343` | `pallium/filesystem.py`, `pallium/netns.py` | `internal/netns` | `integration.TestResolvConfOverlay`, `integration.TestEtc` | pass |
 | NET-07 | Checksum offloading is disabled for the bridge, because it breaks DHCP. The other links do not need this | `pallium/profiles.py:477` | `pallium/profiles.py` | `internal/network` | `integration.TestBridge/dhcp`, `integration.TestProfileBridge/dhcp` | pass |
-| NET-08 | Applications without root can use `ping` | `pallium/sysutil.py:252`, `pallium/profiles.py:1215` | `pallium/sysutil.py`, `pallium/profiles.py` | `internal/netns` | `integration.TestUnprivileged/ping` | todo T07 |
-| NET-09 | IPv6 is offered only if the host has a default route for it | `pallium/runtime.py:26`, `pallium/util.py:259` | `pallium/runtime.py`, `pallium/util.py` | `internal/netns` | `TestHasDefaultRoute` | todo T07 |
+| NET-08 | Applications without root can use `ping` | `pallium/sysutil.py:252`, `pallium/profiles.py:1215` | `pallium/sysutil.py`, `pallium/profiles.py` | `internal/netns`, `internal/netstack` | `integration.TestUnprivileged/ping`, `integration.TestSlirp/ping` | pass |
+| NET-09 | IPv6 is offered only if the host has a default route for it | `pallium/runtime.py:26`, `pallium/util.py:259` | `pallium/runtime.py`, `pallium/util.py` | `internal/network`, `internal/session` | `integration.TestHasDefaultRoute`, `integration.TestSlirp/without_ipv6` | pass |
 | NET-10 | A namespace gets only those routes that the previous hop provides | `pallium/hops/hop.py:365`, `pallium/util.py:127` | `pallium/hops/hop.py`, `pallium/util.py` | `internal/netns` | `TestIntersectNetworks` | todo T08 |
 | NET-11 | IPv6 addresses are usable immediately, without duplicate address detection | `pallium/profiles.py:985`, `pallium/sysutil.py:273` | `pallium/profiles.py`, `pallium/sysutil.py` | `internal/network` | `integration.TestNetworkSetup/ipv6_addresses` | pass |
 | NET-12 | nftables rules are managed over netlink, without the `nft` program ([F58](#findings)) | `pallium/nftables.py:27` | `pallium/nftables.py`, `pallium/nft/constants.py`, `pallium/nft/datatypes.py` | `internal/nft` | `integration.TestNftRules` | pass |
-| NET-13 | Without root, slirpnetstack is preferred over slirp4netns | `README.md:86`, `pallium/slirp.py:34` | `pallium/slirp.py` | `internal/slirp` | `TestSelectBackend` | todo T07 |
-| NET-14 | slirpnetstack as the backend ([F47](#findings)) | `pallium/slirp.py:80` | `pallium/slirp.py` | `internal/slirp` | `integration.TestSlirp/slirpnetstack` | todo T07 |
-| NET-15 | slirp4netns as the backend | `pallium/slirp.py:47` | `pallium/slirp.py` | `internal/slirp` | `integration.TestSlirp/slirp4netns` | todo T07 |
-| NET-16 | Applications cannot reach services on the loopback interface of the host | `pallium/slirp.py:63` | `pallium/slirp.py` | `internal/slirp` | `integration.TestSlirp/host_loopback` | todo T07 |
+| NET-13 | Without root, slirpnetstack is preferred over slirp4netns. In Go, this is the case with `"slirp_backend": "external"`. By default, a network stack that is part of pallium replaces both | `README.md:86`, `pallium/slirp.py:34` | `pallium/slirp.py` | `internal/slirp`, `internal/netstack` | `TestSelectBackend`, `integration.TestSlirp/embedded` | pass |
+| NET-14 | slirpnetstack as the backend ([F47](#findings)) | `pallium/slirp.py:80` | `pallium/slirp.py` | `internal/slirp` | `TestStartTool`, `integration.TestSlirp/slirpnetstack` | pass |
+| NET-15 | slirp4netns as the backend | `pallium/slirp.py:47` | `pallium/slirp.py` | `internal/slirp` | `TestStartTool`, `integration.TestSlirp/slirp4netns` | pass |
+| NET-16 | Applications cannot reach services on the loopback interface of the host | `pallium/slirp.py:63` | `pallium/slirp.py` | `internal/netstack`, `internal/slirp`, `internal/network` | `integration.TestHostLoopback` | pass |
 | NET-17 | A separate routing table sends the traffic of the next namespace into the tunnel of a proxy hop | `pallium/hops/socks.py:52`, `pallium/hops/hop.py:18` | `pallium/hops/socks.py`, `pallium/hops/hop.py` | `internal/hops` | `integration.TestSOCKS/policy_routing` | todo T08 |
 
 ## Bridge behavior
@@ -553,7 +553,7 @@ options `-device` and `-proxy` on with two dashes ([F59](#findings)).
 |---|---|---|---|---|---|---|
 | PYT-22 | `test_virtuser` | `tests/test_cli.py:104` | `pallium/virtuser.py`, `pallium/sandbox.py` | `internal/sandbox` | `integration.TestVirtualUser/identity` | todo T10 |
 | PYT-23 | `test_mv` | `tests/test_cli.py:115` | `pallium/cmd.py` | `internal/cli` | `integration.TestMove/to_sandbox`, `integration.TestMove/from_sandbox`, `integration.TestCopy/recursive` | ported T10 |
-| PYT-24 | `test_port_forwarding` | `tests/test_cli.py:156` | `pallium/slirp.py`, `pallium/profiles.py` | `internal/slirp` | `integration.TestPortForwarding/tcp` | todo T07 |
+| PYT-24 | `test_port_forwarding` | `tests/test_cli.py:156` | `pallium/slirp.py`, `pallium/profiles.py` | `internal/forward` | `integration.TestPortForwarding/tcp` | pass |
 
 ### `tests/test_config.py` ([F50](#findings))
 
@@ -640,10 +640,10 @@ Where the code of each file goes, and in which step.
 | `pallium/onexit.py` | `internal/sysutil` | T04 | Functions for the cleanup belong to a session, not to the process |
 | `pallium/profiles.py` | `internal/session`, `internal/config`, `internal/network`, `internal/nft` | T03, T05, T06 | Profile loading, network setup, session lifecycle |
 | `pallium/resolvconf.py` | `internal/dns` | T04 |  |
-| `pallium/runtime.py` | `internal/config`, `internal/netns` | T03, T07 | Directories first, then the detection of IPv6 |
+| `pallium/runtime.py` | `internal/config`, `internal/network` | T03, T07 | Directories first, then the detection of IPv6 |
 | `pallium/sandbox.py` | `internal/sandbox`, `internal/config` | T03, T10 | Parsing first, then the sandbox itself |
 | `pallium/security.py` | `internal/security` | T03 |  |
-| `pallium/slirp.py` | `internal/slirp` | T07 |  |
+| `pallium/slirp.py` | `internal/slirp`, `internal/forward` | T07 | By default, `internal/netstack` replaces the external programs |
 | `pallium/sysutil.py` | `internal/sysutil`, `internal/netns`, `internal/ipc`, `internal/network` | T04, T05 | The standard library and `golang.org/x/sys/unix` replace the calls of the C library |
 | `pallium/tor.py` | `internal/hops` | T08 | Client for the control protocol of Tor |
 | `pallium/typeinfo.py` | – | T03 | Replaced by the types of `net/netip` |

@@ -2,8 +2,9 @@
 
 This document describes the processes, namespaces, mounts and network links of the Go version of pallium: who creates
 them, who may use them, and who removes them. Read it before you change `internal/session`, `internal/netns`,
-`internal/network`, `internal/transfer`, `internal/supervisor`, `internal/terminal` or `internal/sysutil`, or if you
-want to run something in the namespaces of a session.
+`internal/network`, `internal/netstack`, `internal/slirp`, `internal/forward`, `internal/transfer`,
+`internal/supervisor`, `internal/terminal` or `internal/sysutil`, or if you want to run something in the namespaces of a
+session.
 
 - [Processes](#processes)
 - [Why pallium starts itself again](#why-pallium-starts-itself-again)
@@ -18,6 +19,9 @@ want to run something in the namespaces of a session.
 - [Links between namespaces](#links-between-namespaces)
 - [Network of the host](#network-of-the-host)
 - [Bridge](#bridge)
+- [Network stack in user space](#network-stack-in-user-space)
+- [Port forwarding](#port-forwarding)
+- [Services of the host](#services-of-the-host)
 - [Mounts](#mounts)
 - [Terminal and signals](#terminal-and-signals)
 - [Cleanup](#cleanup)
@@ -28,19 +32,20 @@ want to run something in the namespaces of a session.
 ## Processes
 
 ```
-pallium run …                    front end    identity and terminal of the user
-└─ pallium internal …            supervisor   one per session, builds and removes everything
-   ├─ slirp4netns …              helper       uses the network of the host
-   ├─ pallium internal init      init         PID 1 in the namespaces of the first hop
+pallium run …                    front end      identity and terminal of the user
+└─ pallium internal …            supervisor     one per session, builds and removes everything
+   ├─ pallium internal netstack  network stack  uses the network of the host, only without root privileges
+   ├─ pallium internal init      init           PID 1 in the namespaces of the first hop
    │  └─ openvpn …               program
-   └─ pallium internal init      init         PID 1 in the namespaces of the next hop
-      └─ firefox …               program      the command of the user
+   └─ pallium internal init      init           PID 1 in the namespaces of the next hop
+      └─ firefox …               program        the command of the user
 ```
 
 | Process | Namespaces | Task |
 |---|---|---|
 | Front end | those of the host | Reads the configuration, starts the supervisor, passes on input, output and signals, returns the exit status |
-| Supervisor | those of the host. Without root privileges, it has a user namespace of its own | Creates the namespaces, connects them, starts the helpers, answers requests to join the session, cleans up |
+| Supervisor | those of the host. Without root privileges, it has a user namespace of its own | Creates the namespaces, connects them, starts the helpers, answers requests to join the session, forwards ports, cleans up |
+| Network stack | those of the supervisor | [Connects the first hop with the host](#network-stack-in-user-space) if the kernel cannot do so |
 | Init process | a set of its own: network, mount, PID, IPC and UTS. Without root privileges, also user | Sets up the mounts, starts programs, collects ended processes. Its end is the end of its namespaces |
 | Program | those of its init process. Without root privileges, usually one more user namespace | |
 
@@ -120,10 +125,12 @@ The supervisor builds a session in this order. If a step fails, it removes every
 created.
 
 1. It creates the [directory of the session](#files-of-a-session) and the socket `control`.
-2. For each hop of the chain, it creates a set of namespaces and connects it with the previous one, the first one
-   [with the host](#network-of-the-host). Without root privileges, there is no connection with the host yet.
+2. For each hop of the chain, it creates a set of namespaces and connects it with the previous one. The first one is
+   connected with the host: with root privileges [by the kernel](#network-of-the-host), and otherwise by a
+   [network stack in user space](#network-stack-in-user-space).
 3. It connects the last set with the host in the opposite direction if the profile contains a [bridge](#bridge).
-4. It writes the file `state` and answers `ready`. From then on, other processes can use the session.
+4. It opens the [forwarded ports](#port-forwarding).
+5. It writes the file `state` and answers `ready`. From then on, other processes can use the session.
 
 The programs of the user run in the last set. If they shared it with a hop, they could interfere with it, for example
 with its routes. That is why the session adds a hop of the type `dummy` to the chain, which does nothing. This is not
@@ -131,7 +138,8 @@ necessary if the chain already ends with one, unless that one has the property `
 
 The property `dns` of a hop is for whoever uses the hop, that is, for the next set. The first set gets the servers of
 the host. If they can only be reached on the host, as is the case with systemd-resolved, it gets those that
-systemd-resolved uses itself.
+systemd-resolved uses itself. If those are not known, a network stack in user space passes the queries on, and there is
+a warning in all other cases.
 
 The function `checkSupport` rejects every property that the session cannot fulfill. Ignoring one with only a warning
 would be dangerous, because the user relies on it.
@@ -140,7 +148,7 @@ The supervisor ends the session as soon as one of its sets or an indispensable h
 bridge, ends unexpectedly.
 
 If the front end asks for it, `tcpdump` records the packets of every link, at both ends. It runs in the namespaces of
-the hops, and on the host for the interfaces there.
+the hops, and on the host for the interfaces there. A network stack in user space has no such interface.
 
 ## Files of a session
 
@@ -286,9 +294,15 @@ host ─────────────────── first set ──�
 - **Kill switch:** The packets of the next set may leave a set only through the interface that its hop provides. While
   the hop does not work, they are dropped instead of leaving through the previous link. A `network.Filter` can contain
   exceptions.
+- **Loopback:** The outer namespace drops all packets to 127.0.0.0/8 on their arrival, see
+  [Services of the host](#services-of-the-host).
 - **Order:** The firewall rules exist before the interface, so there is never any traffic without them.
-- **IPv6:** Addresses can be used immediately, because the kernel does not look for duplicates. An interface without an
-  IPv6 network has no IPv6 address at all.
+- **Size of packets:** The links use the usual MTU of 1500 bytes. It is 65520 bytes for all links of a session with a
+  network stack in user space. Their packets never leave the computer, and larger ones are faster, because a program
+  needs about the same time for each packet.
+- **IPv6:** The sets have a default route for IPv6 only if the host has one. Programs would otherwise try IPv6 first and
+  wait for an error. Addresses can be used immediately, because the kernel does not look for duplicates. An interface
+  without an IPv6 network has no IPv6 address at all.
 - **Hardware addresses:** pallium creates its interfaces with random addresses instead of leaving the choice to the
   kernel. Otherwise, udev would replace them a moment later on systems with systemd. If the other end of the link
   already knew the old address by then, its packets would be lost for several seconds.
@@ -383,6 +397,131 @@ Limits:
   have been silent for two minutes.
 - systemd-networkd removes the routing rules of other programs when it starts, unless its configuration contains
   `ManageForeignRoutingPolicyRules=no`. The traffic of the host then bypasses the bridge.
+
+## Network stack in user space
+
+Without root privileges, pallium cannot connect a set with the host through the kernel, because this would change the
+network of the host. The interface of the first set leads to a program instead. This program takes the place of all
+other computers: it answers the packets of a connection itself, and exchanges only the data with the real server,
+through an ordinary socket of the host. With root privileges, the property `force_slirp` has the same effect. Only a
+bridge still changes something on the host then.
+
+```
+           first set                       process on the host                other computers
+program ── kernel ── previous ═══ TUN ═══ TCP/IP stack ── socket ── kernel ── server
+         │◄──────────── first connection ───────────►│    │◄── second connection ──►│
+```
+
+`internal/netstack` is this program. It is a part of pallium that runs in a process of its own,
+`pallium internal netstack`. The TCP/IP stack is that of [gVisor](https://gvisor.dev/).
+
+- **TCP:** The process connects to the server before it answers the program. The program therefore sees the same as
+  without pallium, for example that the server refuses the connection. The directions of a connection can end
+  independently of each other, and a reset on one side is a reset on the other one.
+- **UDP:** Every socket of a program gets one on the host, which it uses for all destinations. Other computers thus see
+  the same address, and can answer from another one if the firewall of the host permits it. Video calls and games need
+  this. A socket of the host is closed after five minutes without packets, or 20 seconds after a DNS query.
+- **Ping:** Echo requests use the ping sockets of the kernel. They do not require privileges, but the user must be in
+  one of the groups of the kernel parameter `net.ipv4.ping_group_range` of the host. Otherwise, the program gets the
+  error that a firewall has rejected the packet.
+- **Errors:** If the host cannot reach a destination, the program gets the corresponding ICMP message.
+- **Other protocols** and multicast do not work.
+- **DNS:** The address of the stack is that of the gateway. It has a single service: it passes DNS queries on if all
+  name servers of the host can only be reached on the host itself.
+- **Outbound interface:** The process binds its sockets to the interface from the property `outbound_interface`. The
+  traffic never uses another one.
+
+The process handles packets of untrusted programs. With root privileges, it therefore runs as the user `nobody` and has
+no capabilities. The only exception is `CAP_NET_ADMIN` if the profile contains a bridge: the traffic of the stack is
+that of a program on the host, so it would [use the bridge](#bridge), and a mark prevents this. Without root privileges,
+the process has the identity of the supervisor, because there is no other user in its user namespace.
+
+The property `slirp_backend` selects an external program instead: `slirpnetstack`, `slirp4netns`, or `external` for the
+first one of them that is installed. `internal/slirp` starts it. These programs join the namespace of the interface, use
+fixed addresses, and consider some addresses as the host. That is why there is a hidden set of namespaces between them
+and the first one:
+
+```
+first set ── previous ── next ── hidden set ── tap0 ═══ slirp4netns ── socket ── kernel ── server
+```
+
+No program runs in the hidden set. Its firewall drops the packets that must not reach the program. For the first set,
+the link is the same as every other one. The program tells pallium through a pipe that it is ready. If it ends before
+that, its output becomes the error message. If it ends later, the session ends as well.
+
+### Decision: an own network stack
+
+The Python version requires slirpnetstack or slirp4netns for unprivileged sessions. The Go version contains a network
+stack, so that nothing has to be installed. The condition was that it supports TCP, UDP, DNS and port forwarding
+reliably. Several candidates were compared in a virtual machine (without hardware acceleration, so only the relations
+between the values are meaningful):
+
+| | `internal/netstack` | slirpnetstack 1.1.0 | slirp4netns 1.2.1 |
+|---|---|---|---|
+| 400 connections at the same time | all successful | 28 failed | all successful |
+| Refused connection | refused | accepted and then closed | refused |
+| UDP socket with several destinations | one external port | one external port for each | one external port |
+| UDP answer from another port | yes | no | only with IPv4 |
+| ICMP errors | yes | no | yes |
+| Largest datagram with IPv6 | 65507 bytes | 65507 bytes | 65472 bytes |
+| Download, 122 MiB/s without a stack | 24–29 MiB/s | 30–40 MiB/s | 23–38 MiB/s |
+| Memory | 73 MB | 56 MB | 149 MB |
+| Installation | none, the executable file of pallium grows from 6.3 to 9.3 MB | often not in the distribution | package of the distribution |
+
+- [gvisor-tap-vsock](https://github.com/containers/gvisor-tap-vsock) 0.9.1 is a Go package on the basis of the same
+  stack. It does not forward IPv6 connections, and requires many other modules.
+- Using the stack of gVisor directly requires about 1,200 lines of code. In return, pallium decides what programs can
+  reach, how errors look to them, and which privileges the process has.
+- gVisor has no releases for Go programs. `go.mod` refers to a commit of its branch `go`, which contains generated code
+  only. After an update, run `TestSlirp` and `TestHostLoopback`.
+- The external programs are still supported. They help to find out whether a problem is caused by the stack, and may be
+  faster for some applications.
+
+Port forwarding does not depend on this decision, because no stack is involved in it.
+
+## Port forwarding
+
+The property `port_forwarding` makes ports of the last set available on the host. The supervisor listens at the address
+on the host. For each client, it opens a connection from within the last set, using `Namespace.Do`, and passes the data
+on in both directions. This works with every kind of hop, and with and without root privileges.
+
+- The address of the server is seen from the last set. It can be a loopback address, or that of another computer that is
+  only reachable through the hops, for example in the network of a VPN.
+- The server does not get to know the address of the client. It sees a connection from the last set.
+- The ports exist as soon as the session is ready. If the server does not accept a connection, the client gets a reset.
+- For UDP, the server sees a separate socket for each client. The answers come from the address that the client has
+  used.
+- At the end of the session, all connections are reset.
+- The host decides who can use a port. Without root privileges, ports below 1024 are not permitted by default, and a
+  port at the address `0.0.0.0` can be reached by other computers.
+
+## Services of the host
+
+Many services only accept connections from the loopback interface, and require no password for that reason. Programs in
+a session must not reach them. If they could, the network namespaces would be of little use.
+
+| Destination | Reachable from a session? |
+|---|---|
+| Loopback addresses of the host | never, except for a DNS server in the case described below |
+| Other addresses of the host | like from every other computer, if the routes of the session contain them |
+
+No route leads from a session to the loopback interface, but that is not enough. Programs that run as root of their set
+can send any packet to their gateway. This is what happens to those with an address that means the host itself:
+
+- **Kernel of the host:** It discards packets to 127.0.0.0/8 that arrive on another interface, unless the parameter
+  `route_localnet` is set. Some programs for containers set it. That is why the tables of pallium contain the chain
+  `arrival`, which drops these packets before anything else. Hops need this, too: their own services, such as a SOCKS
+  proxy, are also on the loopback interface, and new network namespaces inherit the parameter. For IPv6, the kernel has
+  no such parameter.
+- **Network stack in user space:** It uses sockets of the host, for which `0.0.0.0`, `::`, `::ffff:127.0.0.1` and
+  `::127.0.0.1` mean the host as well. `netstack.Unavailable` contains all these networks. The stack rejects connections
+  to them, and the firewall in the hidden set protects external programs from them.
+- **DNS server of the host:** If the host has no other one than that on its loopback interface, a network stack in user
+  space lets the session use it. This is the only exception. It can be avoided with the property `dns` of a hop, but
+  only for the sets behind it.
+
+`TestHostLoopback` sends such packets as root of a set, with every kind of connection. Everything new that connects
+sessions with the host has to be added there.
 
 ## Mounts
 
@@ -488,6 +627,8 @@ If programs run as root of their set, they can also control its init process. Th
 - The environment of the init process is empty, because `/proc/1/environ` is readable for programs.
 - The init process has no file of the user open. Its error messages go through a pipe, because `/proc/1/fd/2` would lead
   to the terminal of the user otherwise.
+- The packets of the first set are input for the kernel of the host or for the [network
+  stack](#network-stack-in-user-space). [Services on the loopback interface](#services-of-the-host) remain out of reach.
 
 Root of a set can also remove the mounts of the init process. What they have covered becomes visible again: the `/proc`
 of the host and the state of the sessions. Only a [new root directory](#mounts) prevents this, because nothing is below
@@ -516,7 +657,11 @@ The isolation of the file system and restrictions of system calls are the task o
 | `internal/sysutil` | Cleanup, processes in the background, their output, external programs, kernel parameters |
 | `internal/supervisor` | Both sides of the connection between front end and supervisor |
 | `internal/netns` | Sets of namespaces, the init process, mounts, starting programs and joining sessions |
-| `internal/network` | Links between namespaces, addresses, routes, forwarding, the bridge, and the state of the host |
+| `internal/network` | Links between namespaces, addresses, routes, forwarding, the bridge, TUN and TAP devices, and the state of the host |
+| `internal/netstack` | The network stack in user space. This is the only package that uses gVisor |
+| `internal/slirp` | Connecting a set with the host through a network stack in user space: the embedded one or an external program |
+| `internal/forward` | Port forwarding |
+| `internal/relay` | Passing on data between two connections, and sockets for protocols without connections |
 | `internal/nft` | Firewall rules, address translation and packet marks. Does not need the program `nft` |
 | `internal/dhcp` | DHCP server of the bridge |
 | `internal/terminal` | Pseudoterminals, raw mode, copying between two terminals |
@@ -538,3 +683,5 @@ The isolation of the file system and restrictions of system calls are the task o
 - Do not call `signal.Ignore` in a process that starts programs, because they would inherit it. Use `signal.Notify`.
 - Register the cleanup immediately after each successful step, not at the end of the setup.
 - Processes that pallium starts on the host need a time limit for their end. Use `sysutil.Start`.
+- Everything that passes traffic of a session on to the host must respect `netstack.Unavailable`, or use the firewall
+  rules of `internal/network`. Otherwise, programs could reach [services of the host](#services-of-the-host).

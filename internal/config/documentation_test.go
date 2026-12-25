@@ -98,6 +98,17 @@ func hardenedBrowser(c *Config) {
 // TestDocumentedProfiles makes sure that every profile in the documentation works and has the described meaning.
 func TestDocumentedProfiles(t *testing.T) {
 	expected := map[string]func(*Config){
+		"doc/overview.md: Port forwarding": func(c *Config) {
+			c.Network.PortForwarding.Local = []LocalForward{{
+				Protocol: "tcp",
+				Host:     netip.MustParseAddrPort("127.0.0.1:8080"), Guest: netip.MustParseAddrPort("127.0.0.1:8000"),
+			}}
+			c.Run.Command = []string{"/bin/sh", "-c", "python3 -m http.server 8000"}
+		},
+		"doc/overview.md: Access to the host": func(c *Config) {
+			servers := []hops.DNSServer{{Address: netip.MustParseAddrPort("9.9.9.9:53")}}
+			c.Network.Chain = []hops.Hop{&hops.Dummy{Options: hops.Options{DNS: servers}}}
+		},
 		"README.md: Hardened browser": hardenedBrowser,
 		"README.md: Network Chaining": func(c *Config) {
 			c.Sandbox.GUI, c.Sandbox.Audio = GUIXpra, true
@@ -159,6 +170,7 @@ func TestDocumentedProperties(t *testing.T) {
 		"doc/overview.md: HTTP":                        `{"chain": [{"type": "http", "address": "192.0.2.1", "?": 0}]}`,
 		"doc/overview.md: Tor":                         `{"chain": [{"type": "tor", "?": 0}]}`,
 		"doc/overview.md: WireGuard":                   `{"chain": [{"type": "wireguard", "config": "a", "?": 0}]}`,
+		"doc/overview.md: Network":                     `{"network": {"?": 0}}`,
 		"doc/overview.md: Virtual Users":               `{"sandbox": {"virtuser": {"name": "a", "?": 0}}}`,
 		"doc/overview.md: Bridging":                    `{"network": {"bridge": {"?": 0}}}`,
 	}

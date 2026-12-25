@@ -28,12 +28,16 @@ Specifically, this includes namespaces, such as user, mount, network and PID nam
 it does not require or support container images. Instead, the host file system is used, or a restricted version thereof.
 The gVisor application layer kernel is simply executed in that environment.
 
+## Why does ping report "Packet filtered" without root privileges?
+Without root privileges, pallium itself sends the echo requests of `ping` to the network. The kernel of the host permits
+this only to certain groups. This command permits it to everybody until the next reboot:
+```shell
+sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
+```
+Everything else works without this setting. The details are described in
+[the overview](overview.md#network-without-root-privileges).
+
 ## What are your future ideas for pallium?
-- Pallium should support port forwarding, allowing Internet-facing applications to be sandboxed.
-Implementing this should not be a huge problem (privileged ports will be a small challenge),
-but it simply has not been done yet. Ideally, this feature would use
-[slirpnetstack](https://github.com/cloudflare/slirpnetstack) because it is implemented in a memory-safe language and
-supports IPv6 (in contrast to [slirp4netns](https://github.com/rootless-containers/slirp4netns)).
 - Check whether it would be feasible to support the installation of packages onto an overlayfs inside an unprivileged
 user namespace. [This question](https://unix.stackexchange.com/a/614546) deals with a similar problem. It could work
 in conjunction with a `bindfs` that maps the overflown root ID (65534) to 0 inside the namespace.

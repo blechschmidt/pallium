@@ -83,7 +83,7 @@ The following additional software is required depending on the hop chain and nee
 | HTTP                    | [tun2socks](https://github.com/xjasonlyu/tun2socks)                                                                                          |
 | DHCP (bridging)         | dnsmasq                                                                                                                                      |
 | GUI isolation           | [Xpra](https://xpra.org/)                                                                                                                    |
-| Unprivileged sandboxing | [slirpnetstack](https://github.com/tun2proxy/slirpnetstack) (preferred) or [slirp4netns](https://github.com/rootless-containers/slirp4netns) |
+| Unprivileged sandboxing | none (or [slirpnetstack](https://github.com/tun2proxy/slirpnetstack) or [slirp4netns](https://github.com/rootless-containers/slirp4netns))   |
 | Kernel isolation        | [gVisor](https://github.com/google/gvisor)                                                                                                   |
 
 
