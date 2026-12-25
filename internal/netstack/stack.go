@@ -13,13 +13,13 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/icmp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
+
+	"github.com/blechschmidt/pallium/internal/relay"
 )
 
 const (
 	// nic is the number of the only network interface of a stack.
 	nic = 1
-	// maxBufferSize limits the data in each direction of a connection that the receiver has not read yet.
-	maxBufferSize = 4 << 20
 	// timeWait is the time in which the stack ignores new connections with the addresses of a previous one. Between the
 	// programs and the stack, no old packets are on their way that could be mistaken for those of a new connection.
 	timeWait = 0
@@ -29,6 +29,8 @@ const (
 type netStack struct {
 	config Config
 	stack  *stack.Stack
+	// uploads keeps track of what the programs send to servers.
+	uploads relay.Transfers
 }
 
 // newStack creates a stack that receives the packets of the programs through the given device.
@@ -37,8 +39,9 @@ func newStack(link stack.LinkEndpoint, config Config) (*netStack, error) {
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol4, icmp.NewProtocol6},
 	})}
-	if err := s.setOptions(); err != nil {
-		return nil, fmt.Errorf("cannot configure the network stack: %w", err)
+	wait := tcpip.TCPTimeWaitTimeoutOption(timeWait)
+	if err := s.stack.SetTransportProtocolOption(tcp.ProtocolNumber, &wait); err != nil {
+		return nil, fmt.Errorf("cannot configure the network stack: %w", asError(err))
 	}
 	connections, flows := newConnections(s), newFlows(s)
 	s.stack.SetTransportProtocolHandler(header.TCPProtocolNumber, connections.handle)
@@ -49,19 +52,6 @@ func newStack(link stack.LinkEndpoint, config Config) (*netStack, error) {
 		return nil, fmt.Errorf("cannot connect the network stack: %w", err)
 	}
 	return s, nil
-}
-
-func (s *netStack) setOptions() error {
-	// The buffers start small and grow for connections that need it.
-	receive := tcpip.TCPReceiveBufferSizeRangeOption{Min: tcp.MinBufferSize, Default: tcp.DefaultReceiveBufferSize, Max: maxBufferSize}
-	send := tcpip.TCPSendBufferSizeRangeOption{Min: tcp.MinBufferSize, Default: tcp.DefaultSendBufferSize, Max: maxBufferSize}
-	moderate, sack, wait := tcpip.TCPModerateReceiveBufferOption(true), tcpip.TCPSACKEnabled(true), tcpip.TCPTimeWaitTimeoutOption(timeWait)
-	for _, option := range []tcpip.SettableTransportProtocolOption{&receive, &send, &moderate, &sack, &wait} {
-		if err := s.stack.SetTransportProtocolOption(tcp.ProtocolNumber, option); err != nil {
-			return asError(err)
-		}
-	}
-	return nil
 }
 
 // connect attaches the device. From now on, the stack answers packets.

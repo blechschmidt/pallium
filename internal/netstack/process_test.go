@@ -1,15 +1,23 @@
 package netstack
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"io"
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
+	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 
 	"github.com/blechschmidt/pallium/internal/sysutil"
 )
@@ -66,8 +74,9 @@ func TestProcess(t *testing.T) {
 		if answer, err := io.ReadAll(conn); err != nil || string(answer) != "hello" {
 			t.Errorf("The server has answered %q: %v", answer, err)
 		}
+		conn.Close()
 		device.Close()
-		expectEnd(t, process, "the user-mode network stack has ended: exit status 1")
+		expectEnd(t, process, "the network interface of the user-mode network stack does not exist any more")
 	})
 	t.Run("cleanup", func(t *testing.T) {
 		// The context applies only to the start.
@@ -82,10 +91,14 @@ func TestProcess(t *testing.T) {
 			t.Error("The process has ended:", process.Wait())
 		case <-time.After(300 * time.Millisecond):
 		}
+		start := time.Now()
 		if err := cleanup.Run(); err != nil {
 			t.Error(err)
 		}
-		expectEnd(t, process, "the user-mode network stack has ended: signal: terminated")
+		if needed := time.Since(start); needed > time.Second {
+			t.Errorf("The end has taken %v, although there was nothing to wait for.", needed)
+		}
+		expectEnd(t, process, "the user-mode network stack has ended")
 	})
 	t.Run("missing interface", func(t *testing.T) {
 		config := config
@@ -104,6 +117,143 @@ func TestProcess(t *testing.T) {
 			t.Errorf("got the error %v, want %v", err, reason)
 		}
 	})
+}
+
+// TestProcessUpload checks what a server gets if the stack ends while it still has data of a program.
+func TestProcessUpload(t *testing.T) {
+	data := make([]byte, 4<<20) // more than what fits into all buffers
+	rand.Read(data)
+	stop := func(_ *Process, _ *os.File, cleanup *sysutil.Cleanup) { cleanup.Run() }
+	for _, test := range []struct {
+		name string
+		// ended says whether the stack has received the end of the stream.
+		ended bool
+		end   func(process *Process, device *os.File, cleanup *sysutil.Cleanup)
+		// complete says whether the server has to get everything.
+		complete bool
+	}{
+		{"ended", true, stop, true},
+		{"not ended", false, stop, false},
+		{"without device", true, func(_ *Process, device *os.File, _ *sysutil.Cleanup) { device.Close() }, true},
+		{"not ended without device", false, func(_ *Process, device *os.File, _ *sysutil.Cleanup) { device.Close() }, false},
+		{"killed", true, func(process *Process, _ *os.File, _ *sysutil.Cleanup) { process.process.Stop(0) }, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			listener := listenSlowly(t)
+			process, device, cleanup, err := startProcess(t, t.Context(), newConfig(listener.Addr().(*net.TCPAddr).AddrPort()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			programs := newProgramsAt(t, device)
+			program, err := dialTCP(t, programs, versions[0].server())
+			if err != nil {
+				t.Fatal(err)
+			}
+			server, err := listener.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer server.Close()
+			server.SetDeadline(time.Now().Add(testTimeout))
+			go func() {
+				program.Write(data)
+				program.CloseWrite()
+			}()
+			var got []byte
+			for buffer := make([]byte, 64<<10); len(got) == 0 || test.ended && !isConfirmed(programs); {
+				n, err := server.Read(buffer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, buffer[:n]...)
+				time.Sleep(5 * time.Millisecond) // The stack is much faster, so its buffers are full.
+			}
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				test.end(process, device, cleanup)
+				process.Wait()
+			}()
+			if !test.complete {
+				<-ended // There is nothing to wait for.
+			} else {
+				time.Sleep(100 * time.Millisecond)
+			}
+			rest, err := io.ReadAll(server)
+			got = append(got, rest...)
+			switch {
+			case test.complete && (err != nil || !bytes.Equal(got, data)):
+				t.Errorf("The server has got %d of %d bytes (%v).", len(got), len(data), err)
+			case !test.complete && !errors.Is(err, syscall.ECONNRESET):
+				t.Errorf("The server has got %d bytes and the error %v, want a reset.", len(got), err)
+			}
+			<-ended
+		})
+	}
+}
+
+// listenSlowly returns a listener whose connections transfer only little data at once. Otherwise, the kernel would keep so
+// much that nothing would be left in the stack.
+func listenSlowly(t *testing.T) net.Listener {
+	t.Helper()
+	config := net.ListenConfig{Control: func(_, _ string, conn syscall.RawConn) error {
+		var optionErr error
+		err := conn.Control(func(fd uintptr) {
+			optionErr = errors.Join(
+				unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_MAXSEG, 1400),
+				unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF, 32<<10),
+			)
+		})
+		return errors.Join(err, optionErr)
+	}}
+	listener, err := config.Listen(t.Context(), "tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	return listener
+}
+
+// isConfirmed says whether the other side has confirmed the receipt of everything that a program has sent, including the
+// end of the stream.
+func isConfirmed(programs *stack.Stack) bool {
+	return slices.ContainsFunc(programs.RegisteredEndpoints(), func(endpoint stack.TransportEndpoint) bool {
+		connection, ok := endpoint.(*tcp.Endpoint)
+		return ok && connection.EndpointState() == tcp.StateFinWait2
+	})
+}
+
+// TestProcessDatagrams makes sure that datagrams that the stack has not read yet at its end still reach their destination.
+func TestProcessDatagrams(t *testing.T) {
+	server, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	server.SetDeadline(time.Now().Add(testTimeout))
+	process, device, cleanup, err := startProcess(t, t.Context(), newConfig(server.LocalAddr().(*net.UDPAddr).AddrPort()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := process.process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	const count = 5 // The replacement for the device has space for ten packets.
+	program := dialUDP(t, newProgramsAt(t, device), versions[0].server())
+	for range count {
+		if _, err := program.Write([]byte("last message")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cleanup.Run(); err != nil { // The process continues with the signal to end.
+		t.Error(err)
+	}
+	for i := range count {
+		if _, err := server.Read(make([]byte, 100)); err != nil {
+			t.Fatalf("The server has got only %d of %d datagrams (%v).", i, count, err)
+		}
+	}
 }
 
 func TestWithNumericZone(t *testing.T) {

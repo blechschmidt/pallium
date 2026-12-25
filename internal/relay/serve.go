@@ -51,6 +51,8 @@ type Proxy struct {
 	Limit int
 	// Timeout is the time after which a connection ends, even if it is in use. If it is zero, there is no limit.
 	Timeout time.Duration
+	// Answers keeps track of what the server sends, if it is not nil.
+	Answers *Transfers
 	Log     *slog.Logger
 }
 
@@ -63,6 +65,9 @@ func (p Proxy) Serve(ctx context.Context) {
 	if limit == 0 {
 		limit = maxAttempts
 	}
+	if p.Answers == nil {
+		p.Answers = &Transfers{}
+	}
 	active := make(chan struct{}, limit)
 	for {
 		select {
@@ -73,19 +78,13 @@ func (p Proxy) Serve(ctx context.Context) {
 		client, err := p.Listener.AcceptTCP()
 		if err == nil {
 			connections.Go(func() {
-				end := sync.OnceFunc(func() { <-active })
-				defer end()
-				ctx := ctx
-				if p.Timeout > 0 {
-					var cancel context.CancelFunc
-					ctx, cancel = context.WithTimeout(ctx, p.Timeout)
-					defer cancel()
+				release := sync.OnceFunc(func() { <-active })
+				defer release()
+				connected := release
+				if p.Limit > 0 {
+					connected = func() {}
 				}
-				server, err := p.Dial(ctx)
-				if p.Limit == 0 {
-					end()
-				}
-				p.passOn(ctx, TCP{client}, server, err)
+				p.serve(ctx, client, connected)
 			})
 			continue
 		}
@@ -98,17 +97,41 @@ func (p Proxy) Serve(ctx context.Context) {
 	}
 }
 
-// passOn passes a connection on until it ends. The error says why there is no connection to the server.
-func (p Proxy) passOn(ctx context.Context, client TCP, conn *net.TCPConn, err error) {
+// serve connects a client with the server until the connection or the context ends. It calls the function when there is
+// nothing to wait for any more except data.
+func (p Proxy) serve(ctx context.Context, conn *net.TCPConn, connected func()) {
+	if p.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, p.Timeout)
+		defer cancel()
+	}
+	answer := p.Answers.Begin()
+	defer answer.End()
+	client, server, err := p.connect(ctx, conn)
+	connected()
 	if err != nil {
 		p.Log.Debug("cannot pass on a connection", "error", err)
-		client.Reset() // The client would otherwise think that the server has closed the connection.
 		return
 	}
-	server := TCP{conn}
 	defer context.AfterFunc(ctx, func() {
-		client.Reset()
-		server.Reset()
+		client.Close()
+		server.Close()
 	})()
-	Run(client, server)
+	answer.Run(server, client)
+}
+
+// connect connects a client with the server. If it fails, the client notices an error. Otherwise, it would think that the
+// server has accepted the connection and closed it regularly.
+func (p Proxy) connect(ctx context.Context, conn *net.TCPConn) (client, server *TCP, err error) {
+	if client, err = NewTCP(conn); err != nil {
+		return nil, nil, err
+	}
+	if conn, err = p.Dial(ctx); err == nil {
+		server, err = NewTCP(conn)
+	}
+	if err != nil {
+		client.Reset()
+		return nil, nil, err
+	}
+	return client, server, nil
 }

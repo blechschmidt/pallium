@@ -10,8 +10,10 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -112,7 +114,7 @@ func newDevices(t *testing.T) (inner, outer *os.File) {
 func newPrograms(t *testing.T, server netip.AddrPort) *stack.Stack {
 	t.Helper()
 	inner, outer := newDevices(t)
-	if err := serve(outer, newConfig(server), make(chan error, 1)); err != nil {
+	if _, err := serve(outer, newConfig(server)); err != nil {
 		t.Fatal(err)
 	}
 	return newProgramsAt(t, inner)
@@ -257,15 +259,21 @@ func TestTCPHalfClose(t *testing.T) {
 	})
 }
 
+// expectReset checks the reason for the end of a connection.
+func expectReset(t *testing.T, name string, err error) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), "reset") {
+		t.Fatalf("The %s does not notice the reset: %v", name, err)
+	}
+}
+
 func TestTCPReset(t *testing.T) {
 	forEachVersion(t, func(t *testing.T, v version) {
 		t.Run("by server", func(t *testing.T) {
 			program, server := v.connect(t)
-			server.SetLinger(0)
-			server.Close()
-			if _, err := program.Read(make([]byte, 1)); err == nil || !strings.Contains(err.Error(), "reset") {
-				t.Error("The program does not notice the reset:", err)
-			}
+			reset(server)
+			_, err := program.Read(make([]byte, 1))
+			expectReset(t, "program", err)
 		})
 		t.Run("by program", func(t *testing.T) {
 			program, server := v.connect(t)
@@ -277,11 +285,165 @@ func TestTCPReset(t *testing.T) {
 				t.Fatal(err)
 			}
 			program.Close()
-			if _, err := server.Read(make([]byte, 1)); err == nil || !strings.Contains(err.Error(), "reset") {
-				t.Error("The server does not notice the reset:", err)
-			}
+			_, err := server.Read(make([]byte, 1))
+			expectReset(t, "server", err)
 		})
 	})
+}
+
+// reset ends a connection with an error for the other side.
+func reset(conn *net.TCPConn) {
+	conn.SetLinger(0)
+	conn.Close()
+}
+
+// sendUntilError sends data all the time. The channel gets the error.
+func sendUntilError(conn net.Conn) <-chan error {
+	result := make(chan error, 1)
+	go func() {
+		for data := make([]byte, 1000); ; {
+			if _, err := conn.Write(data); err != nil {
+				result <- err
+				return
+			}
+		}
+	}()
+	return result
+}
+
+// TestTCPResetWhileSending makes sure that an interruption never looks like the end of the data. Whether the direction to
+// the program or the one to the server is the first one to notice it depends on chance.
+func TestTCPResetWhileSending(t *testing.T) {
+	const attempts = 100
+	v := versions[0]
+	t.Run("by server", func(t *testing.T) {
+		for range attempts {
+			program, server := v.connect(t)
+			result := sendUntilError(program)
+			if _, err := io.ReadFull(server, make([]byte, 10_000)); err != nil {
+				t.Fatal(err)
+			}
+			reset(server)
+			expectReset(t, "program", <-result) // After the regular end of the stream, there would be another error.
+		}
+	})
+	t.Run("by program", func(t *testing.T) {
+		for range attempts {
+			program, server := v.connect(t)
+			result := sendUntilError(server)
+			if _, err := io.ReadFull(program, make([]byte, 10_000)); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(2 * time.Millisecond) // More data arrives, which the program never reads.
+			program.Close()
+			expectReset(t, "server", <-result)
+		}
+	})
+}
+
+// TestTCPEarlyAnswer simulates a server that rejects a request and closes the connection while the program is sending.
+func TestTCPEarlyAnswer(t *testing.T) {
+	forEachVersion(t, func(t *testing.T, v version) {
+		answer := make([]byte, 3<<20) // The program does not receive so much before it starts to read.
+		rand.Read(answer)
+		for range 10 {
+			program, server := v.connect(t)
+			sendUntilError(program)
+			if _, err := io.ReadFull(server, make([]byte, 10_000)); err != nil {
+				t.Fatal(err)
+			}
+			result := make(chan []byte)
+			go func() {
+				time.Sleep(10 * time.Millisecond)
+				got, _ := io.ReadAll(program)
+				result <- got
+			}()
+			if _, err := server.Write(answer); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, func() bool { return isDelivered(t, server) })
+			reset(server)
+			if got := <-result; !bytes.Equal(got, answer) {
+				t.Fatalf("The program has got %d of %d bytes.", len(got), len(answer))
+			}
+		}
+	})
+}
+
+// isDelivered says whether the other side has confirmed the receipt of all data.
+func isDelivered(t *testing.T, conn *net.TCPConn) bool {
+	t.Helper()
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info *unix.TCPInfo
+	raw.Control(func(fd uintptr) { info, err = unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Unacked == 0 && info.Notsent_bytes == 0
+}
+
+// TestTCPSmallMessages sends so many single bytes that a packet contains more than a thousand of them.
+func TestTCPSmallMessages(t *testing.T) {
+	program, server := versions[0].connect(t)
+	const count = 300_000
+	before := memoryInUse()
+	var sent atomic.Int64
+	go func() {
+		defer server.CloseWrite()
+		for i := range count {
+			if _, err := server.Write([]byte{byte(i)}); err != nil {
+				t.Error(err)
+				return
+			}
+			sent.Add(1)
+		}
+	}()
+	// The program does not read anything until it does not get anything any more either.
+	for last := int64(-1); sent.Load() != last; time.Sleep(200 * time.Millisecond) {
+		last = sent.Load()
+	}
+	if used := int64(memoryInUse()) - int64(before); used > 50<<20 {
+		t.Errorf("The stack needs %d MiB for %d bytes.", used>>20, sent.Load())
+	}
+	got, err := io.ReadAll(program)
+	if err != nil || len(got) != count {
+		t.Fatalf("The program has got %d of %d bytes (%v).", len(got), count, err)
+	}
+	for i, b := range got {
+		if b != byte(i) {
+			t.Fatalf("The byte %d is %d.", i, b)
+		}
+	}
+}
+
+// memoryInUse returns the size of all objects that still exist.
+func memoryInUse() uint64 {
+	runtime.GC()
+	var statistics runtime.MemStats
+	runtime.ReadMemStats(&statistics)
+	return statistics.HeapAlloc
+}
+
+// TestTCPUrgentData makes sure that the program gets urgent data as a part of the stream.
+func TestTCPUrgentData(t *testing.T) {
+	program, server := versions[0].connect(t)
+	raw, err := server.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.Control(func(fd uintptr) {
+		err = errors.Join(unix.Sendto(int(fd), []byte("urgent!"), unix.MSG_OOB, nil), unix.Sendto(int(fd), []byte("more"), 0, nil))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.CloseWrite()
+	if got, err := io.ReadAll(program); err != nil || string(got) != "urgent!more" {
+		t.Errorf("The program has got %q (%v).", got, err)
+	}
 }
 
 func TestTCPRefused(t *testing.T) {

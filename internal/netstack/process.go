@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
+	"os/signal"
 	"strconv"
 	"time"
 
@@ -26,19 +28,33 @@ const (
 	role = "netstack"
 	// startTimeout limits how long the process needs to start.
 	startTimeout = 30 * time.Second
-	// stopGrace is the time that the process has to end. It has nothing to clean up.
-	stopGrace = 2 * time.Second
+	// finishTimeout limits how long the process still passes on data at the end.
+	finishTimeout = 10 * time.Second
+	// idleInterval is the time between two checks whether there are packets that the stack has not processed yet.
+	idleInterval = 2 * time.Millisecond
+	// stopGrace is the time that the process has to end.
+	stopGrace = finishTimeout + time.Second
+
+	// removedStatus is the exit status if the device does not exist any more.
+	removedStatus = 3
 )
 
 func init() {
 	reexec.Register(role, func([]string) int {
-		if err := run(); err != nil {
+		switch err := run(); err {
+		case nil:
+			return 0
+		case errRemoved: // This is normal at the end of a session. The other process knows whether the user needs a message.
+			return removedStatus
+		default:
 			fmt.Fprintln(os.Stderr, "Error:", err)
 			return 1
 		}
-		return 0
 	})
 }
+
+// errRemoved is the reason for the end if the device does not exist any more.
+var errRemoved = errors.New("the network interface of the user-mode network stack does not exist any more")
 
 // The following types are messages between the current process and that of the stack.
 type (
@@ -120,14 +136,20 @@ func (p *Process) Done() <-chan struct{} { return p.process.Done() }
 // Wait waits until the process has ended, and returns the reason. It never returns nil.
 func (p *Process) Wait() error {
 	const message = "the user-mode network stack has ended"
-	if err := p.process.Wait(); err != nil {
-		return fmt.Errorf(message+": %w", err)
+	err := p.process.Wait()
+	if err == nil {
+		return errors.New(message)
 	}
-	return errors.New(message)
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == removedStatus {
+		return errRemoved
+	}
+	return fmt.Errorf(message+": %w", err)
 }
 
-// run is the main function of the process.
+// run is the main function of the process. It returns nil after a request to end.
 func run() error {
+	end := make(chan os.Signal, 1)
+	signal.Notify(end, unix.SIGTERM)
 	// Other processes of the user nobody must not be able to read the memory of this one.
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		return err
@@ -149,8 +171,7 @@ func run() error {
 	logging.SetUp(request.LogLevel)
 	// Parts of gVisor have a reference to this logger, so a new one would not receive their messages.
 	log.Log().Emitter = libraryLog{}
-	closed := make(chan error, 1)
-	err = serve(device, request.Config, closed)
+	s, err := serve(device, request.Config)
 	if err := conn.Send(startResponse{Error: ipc.NewError(err)}); err != nil {
 		return err
 	}
@@ -158,24 +179,53 @@ func run() error {
 	if err != nil {
 		return nil // The other process tells the user about it.
 	}
-	return <-closed
+	select {
+	case <-end:
+		s.finish()
+		return nil
+	case err := <-s.removed:
+		slog.Debug("cannot read from the network device", "error", err)
+		s.finish()
+		return errRemoved
+	}
 }
 
-// serve starts a stack for a TUN device. When the device does not exist any more, the channel gets the reason.
-func serve(file *os.File, config Config, closed chan<- error) error {
+// server is a running stack with its device.
+type server struct {
+	stack  *netStack
+	device *device
+	// removed gets the reason when the device does not exist any more.
+	removed <-chan error
+}
+
+// finish passes on what the programs have sent before their end. The stack has already confirmed the receipt of it. The
+// end of the process interrupts all connections that are not complete by then.
+func (s *server) finish() {
+	ctx, cancel := context.WithTimeout(context.Background(), finishTimeout)
+	defer cancel()
+	sysutil.WaitFor(ctx, idleInterval, s.device.idle)
+	if !s.stack.uploads.Complete(ctx) {
+		slog.Warn("Servers have not received everything that the programs have sent.")
+	}
+}
+
+// serve starts a stack for a TUN device.
+func serve(file *os.File, config Config) (*server, error) {
 	config.DNS = withNumericZone(config.DNS)
 	if err := config.check(); err != nil {
-		return err
+		return nil, err
 	}
 	link, err := newDevice(file, config.MTU)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if _, err := newStack(link, config); err != nil {
-		return err
+	s, err := newStack(link, config)
+	if err != nil {
+		return nil, err
 	}
-	go func() { closed <- fmt.Errorf("cannot read from the network device: %w", link.receive()) }()
-	return nil
+	removed := make(chan error, 1)
+	go func() { removed <- link.receive() }()
+	return &server{stack: s, device: link, removed: removed}, nil
 }
 
 // check makes sure that the host permits the settings of its sockets. Otherwise, all connections would fail.

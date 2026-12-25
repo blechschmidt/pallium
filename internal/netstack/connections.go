@@ -80,24 +80,33 @@ func (c *connections) end(id stack.TransportEndpointID) {
 // connect connects to the server and answers the first packet of the program with the result.
 func (c *connections) connect(id stack.TransportEndpointID, first *stack.PacketBuffer, server netip.AddrPort) {
 	defer first.DecRef()
-	conn, err := c.dialer.DialTCP(context.Background(), "tcp", netip.AddrPort{}, server)
+	outside, err := c.dial(server)
 	if err != nil {
 		slog.Debug("cannot connect to a server", "address", server, "error", err)
 		c.reject(first, rejectionOf(err))
 		c.end(id)
 		return
 	}
-	forwarder := tcp.NewForwarder(c.stack, 0, 1, func(request *tcp.ForwarderRequest) {
-		c.accept(request, outside{relay.TCP{TCPConn: conn}})
-	})
+	forwarder := tcp.NewForwarder(c.stack, 0, 1, func(request *tcp.ForwarderRequest) { c.accept(request, outside) })
 	if !forwarder.HandlePacket(id, first) { // The packet is invalid.
-		conn.Close()
+		outside.Reset()
 		c.end(id)
 	}
 }
 
+// dial connects the host with a server.
+func (c *connections) dial(server netip.AddrPort) (*relay.TCP, error) {
+	conn, err := c.dialer.DialTCP(context.Background(), "tcp", netip.AddrPort{}, server)
+	if err != nil {
+		return nil, err
+	}
+	return relay.NewTCP(conn)
+}
+
 // accept establishes the connection to the program and passes the data on in both directions.
-func (c *connections) accept(request *tcp.ForwarderRequest, server outside) {
+func (c *connections) accept(request *tcp.ForwarderRequest, outside *relay.TCP) {
+	upload := c.uploads.Begin()
+	defer upload.End()
 	id := request.ID()
 	var events waiter.Queue
 	endpoint, err := request.CreateEndpoint(&events)
@@ -105,7 +114,7 @@ func (c *connections) accept(request *tcp.ForwarderRequest, server outside) {
 	c.end(id)
 	if err != nil { // The program does not wait any more.
 		slog.Debug("cannot accept a connection", "error", err)
-		server.Reset()
+		outside.Reset()
 		return
 	}
 	// The kernel of a program can forget a connection without a packet, for example if the program has ended.
@@ -114,5 +123,5 @@ func (c *connections) accept(request *tcp.ForwarderRequest, server outside) {
 	endpoint.SetSockOpt(&interval)
 	endpoint.SetSockOptInt(tcpip.KeepaliveCountOption, relay.KeepAlive.Count)
 	endpoint.SocketOptions().SetKeepAlive(true)
-	relay.Run(newInside(&events, endpoint), server)
+	upload.Run(newInside(&events, endpoint), outside)
 }

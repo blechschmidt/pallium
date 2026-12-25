@@ -8,43 +8,54 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
+// attempts is the number of repetitions for events whose order depends on chance.
+const attempts = 100
+
 // connect returns both ends of a new connection.
-func connect(t *testing.T) (client, server TCP) {
+func connect(t *testing.T) (client, server *net.TCPConn) {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	dialed, err := net.Dial("tcp", listener.Addr().String())
-	if err != nil {
+	if client, err = net.DialTCP("tcp", nil, listener.Addr().(*net.TCPAddr)); err != nil {
 		t.Fatal(err)
 	}
-	accepted, err := listener.Accept()
-	if err != nil {
+	if server, err = listener.AcceptTCP(); err != nil {
 		t.Fatal(err)
 	}
-	client, server = TCP{dialed.(*net.TCPConn)}, TCP{accepted.(*net.TCPConn)}
-	t.Cleanup(func() {
-		client.Close()
-		server.Close()
-	})
+	for _, conn := range []*net.TCPConn{client, server} {
+		conn.SetDeadline(time.Now().Add(testTimeout))
+		t.Cleanup(func() { conn.Close() })
+	}
 	return client, server
 }
 
-// run connects both results with each other. The channel is closed when Run returns.
-func run(t *testing.T) (first, second TCP, ended chan struct{}) {
+func newStream(t *testing.T, conn *net.TCPConn) *TCP {
+	t.Helper()
+	conn.SetDeadline(time.Time{})
+	stream, err := NewTCP(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stream
+}
+
+// startRun connects both results with each other. The channel is closed when Run returns.
+func startRun(t *testing.T) (first, second *net.TCPConn, ended chan struct{}) {
 	t.Helper()
 	first, a := connect(t)
 	second, b := connect(t)
-	first.SetDeadline(time.Now().Add(testTimeout))
-	second.SetDeadline(time.Now().Add(testTimeout))
+	streamA, streamB := newStream(t, a), newStream(t, b)
 	ended = make(chan struct{})
 	go func() {
 		defer close(ended)
-		Run(a, b)
+		Run(streamA, streamB)
 	}()
 	return first, second, ended
 }
@@ -58,34 +69,206 @@ func expectEnd(t *testing.T, ended chan struct{}) {
 	}
 }
 
+// reset ends a connection with an error for the other side.
+func reset(conn *net.TCPConn) {
+	conn.SetLinger(0)
+	conn.Close()
+}
+
+// expect reads the whole stream. The last argument is the error at its end, or nil if it has to end regularly.
+func expect(t *testing.T, conn net.Conn, want []byte, wantErr error) {
+	t.Helper()
+	if got, err := io.ReadAll(conn); !bytes.Equal(got, want) || !errors.Is(err, wantErr) {
+		t.Errorf("got %d of %d bytes and the error %v, want %v", len(got), len(want), err, wantErr)
+	}
+}
+
 func TestRun(t *testing.T) {
-	first, second, ended := run(t)
+	first, second, ended := startRun(t)
 	data := bytes.Repeat([]byte("0123456789"), 300_000)
-	for _, direction := range []struct{ from, to TCP }{{first, second}, {second, first}} {
+	for _, direction := range []struct{ from, to *net.TCPConn }{{first, second}, {second, first}} {
 		go func() {
 			direction.from.Write(data)
 			direction.from.CloseWrite() // The other direction continues.
 		}()
-		if got, err := io.ReadAll(direction.to); err != nil || !bytes.Equal(got, data) {
-			t.Errorf("got %d of %d bytes (%v)", len(got), len(data), err)
-		}
+		expect(t, direction.to, data, nil)
 	}
 	expectEnd(t, ended)
 }
 
 func TestRunReset(t *testing.T) {
 	for _, exchange := range []bool{false, true} {
-		first, second, ended := run(t)
+		first, second, ended := startRun(t)
 		if exchange { // One direction has already ended.
 			second.CloseWrite()
-			if _, err := io.ReadAll(first); err != nil {
+			expect(t, first, nil, nil)
+		}
+		reset(first)
+		expect(t, second, nil, syscall.ECONNRESET)
+		expectEnd(t, ended)
+	}
+}
+
+// sendUntilError sends data all the time, like a client that uploads a file. The channel is closed after an error.
+func sendUntilError(conn *net.TCPConn) <-chan struct{} {
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		for data := make([]byte, 1000); ; {
+			if _, err := conn.Write(data); err != nil {
+				return
+			}
+		}
+	}()
+	return ended
+}
+
+// received returns the number of bytes that a connection has received. The regular end of the stream counts as one more.
+// In contrast to an error, which the kernel reports only once, this is still known after an interruption.
+func received(t *testing.T, conn *net.TCPConn) int {
+	t.Helper()
+	info, err := newStream(t, conn).info()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return int(info.Bytes_received)
+}
+
+func TestRunResetWhileSending(t *testing.T) {
+	for range attempts {
+		first, second, ended := startRun(t)
+		sending := sendUntilError(second)
+		if _, err := io.ReadFull(first, make([]byte, 10_000)); err != nil {
+			t.Fatal(err)
+		}
+		reset(first)
+		<-sending
+		if n := received(t, second); n != 0 {
+			t.Fatalf("The interruption looks like the end of the stream (%d).", n)
+		}
+		expectEnd(t, ended)
+	}
+}
+
+// TestRunEarlyAnswer simulates a server that rejects a request and closes the connection while the client is sending.
+func TestRunEarlyAnswer(t *testing.T) {
+	answer := bytes.Repeat([]byte("answer"), 200_000) // The client does not receive so much before it starts to read.
+	for _, complete := range []bool{false, true} {
+		for range attempts / 4 {
+			client, server, ended := startRun(t)
+			sendUntilError(client)
+			if _, err := io.ReadFull(server, make([]byte, 10_000)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := server.Write(answer); err != nil {
+				t.Fatal(err)
+			}
+			want := len(answer)
+			if complete {
+				server.CloseWrite()
+				want++
+			}
+			waitFor(t, newStream(t, server).Delivered)
+			reset(server)
+			time.Sleep(10 * time.Millisecond)
+			if got, _ := io.ReadAll(client); !bytes.Equal(got, answer) {
+				t.Fatalf("The client has got %d of %d bytes.", len(got), len(answer))
+			}
+			if got := received(t, client); got != want {
+				t.Fatalf("The kernel has received %d bytes including the end, want %d.", got, want)
+			}
+			expectEnd(t, ended)
+		}
+	}
+}
+
+// TestRunUnread makes sure that a client that does not read cannot delay the end of an interrupted connection forever.
+func TestRunUnread(t *testing.T) {
+	defer func(original time.Duration) { deliveryTimeout = original }(deliveryTimeout)
+	deliveryTimeout = 200 * time.Millisecond
+	client, server, ended := startRun(t)
+	server.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+	for data := make([]byte, 1<<20); ; {
+		if _, err := server.Write(data); err != nil {
+			break
+		}
+	}
+	reset(server)
+	client.Write([]byte("more")) // Only the direction to the server can notice the end.
+	expectEnd(t, ended)
+	if _, err := io.Copy(io.Discard, client); !errors.Is(err, syscall.ECONNRESET) {
+		t.Errorf("got the error %v, want a reset", err)
+	}
+}
+
+func TestRunUrgentData(t *testing.T) {
+	first, second, ended := startRun(t)
+	raw, err := first.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.Control(func(fd uintptr) {
+		for _, part := range []struct {
+			data  string
+			flags int
+		}{{"before", 0}, {"!", unix.MSG_OOB}, {"after", 0}} {
+			if err := unix.Sendto(int(fd), []byte(part.data), part.flags, nil); err != nil {
 				t.Error(err)
 			}
 		}
-		first.Reset()
-		if _, err := second.Read(make([]byte, 1)); !errors.Is(err, syscall.ECONNRESET) {
+	})
+	first.CloseWrite()
+	expect(t, second, []byte("before!after"), nil)
+	second.CloseWrite()
+	expectEnd(t, ended)
+}
+
+// TestTCPReceive checks how a stream tells the regular end from an interruption while another goroutine sends data.
+func TestTCPReceive(t *testing.T) {
+	for _, regular := range []bool{false, true} {
+		for range attempts {
+			conn, other := connect(t)
+			stream := newStream(t, conn)
+			go func() {
+				for data := make([]byte, 1000); stream.Send(data) == nil; {
+				}
+			}()
+			if _, err := io.ReadFull(other, make([]byte, 10_000)); err != nil {
+				t.Fatal(err)
+			}
+			if regular {
+				other.CloseWrite()
+			}
+			reset(other)
+			if data, err := stream.Receive(); data != nil || (err == io.EOF) != regular {
+				t.Fatalf("got %d bytes and the error %v (regular end: %v)", len(data), err, regular)
+			}
+			stream.Close()
+		}
+	}
+}
+
+// TestTCPEnd closes a connection in the same way as the kernel after the end of the current process.
+func TestTCPEnd(t *testing.T) {
+	data := bytes.Repeat([]byte("0123456789"), 100_000)
+	for _, complete := range []bool{false, true} {
+		conn, other := connect(t)
+		stream := newStream(t, conn)
+		if err := stream.Send(data); err != nil {
+			t.Fatal(err)
+		}
+		if complete {
+			if err := stream.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		conn.Close()
+		got, err := io.ReadAll(other)
+		if complete && (err != nil || !bytes.Equal(got, data)) {
+			t.Errorf("got %d of %d bytes (%v)", len(got), len(data), err)
+		}
+		if !complete && !errors.Is(err, syscall.ECONNRESET) {
 			t.Errorf("got the error %v, want a reset", err)
 		}
-		expectEnd(t, ended)
 	}
 }
