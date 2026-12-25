@@ -26,6 +26,9 @@ type Stream interface {
 	// Ended says whether the other side cannot send anything any more, because it has said so or because the connection has
 	// been interrupted. Receive can still return what has arrived before that.
 	Ended() bool
+	// AwaitInterruption waits until the connection does not exist any more. The result is false if both directions have
+	// ended regularly, or if the current process has closed the connection. Call it only after Receive has returned io.EOF.
+	AwaitInterruption() bool
 	// Send sends data to the other side.
 	Send(data []byte) error
 	// CloseWrite tells the other side that no more data follows. It can still send data itself.
@@ -46,41 +49,70 @@ type Stream interface {
 // close the connection while the client is still sending.
 func Run(a, b Stream) { run(a, b, func() {}) }
 
-// run is like [Run]. It calls the function as soon as b has everything that a has sent, or never will have.
+// run is like [Run]. It calls the function as soon as b has everything that a has sent, or never will have. This can happen
+// more than once.
 func run(a, b Stream, complete func()) {
-	fromA, fromB := make(chan struct{}), make(chan struct{})
+	toA := &direction{to: a, from: b, ended: make(chan struct{})}
+	toB := &direction{to: b, from: a, ended: make(chan struct{})}
 	var other sync.WaitGroup
-	other.Go(func() { pass(a, b, fromB, fromA) })
-	pass(b, a, fromA, fromB)
-	complete()
+	other.Go(func() { toA.pass(toB, func() {}) })
+	toB.pass(toA, complete)
 	other.Wait()
-	a.Close()
-	b.Close()
 }
 
-// pass passes data on in one direction. It closes the first channel when there is no more data. The other channel belongs
-// to the opposite direction.
-func pass(to, from Stream, done chan<- struct{}, opposite <-chan struct{}) {
-	receiveErr, sendErr := transfer(to, from)
-	close(done)
-	if receiveErr == nil && sendErr == nil {
-		return
+// direction is one of the two directions between two connections.
+type direction struct {
+	to, from Stream
+	ended    chan struct{} // closed when there is no more data
+	regular  bool          // whether the sender has ended the stream itself. This is valid as soon as ended is closed.
+}
+
+func (d *direction) hasEnded() bool {
+	select {
+	case <-d.ended:
+		return true
+	default:
+		return false
 	}
+}
+
+// pass passes data on until the end of the direction. If this is the regular end of both, it closes both connections, and
+// after an interruption, it resets them.
+func (d *direction) pass(opposite *direction, complete func()) {
+	receiveErr, sendErr := transfer(d.to, d.from)
+	d.regular = receiveErr == nil && sendErr == nil
+	close(d.ended)
+	if d.regular {
+		complete()
+		if opposite.hasEnded() {
+			if opposite.regular {
+				d.from.Close()
+				d.to.Close()
+			}
+			return
+		}
+		// Nobody receives anything from this connection any more, so an interruption would go unnoticed.
+		if !d.from.AwaitInterruption() {
+			return
+		}
+	}
+	defer complete()
 	ctx, cancel := context.WithTimeout(context.Background(), deliveryTimeout)
 	defer cancel()
 	if sendErr != nil {
 		// What the other side has sent before the interruption is still being passed on.
 		select {
-		case <-opposite:
+		case <-opposite.ended:
 		case <-ctx.Done():
 		}
 	}
-	sysutil.WaitFor(ctx, deliveryInterval, func() bool { return to.Delivered() && from.Delivered() })
-	to.Reset()
-	from.Reset()
+	sysutil.WaitFor(ctx, deliveryInterval, func() bool { return d.to.Delivered() && d.from.Delivered() })
+	d.to.Reset()
+	d.from.Reset()
 }
 
-// transfer passes data on until the regular end, or until one of the connections is interrupted.
+// transfer passes data on until the regular end, or until one of the connections is interrupted. The system call splice
+// would be a little faster, but it never gets past urgent data.
 func transfer(to, from Stream) (receiveErr, sendErr error) {
 	for {
 		data, err := from.Receive()

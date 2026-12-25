@@ -165,13 +165,20 @@ func dialTCP(t *testing.T, programs *stack.Stack, server netip.AddrPort) (*gonet
 // connect connects a program with a server and returns both ends.
 func (v version) connect(t *testing.T) (program *gonet.TCPConn, server *net.TCPConn) {
 	t.Helper()
+	_, program, server = v.connectPrograms(t)
+	return program, server
+}
+
+// connectPrograms does the same. The first result is the kernel of the program.
+func (v version) connectPrograms(t *testing.T) (programs *stack.Stack, program *gonet.TCPConn, server *net.TCPConn) {
+	t.Helper()
 	listener, err := net.ListenTCP("tcp", net.TCPAddrFromAddrPort(netip.AddrPortFrom(v.loopback, 0)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer listener.Close()
 	listener.SetDeadline(time.Now().Add(testTimeout))
-	programs := newPrograms(t, listener.Addr().(*net.TCPAddr).AddrPort())
+	programs = newPrograms(t, listener.Addr().(*net.TCPAddr).AddrPort())
 	if program, err = dialTCP(t, programs, v.server()); err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +187,7 @@ func (v version) connect(t *testing.T) (program *gonet.TCPConn, server *net.TCPC
 	}
 	server.SetDeadline(time.Now().Add(testTimeout))
 	t.Cleanup(func() { server.Close() })
-	return program, server
+	return programs, program, server
 }
 
 func waitFor(t *testing.T, condition func() bool) {
@@ -341,6 +348,65 @@ func TestTCPResetWhileSending(t *testing.T) {
 	})
 }
 
+// TestTCPResetAfterEnd interrupts connections after one direction has ended regularly. The other side has to notice it,
+// although it does not send anything.
+func TestTCPResetAfterEnd(t *testing.T) {
+	forEachVersion(t, func(t *testing.T, v version) {
+		t.Run("by server", func(t *testing.T) {
+			programs, program, server := v.connectPrograms(t)
+			server.CloseWrite()
+			if _, err := io.ReadAll(program); err != nil {
+				t.Fatal(err)
+			}
+			endpoint := onlyEndpoint(t, programs)
+			if state := tcp.EndpointState(endpoint.State()); state != tcp.StateCloseWait {
+				t.Fatalf("The connection of the program is in the state %v.", state)
+			}
+			reset(server)
+			waitFor(t, func() bool { return tcp.EndpointState(endpoint.State()) == tcp.StateClose })
+		})
+		t.Run("by program", func(t *testing.T) {
+			programs, program, server := v.connectPrograms(t)
+			program.CloseWrite()
+			if _, err := io.ReadAll(server); err != nil {
+				t.Fatal(err)
+			}
+			if state := stateOf(t, server); state != unix.BPF_TCP_CLOSE_WAIT {
+				t.Fatalf("The connection of the server is in the state %d.", state)
+			}
+			onlyEndpoint(t, programs).Abort()
+			waitFor(t, func() bool { return stateOf(t, server) == unix.BPF_TCP_CLOSE })
+		})
+	})
+}
+
+// onlyEndpoint returns the TCP connection of a stack with a single one.
+func onlyEndpoint(t *testing.T, programs *stack.Stack) *tcp.Endpoint {
+	t.Helper()
+	for _, endpoint := range programs.RegisteredEndpoints() {
+		if connection, ok := endpoint.(*tcp.Endpoint); ok {
+			return connection
+		}
+	}
+	t.Fatal("There is no connection.")
+	return nil
+}
+
+func stateOf(t *testing.T, conn *net.TCPConn) uint8 { return tcpInfo(t, conn).State }
+
+func tcpInfo(t *testing.T, conn *net.TCPConn) (info *unix.TCPInfo) {
+	t.Helper()
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.Control(func(fd uintptr) { info, err = unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info
+}
+
 // TestTCPEarlyAnswer simulates a server that rejects a request and closes the connection while the program is sending.
 func TestTCPEarlyAnswer(t *testing.T) {
 	forEachVersion(t, func(t *testing.T, v version) {
@@ -373,15 +439,7 @@ func TestTCPEarlyAnswer(t *testing.T) {
 // isDelivered says whether the other side has confirmed the receipt of all data.
 func isDelivered(t *testing.T, conn *net.TCPConn) bool {
 	t.Helper()
-	raw, err := conn.SyscallConn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var info *unix.TCPInfo
-	raw.Control(func(fd uintptr) { info, err = unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO) })
-	if err != nil {
-		t.Fatal(err)
-	}
+	info := tcpInfo(t, conn)
 	return info.Unacked == 0 && info.Notsent_bytes == 0
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
@@ -34,7 +35,11 @@ type inside struct {
 	// The channels receive something when it may be possible to continue.
 	readable, writable <-chan struct{}
 	pieces             int // the number of small pieces since the last check of the backlog
-	reset              sync.Once
+
+	finished atomic.Bool // whether CloseWrite has been called
+	abort    sync.Once
+	closed   chan struct{} // closed by Reset and Close
+	release  func()        // closes this channel
 }
 
 func newInside(events *waiter.Queue, endpoint tcpip.Endpoint) *inside {
@@ -43,7 +48,11 @@ func newInside(events *waiter.Queue, endpoint tcpip.Endpoint) *inside {
 		events.EventRegister(&entry)
 		return channel
 	}
-	c := &inside{endpoint: endpoint, readable: register(waiter.ReadableEvents), writable: register(waiter.WritableEvents)}
+	c := &inside{
+		endpoint: endpoint, readable: register(waiter.ReadableEvents), writable: register(waiter.WritableEvents),
+		closed: make(chan struct{}),
+	}
+	c.release = sync.OnceFunc(func() { close(c.closed) })
 	c.limitBacklog(sendBufferSize)
 	return c
 }
@@ -89,6 +98,21 @@ func (c *inside) Ended() bool {
 		return true
 	}
 	return false
+}
+
+// AwaitInterruption implements [relay.Stream].
+func (c *inside) AwaitInterruption() bool {
+	for {
+		switch c.state() {
+		case tcp.StateClose, tcp.StateError:
+			return !c.finished.Load()
+		}
+		select {
+		case <-c.readable:
+		case <-c.closed:
+			return false
+		}
+	}
 }
 
 // collector is a writer that takes a buffer as soon as there is data.
@@ -150,7 +174,10 @@ func (c *inside) waitForProgram() {
 }
 
 // CloseWrite implements [relay.Stream].
-func (c *inside) CloseWrite() error { return asError(c.endpoint.Shutdown(tcpip.ShutdownWrite)) }
+func (c *inside) CloseWrite() error {
+	c.finished.Store(true)
+	return asError(c.endpoint.Shutdown(tcpip.ShutdownWrite))
+}
 
 // Delivered implements [relay.Stream].
 func (c *inside) Delivered() bool {
@@ -165,10 +192,14 @@ func (c *inside) Delivered() bool {
 }
 
 // Reset implements [relay.Stream].
-func (c *inside) Reset() { c.reset.Do(c.endpoint.Abort) }
+func (c *inside) Reset() {
+	c.abort.Do(c.endpoint.Abort)
+	c.release()
+}
 
 // Close implements [relay.Stream].
 func (c *inside) Close() error {
 	c.endpoint.Close()
+	c.release()
 	return nil
 }

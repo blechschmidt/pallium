@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -17,8 +18,9 @@ type TCP struct {
 	conn   *net.TCPConn
 	socket syscall.RawConn
 
-	sending sync.Mutex // held during Send
-	sendErr error      // the result of the last call of Send
+	sending  sync.Mutex  // held during Send
+	sendErr  error       // the result of the last call of Send
+	finished atomic.Bool // whether CloseWrite has been called
 }
 
 // NewTCP returns a stream for a connection. If it fails, it closes the connection.
@@ -99,6 +101,17 @@ func (c *TCP) Ended() bool {
 	return false
 }
 
+// AwaitInterruption implements [Stream].
+func (c *TCP) AwaitInterruption() (interrupted bool) {
+	c.socket.Read(func(fd uintptr) bool {
+		info, err := unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO)
+		ended := err != nil || info.State == unix.BPF_TCP_CLOSE
+		interrupted = ended && !c.finished.Load()
+		return ended
+	})
+	return interrupted
+}
+
 // Send implements [Stream].
 func (c *TCP) Send(data []byte) error {
 	c.sending.Lock()
@@ -110,6 +123,7 @@ func (c *TCP) Send(data []byte) error {
 // CloseWrite implements [Stream]. From now on, the kernel completes the transfer even after the end of the current
 // process.
 func (c *TCP) CloseWrite() error {
+	c.finished.Store(true)
 	if err := c.conn.CloseWrite(); err != nil {
 		return err
 	}

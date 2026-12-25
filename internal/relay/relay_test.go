@@ -5,8 +5,10 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -18,17 +20,28 @@ const attempts = 100
 // connect returns both ends of a new connection.
 func connect(t *testing.T) (client, server *net.TCPConn) {
 	t.Helper()
-	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	return connectWith(t, nil)
+}
+
+// connectWith does the same. The function can set options of both sockets.
+func connectWith(t *testing.T, control func(network, address string, conn syscall.RawConn) error) (client, server *net.TCPConn) {
+	t.Helper()
+	config := net.ListenConfig{Control: control}
+	listener, err := config.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	if client, err = net.DialTCP("tcp", nil, listener.Addr().(*net.TCPAddr)); err != nil {
+	dialer := net.Dialer{Control: control}
+	outgoing, err := dialer.Dial("tcp", listener.Addr().String())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if server, err = listener.AcceptTCP(); err != nil {
+	incoming, err := listener.Accept()
+	if err != nil {
 		t.Fatal(err)
 	}
+	client, server = outgoing.(*net.TCPConn), incoming.(*net.TCPConn)
 	for _, conn := range []*net.TCPConn{client, server} {
 		conn.SetDeadline(time.Now().Add(testTimeout))
 		t.Cleanup(func() { conn.Close() })
@@ -182,6 +195,76 @@ func TestRunEarlyAnswer(t *testing.T) {
 	}
 }
 
+// TestRunResetAfterEnd interrupts a connection after one direction has ended regularly. The other side notices it, although
+// it does not send anything.
+func TestRunResetAfterEnd(t *testing.T) {
+	first, second, ended := startRun(t)
+	first.CloseWrite()
+	expect(t, second, nil, nil)
+	select {
+	case <-ended:
+		t.Error("The other direction has ended, too.")
+	case <-time.After(50 * time.Millisecond):
+	}
+	reset(first)
+	stream := newStream(t, second)
+	waitFor(t, func() bool {
+		info, err := stream.info()
+		return err == nil && info.State == unix.BPF_TCP_CLOSE
+	})
+	expectEnd(t, ended)
+}
+
+// scriptedStream is a connection in which everything happens at a given time.
+type scriptedStream struct {
+	Stream
+	receive func() ([]byte, error)
+	send    func([]byte) error
+	reset   func()
+}
+
+func (s scriptedStream) Receive() ([]byte, error) { return s.receive() }
+func (s scriptedStream) Send(data []byte) error   { return s.send(data) }
+func (s scriptedStream) Reset()                   { s.reset() }
+func (scriptedStream) CloseWrite() error          { return nil }
+func (scriptedStream) Delivered() bool            { return true }
+func (scriptedStream) Close() error               { return nil }
+
+// TestRunLastData checks that a client gets everything that has arrived from a server, although it cannot send anything to
+// the server any more.
+func TestRunLastData(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		answers := []string{"first", "second"}
+		var got []string
+		client := scriptedStream{
+			receive: func() ([]byte, error) { return TakeBuffer(), nil },
+			send: func(data []byte) error {
+				got = append(got, string(data))
+				return nil
+			},
+			reset: func() { got = append(got, "reset") },
+		}
+		server := scriptedStream{
+			receive: func() ([]byte, error) {
+				time.Sleep(time.Second)
+				if len(answers) == 0 {
+					return nil, syscall.ECONNRESET
+				}
+				buffer := TakeBuffer()
+				size := copy(buffer, answers[0])
+				answers = answers[1:]
+				return buffer[:size], nil
+			},
+			send:  func([]byte) error { return syscall.EPIPE },
+			reset: func() {},
+		}
+		Run(client, server)
+		if want := []string{"first", "second", "reset"}; !slices.Equal(slices.Compact(got), want) {
+			t.Errorf("The client has got %q, want %q.", got, want)
+		}
+	})
+}
+
 // TestRunUnread makes sure that a client that does not read cannot delay the end of an interrupted connection forever.
 func TestRunUnread(t *testing.T) {
 	defer func(original time.Duration) { deliveryTimeout = original }(deliveryTimeout)
@@ -245,6 +328,26 @@ func TestTCPReceive(t *testing.T) {
 			}
 			stream.Close()
 		}
+	}
+}
+
+// TestTCPEnded checks that a stream knows when the other side cannot send anything any more.
+func TestTCPEnded(t *testing.T) {
+	for name, end := range map[string]func(stream *TCP, other *net.TCPConn){
+		"regular":      func(_ *TCP, other *net.TCPConn) { other.CloseWrite() },
+		"interruption": func(_ *TCP, other *net.TCPConn) { reset(other) },
+		"closed":       func(stream *TCP, _ *net.TCPConn) { stream.Close() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			conn, other := connect(t)
+			stream := newStream(t, conn)
+			stream.CloseWrite() // The other direction does not count.
+			if expect(t, other, nil, nil); stream.Ended() {
+				t.Error("The stream has ended too early.")
+			}
+			end(stream, other)
+			waitFor(t, stream.Ended)
+		})
 	}
 }
 
