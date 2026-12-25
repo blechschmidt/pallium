@@ -41,12 +41,13 @@ var allServers = netip.MustParseAddr("ff02::1:2")
 type server6 struct {
 	id   []byte
 	dns  []netip.Addr
-	conn *ipv6.PacketConn
+	conn *net.UDPConn
 }
 
-func newServer6(link *network.Interface, conn net.PacketConn, dns []netip.Addr) (*server6, error) {
-	s := &server6{serverID(link.HardwareAddr), dns, ipv6.NewPacketConn(conn)}
-	return s, s.conn.JoinGroup(&net.Interface{Index: link.Index}, &net.UDPAddr{IP: allServers.AsSlice()})
+func newServer6(link *network.Interface, conn *net.UDPConn, dns []netip.Addr) (*server6, error) {
+	group := &net.UDPAddr{IP: allServers.AsSlice()}
+	err := ipv6.NewPacketConn(conn).JoinGroup(&net.Interface{Index: link.Index}, group)
+	return &server6{serverID(link.HardwareAddr), dns, conn}, err
 }
 
 // serverID returns the identifier of a server with the given hardware address.
@@ -58,7 +59,7 @@ func serverID(hardware net.HardwareAddr) []byte {
 func (s *server6) serve(ctx context.Context) {
 	buffer := make([]byte, maxMessage)
 	for {
-		size, _, from, err := s.conn.ReadFrom(buffer)
+		size, client, err := s.conn.ReadFromUDPAddrPort(buffer)
 		if ctx.Err() != nil {
 			return
 		}
@@ -67,13 +68,12 @@ func (s *server6) serve(ctx context.Context) {
 			relay.Pause(ctx)
 			continue
 		}
-		client := from.(*net.UDPAddr).IP
 		answer := s.answer(buffer[:size])
-		if answer == nil || !client.IsLinkLocalUnicast() {
+		if answer == nil || !client.Addr().IsLinkLocalUnicast() {
 			continue
 		}
-		if _, err := s.conn.WriteTo(answer, nil, &net.UDPAddr{IP: client, Port: clientPort6}); err != nil {
-			slog.Debug("cannot send a DHCPv6 message", "to", client, "error", err)
+		if err := relay.Send(s.conn, answer, netip.AddrPortFrom(client.Addr(), clientPort6)); err != nil {
+			slog.Debug("cannot send a DHCPv6 message", "to", client.Addr(), "error", err)
 		}
 	}
 }

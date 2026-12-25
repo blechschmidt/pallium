@@ -80,7 +80,7 @@ func (f *flows) send(from flow, to netip.AddrPort, data []byte) error {
 	if err != nil {
 		return err
 	}
-	return socket.Send(data, to.Port(), toSockaddr(to))
+	return socket.Send(data, to.Port(), relay.Sockaddr(to))
 }
 
 // receive waits for an answer or an error, and passes it on to the program.

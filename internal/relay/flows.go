@@ -59,21 +59,7 @@ func (f *Flow) Send(data []byte, port uint16, to unix.Sockaddr) error {
 		timeout = queryTimeout
 	}
 	f.use(timeout)
-	raw, err := f.Conn.SyscallConn()
-	if err != nil {
-		return err
-	}
-	var sendErr error
-	err = raw.Write(func(fd uintptr) bool {
-		// The kernel reports the error of an earlier packet in the next call, whatever its destination is.
-		for range 2 {
-			if sendErr = unix.Sendto(int(fd), data, unix.MSG_DONTWAIT, to); sendErr == nil {
-				break
-			}
-		}
-		return true
-	})
-	return errors.Join(err, sendErr)
+	return send(f.Conn, data, to)
 }
 
 // use says that a flow is in use. It ends if there are no further packets for the given time.

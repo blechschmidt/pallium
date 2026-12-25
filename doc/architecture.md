@@ -400,8 +400,8 @@ supervisor, but its sockets belong to the last set and only receive packets from
   messages can ask for them over DHCPv6. At the end of the session, the last advertisement says that there is no gateway
   any more.
 - **DNS:** The machines get the servers of the last hop. If some of them can only be reached in the set, or if there are
-  none, the gateway is the server. `internal/dns` passes the queries on from there. If a server does not answer within
-  two seconds, it asks the next one as well.
+  none, the gateway is the server. `internal/dns` passes the queries on from there. If a server refuses a query, reports a
+  failure or does not answer within two seconds, it asks the next one as well.
 
 Limits of the bridge:
 

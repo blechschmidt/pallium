@@ -49,7 +49,9 @@ type Proxy struct {
 	// Limit is the number of connections that can exist at the same time. Further ones have to wait. If it is zero, there is
 	// no limit.
 	Limit int
-	Log   *slog.Logger
+	// Timeout is the time after which a connection ends, even if it is in use. If it is zero, there is no limit.
+	Timeout time.Duration
+	Log     *slog.Logger
 }
 
 // Serve accepts connections until the context is cancelled and the listener has been closed. After that, there are none
@@ -73,6 +75,12 @@ func (p Proxy) Serve(ctx context.Context) {
 			connections.Go(func() {
 				end := sync.OnceFunc(func() { <-active })
 				defer end()
+				ctx := ctx
+				if p.Timeout > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, p.Timeout)
+					defer cancel()
+				}
 				server, err := p.Dial(ctx)
 				if p.Limit == 0 {
 					end()

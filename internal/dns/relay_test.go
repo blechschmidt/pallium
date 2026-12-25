@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -240,6 +241,77 @@ func TestRelaySilentServer(t *testing.T) {
 	if asked := silent.asked.Load(); asked != 1 {
 		t.Errorf("The silent server got %d queries.", asked)
 	}
+}
+
+// TestRelayRefusal checks that the relay asks the next server if one cannot help.
+func TestRelayRefusal(t *testing.T) {
+	const success, failure, unknownName = dnsmessage.RCodeSuccess, dnsmessage.RCodeServerFailure, dnsmessage.RCodeNameError
+	const notImplemented, refused = dnsmessage.RCodeNotImplemented, dnsmessage.RCodeRefused
+	for _, test := range []struct {
+		first, second, want dnsmessage.RCode
+		// asked contains the numbers of queries that the servers get if the client asks twice.
+		asked [2]int32
+	}{
+		{failure, success, success, [2]int32{1, 2}},
+		{notImplemented, success, success, [2]int32{1, 2}},
+		{refused, success, success, [2]int32{1, 2}},
+		{unknownName, success, unknownName, [2]int32{2, 0}},
+		{refused, failure, refused, [2]int32{2, 2}},
+		{refused, unknownName, unknownName, [2]int32{1, 2}},
+	} {
+		t.Run(fmt.Sprintf("%v and %v", test.first, test.second), func(t *testing.T) {
+			var servers [2]*server
+			for i, code := range []dnsmessage.RCode{test.first, test.second} {
+				servers[i] = startServer(t, "127.0.0.1", func(query []byte) []byte {
+					answer := answerOf(query)
+					answer[3] = 0x80 | byte(code)
+					return answer
+				})
+			}
+			relay, _ := relayTo(t, servers[0].address, servers[1].address)
+			conn, start := dial(t, "udp", relay), time.Now()
+			for id := range uint16(2) {
+				conn.Write(newQuery(t, id))
+				if got := dnsmessage.RCode(receive(t, conn)[3] & 0xf); got != test.want {
+					t.Errorf("got %v, want %v", got, test.want)
+				}
+			}
+			if duration := time.Since(start); duration >= patience {
+				t.Errorf("The answers have taken %v.", duration)
+			}
+			if asked := [2]int32{servers[0].asked.Load(), servers[1].asked.Load()}; asked != test.asked {
+				t.Errorf("The servers got %d queries, want %d.", asked, test.asked)
+			}
+		})
+	}
+	// If a query to the server that has helped is lost, the relay does not change to one that refuses all of them.
+	t.Run("lost query", func(t *testing.T) {
+		t.Parallel()
+		var queries atomic.Int32
+		good := startServer(t, "127.0.0.1", func(query []byte) []byte {
+			if queries.Add(1) == 1 {
+				return nil
+			}
+			return answerOf(query)
+		})
+		bad := startServer(t, "127.0.0.1", func(query []byte) []byte {
+			answer := answerOf(query)
+			answer[3] = byte(refused)
+			return answer
+		})
+		relay, _ := relayTo(t, good.address, bad.address)
+		dial(t, "udp", relay).Write(newQuery(t, 1))
+		for deadline := time.Now().Add(testTimeout); bad.asked.Load() == 0; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("The relay does not ask the second server.")
+			}
+		}
+		conn, query := dial(t, "udp", relay), newQuery(t, 2)
+		conn.Write(query)
+		if got := receive(t, conn); !bytes.Equal(got, answerOf(query)) {
+			t.Errorf("got the answer %q", got)
+		}
+	})
 }
 
 // TestRelaySlowServer checks that the answer of a slow server is not lost.

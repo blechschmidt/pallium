@@ -29,6 +29,8 @@ const (
 	queryTimeout = 15 * time.Second
 	// connectTimeout limits how long a server has to accept a connection.
 	connectTimeout = 10 * time.Second
+	// connectionTimeout limits how long a connection can exist. Otherwise, one machine could occupy all of them forever.
+	connectionTimeout = 2 * time.Minute
 	// maxActive limits the number of queries, and that of connections, that exist at the same time. Further ones have to
 	// wait.
 	maxActive = 128
@@ -42,7 +44,7 @@ type forwarder struct {
 	space network.Space
 	// servers contains the servers in the order in which they are asked.
 	servers []netip.AddrPort
-	// preferred is the index of the server that has answered last. It is asked first.
+	// preferred is the index of the server that has helped last. It is asked first.
 	preferred atomic.Int32
 }
 
@@ -76,7 +78,9 @@ func startRelay(end network.End, addresses, servers []netip.AddrPort, cleanup *s
 		if err != nil {
 			return fmt.Errorf("cannot receive DNS queries: %w", err)
 		}
-		proxy := relay.Proxy{Listener: listener, Dial: f.connect, Limit: maxActive, Log: slog.With("address", address)}
+		proxy := relay.Proxy{
+			Listener: listener, Dial: f.connect, Limit: maxActive, Timeout: connectionTimeout, Log: slog.With("address", address),
+		}
 		relay.Serve(listener, proxy.Serve, cleanup)
 	}
 	return nil
@@ -120,15 +124,15 @@ func (f *forwarder) serve(ctx context.Context, conn *net.UDPConn) {
 					return
 				}
 			}
-			if _, err := conn.WriteToUDPAddrPort(answer, client); err != nil {
+			if err := relay.Send(conn, answer, client); err != nil {
 				slog.Debug("cannot send the answer to a DNS query", "error", err)
 			}
 		})
 	}
 }
 
-// exchange returns the first answer of a server. It asks the next one if the others fail or do not answer soon. Its
-// goroutines belong to the given group.
+// exchange returns the first useful answer of a server. It asks the next one if the others fail, cannot help or do not
+// answer soon. Its goroutines belong to the given group.
 func (f *forwarder) exchange(ctx context.Context, query []byte, running *sync.WaitGroup) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
@@ -138,6 +142,7 @@ func (f *forwarder) exchange(ctx context.Context, query []byte, running *sync.Wa
 		err    error
 	}
 	results := make(chan result, len(f.servers))
+	var refusal []byte
 	var errs []error
 	next := time.NewTimer(0)
 	defer next.Stop()
@@ -156,15 +161,22 @@ func (f *forwarder) exchange(ctx context.Context, query []byte, running *sync.Wa
 			})
 			next.Reset(patience)
 		case result := <-results:
-			if result.err == nil {
+			if result.err == nil && !isRefusal(result.answer) {
 				f.preferred.Store(int32(result.index))
 				return result.answer, nil
 			}
-			if errs = append(errs, result.err); len(errs) == len(order) {
-				return nil, errors.Join(errs...)
+			if refusal == nil {
+				refusal = result.answer
 			}
-			if len(errs) == asked {
+			errs = append(errs, result.err)
+			switch {
+			case len(errs) < asked: // The others can still answer.
+			case asked < len(order):
 				next.Reset(0)
+			case refusal != nil:
+				return refusal, nil
+			default:
+				return nil, errors.Join(errs...)
 			}
 		}
 	}
@@ -241,6 +253,16 @@ func (f *forwarder) dial(ctx context.Context, protocol string, server netip.Addr
 
 // isAnswer says whether a message is an answer, and not a query.
 func isAnswer(message []byte) bool { return message[2]&0x80 != 0 }
+
+// isRefusal says whether an answer only says that the server cannot help. Another one may know more, so the C library asks
+// it in the same cases.
+func isRefusal(answer []byte) bool {
+	switch dnsmessage.RCode(answer[3] & 0xf) {
+	case dnsmessage.RCodeServerFailure, dnsmessage.RCodeNotImplemented, dnsmessage.RCodeRefused:
+		return true
+	}
+	return false
+}
 
 // failure returns the answer that says that the server has a problem.
 func failure(query []byte) ([]byte, error) {

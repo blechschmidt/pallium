@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"golang.org/x/net/ipv6"
+	"golang.org/x/sys/unix"
 
 	"github.com/blechschmidt/pallium/internal/network"
 )
@@ -112,15 +113,24 @@ func (l *lan6) ReadFrom(message []byte) (int, *ipv6.ControlMessage, net.Addr, er
 	return size, &ipv6.ControlMessage{HopLimit: question.hopLimit}, from, question.err
 }
 
-func (l *lan6) WriteTo(message []byte, control *ipv6.ControlMessage, to net.Addr) (int, error) {
-	if to.String() == l.unreachable {
+func (l *lan6) WriteBatch(messages []ipv6.Message, flags int) (int, error) {
+	if len(messages) != 1 || flags != unix.MSG_DONTWAIT {
+		return 0, errors.New("the router could have to wait")
+	}
+	message := messages[0]
+	if message.Addr.String() == l.unreachable {
 		return 0, errors.New("a problem")
+	}
+	var control ipv6.ControlMessage
+	if err := control.Parse(message.OOB); err != nil {
+		return 0, err
 	}
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
+	// Parse is made for the receiver, so it calls the address of the router the destination.
 	l.sent = append(l.sent, fmt.Sprintf("%v: to %s from %s at %d with the hop limit %d, valid for %d s", time.Since(l.start),
-		to, control.Src, control.IfIndex, control.HopLimit, binary.BigEndian.Uint16(message[6:])))
-	return len(message), nil
+		message.Addr, control.Dst, control.IfIndex, control.HopLimit, binary.BigEndian.Uint16(message.Buffers[0][6:])))
+	return 1, nil
 }
 
 // linkLocal returns the address of the router, which it only gets after a moment.

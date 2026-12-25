@@ -1,16 +1,21 @@
 package integration
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/blechschmidt/pallium/internal/dhcp"
 	"github.com/blechschmidt/pallium/internal/netns"
 	"github.com/blechschmidt/pallium/internal/network"
+	"github.com/blechschmidt/pallium/internal/relay"
 	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
@@ -21,6 +26,8 @@ func TestDHCP(t *testing.T) {
 	t.Run("router", testRouter)
 	t.Run("address_in_use", testAddressInUse)
 	t.Run("wrong_address", testWrongAddress)
+	t.Run("busy_server", testBusyServer)
+	t.Run("silent_machines", testSilentMachines)
 	t.Run("end", testDHCPEnd)
 	t.Run("errors", testDHCPErrors)
 }
@@ -217,6 +224,68 @@ DHCPACK of (10\.112\.108\.\d+) from 10\.112\.108\.1 .*
 bound to (10\.112\.108\.\d+) `)
 	if !want.MatchString(out) {
 		t.Errorf("got the output\n%s", out)
+	}
+}
+
+// testBusyServer checks that a machine gets an address although another one asks for others all the time, which do not
+// belong to anybody. The server has to find that out for each of them.
+func testBusyServer(t *testing.T) {
+	l := newLAN(t)
+	l.serve(t)
+	busy, other := l.newMachine(t), l.newMachine(t)
+	busy.shell(t, "ip link set eth0 up")
+	conn, err := network.End{Space: busy.set, Name: "eth0"}.ListenPacket("udp4", "0.0.0.0:68")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		request := make([]byte, 240)
+		request[0], request[1], request[2] = 1, 1, 6 // a message of a client with an Ethernet address
+		copy(request[28:], []byte{2, 0, 0, 0, 0, 1})
+		copy(request[236:], []byte{99, 130, 83, 99}) // The options follow.
+		for i := byte(0); ; i++ {
+			wanted := []byte{53, 1, 3, 50, 4, 10, 112, 108, 7 + i%2, 255}
+			if _, err := conn.WriteTo(append(request, wanted...), &net.UDPAddr{IP: net.IPv4bcast, Port: 67}); err != nil {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+	time.Sleep(3 * time.Second)
+	if got := other.ask(t, "10.112.108.12"); got != "10.112.108.12" {
+		t.Errorf("The other machine has got %q.", got)
+	}
+	select {
+	case <-ended:
+		t.Error("The first machine has not sent its messages.")
+	default:
+	}
+	conn.Close()
+	<-ended
+}
+
+// testSilentMachines checks that packets for machines that do not answer do not delay those for others.
+func testSilentMachines(t *testing.T) {
+	l := newLAN(t)
+	conn, err := l.link.Outer.ListenPacket("udp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	start, lost := time.Now(), 0
+	for i := range 3000 {
+		address := netip.AddrFrom4([4]byte{10, 112, 108, byte(12 + i%3)})
+		if err := relay.Send(conn.(*net.UDPConn), make([]byte, 1000), netip.AddrPortFrom(address, 9)); errors.Is(err, unix.EAGAIN) {
+			lost++
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The kernel looks for each machine for three seconds.
+	if duration := time.Since(start); lost == 0 || duration > 2*time.Second {
+		t.Errorf("Sending the packets has taken %v, and %d were lost.", duration, lost)
 	}
 }
 

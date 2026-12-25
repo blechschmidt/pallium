@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/blechschmidt/pallium/internal/relay"
 )
 
 func TestDestination(t *testing.T) {
@@ -115,11 +117,11 @@ func TestRejectionOf(t *testing.T) {
 func TestSockaddr(t *testing.T) {
 	for _, text := range []string{"192.0.2.1:53", "[2001:db8::1]:53"} {
 		address := netip.MustParseAddrPort(text)
-		if got := fromSockaddr(toSockaddr(address)); got != address {
+		if got := fromSockaddr(relay.Sockaddr(address)); got != address {
 			t.Errorf("got %s, want %s", got, address)
 		}
 	}
-	address := toSockaddr(netip.MustParseAddrPort("[fe80::1%7]:53"))
+	address := relay.Sockaddr(netip.MustParseAddrPort("[fe80::1%7]:53"))
 	if zone := address.(*unix.SockaddrInet6).ZoneId; zone != 7 {
 		t.Errorf("got the zone %d", zone)
 	}

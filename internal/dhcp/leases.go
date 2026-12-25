@@ -30,7 +30,9 @@ type lease struct {
 	client string
 	// user is the hardware address of this machine, if it is known.
 	user net.HardwareAddr
-	end  time.Time
+	// former is the client that has declined the address.
+	former string
+	end    time.Time
 }
 
 func newLeases(first, last netip.Addr) *leases {
@@ -117,7 +119,21 @@ func (l *leases) release(client string, now time.Time) {
 }
 
 // block makes sure that nobody gets an address, because a machine uses it without a lease. Only this machine can still
-// get one if it is known.
+// get one.
 func (l *leases) block(address netip.Addr, user net.HardwareAddr, now time.Time) {
 	l.used[address] = lease{user: user, end: now.Add(blockTime)}
+}
+
+// decline does the same if a client has noticed that another machine uses its address.
+func (l *leases) decline(client string, address netip.Addr, now time.Time) {
+	if l.has(client, address) {
+		l.used[address] = lease{former: client, end: now.Add(blockTime)}
+	}
+}
+
+// keep undoes decline for a client that uses its address nevertheless. Another machine has declined it on its behalf.
+func (l *leases) keep(client string, address netip.Addr) {
+	if existing := l.used[address]; existing.former == client {
+		l.assign(client, address, existing.end)
+	}
 }

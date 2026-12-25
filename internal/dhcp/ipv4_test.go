@@ -313,6 +313,38 @@ func TestDecline(t *testing.T) {
 	expect(t, exchange(t, s, testMessage{kind: request, machine: 3, requested: address}, start.Add(blockTime)), "5 "+address+" to "+address)
 }
 
+// TestForeignDecline checks that a machine keeps its address if another one declines it on its behalf.
+func TestForeignDecline(t *testing.T) {
+	const refused = "6 0.0.0.0 to 255.255.255.255"
+	s, _ := newTestServer()
+	address := connect(t, s, 1, start)
+	expect(t, exchange(t, s, testMessage{kind: decline, machine: 1, requested: address, server: "10.112.108.1"}, start), "")
+	expect(t, exchange(t, s, testMessage{kind: request, machine: 2, current: address}, start), refused)
+	expect(t, exchange(t, s, testMessage{kind: request, machine: 1, current: address}, start), "5 "+address+" to "+address)
+	expect(t, exchange(t, s, testMessage{kind: request, machine: 2, requested: address}, start.Add(blockTime)), refused)
+	expect(t, connect(t, s, 1, start.Add(blockTime)), address)
+}
+
+// TestProbes checks that a machine that asks for one address after the other does not keep the server busy.
+func TestProbes(t *testing.T) {
+	s, l := newTestServer()
+	addresses := []string{"10.112.108.7", "10.112.108.8"}
+	l.users[netip.MustParseAddr(addresses[1])] = hardwareOf(1)
+	var want []netip.Addr
+	for _, probed := range []time.Time{start, start.Add(probeInterval)} {
+		for i := range 10 {
+			for _, address := range addresses {
+				now := probed.Add(time.Duration(i) * probeInterval / 10)
+				expect(t, exchange(t, s, testMessage{kind: request, machine: 1, requested: address}, now), "5 "+address+" to "+address)
+			}
+		}
+		want = append(want, netip.MustParseAddr(addresses[0]), netip.MustParseAddr(addresses[1]))
+		if !slices.Equal(l.asked, want) {
+			t.Errorf("The server has asked for the addresses %v, want %v.", l.asked, want)
+		}
+	}
+}
+
 func TestInform(t *testing.T) {
 	s, l := newTestServer()
 	for address, answered := range map[string]bool{

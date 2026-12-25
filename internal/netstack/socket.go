@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"strconv"
 	"strings"
 	"syscall"
 
@@ -87,15 +86,6 @@ func networkOf(protocol string, address netip.Addr) string {
 	return protocol + "6"
 }
 
-// toSockaddr converts an address for a system call.
-func toSockaddr(address netip.AddrPort) unix.Sockaddr {
-	port := int(address.Port())
-	if address.Addr().Is4() {
-		return &unix.SockaddrInet4{Port: port, Addr: address.Addr().As4()}
-	}
-	return &unix.SockaddrInet6{Port: port, Addr: address.Addr().As16(), ZoneId: zoneID(address.Addr().Zone())}
-}
-
 // fromSockaddr converts the address of a peer. The zone of the result is missing.
 func fromSockaddr(address unix.Sockaddr) netip.AddrPort {
 	switch address := address.(type) {
@@ -105,10 +95,4 @@ func fromSockaddr(address unix.Sockaddr) netip.AddrPort {
 		return netip.AddrPortFrom(netip.AddrFrom16(address.Addr), uint16(address.Port))
 	}
 	return netip.AddrPort{}
-}
-
-// zoneID returns the number of a zone, which must be numeric.
-func zoneID(zone string) uint32 {
-	index, _ := strconv.ParseUint(zone, 10, 32)
-	return uint32(index)
 }

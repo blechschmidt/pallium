@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"syscall"
 	"testing"
 	"time"
 
@@ -52,8 +53,9 @@ func newListener(t *testing.T) *net.TCPListener {
 	return listener
 }
 
-// TestProxyLimit checks how many connections can exist at the same time.
-func TestProxyLimit(t *testing.T) {
+// dialEcho starts a server that sends everything back, and returns a function that opens a connection to it.
+func dialEcho(t *testing.T) func(context.Context) (*net.TCPConn, error) {
+	t.Helper()
 	server := newListener(t)
 	go func() {
 		for {
@@ -67,13 +69,44 @@ func TestProxyLimit(t *testing.T) {
 			}()
 		}
 	}()
+	return func(context.Context) (*net.TCPConn, error) {
+		return net.DialTCP("tcp", nil, server.Addr().(*net.TCPAddr))
+	}
+}
+
+// TestProxyTimeout checks that a client cannot occupy a connection forever.
+func TestProxyTimeout(t *testing.T) {
+	const timeout = 200 * time.Millisecond
+	listener, cleanup := newListener(t), &sysutil.Cleanup{}
+	defer cleanup.Run()
+	proxy := Proxy{Listener: listener, Dial: dialEcho(t), Limit: 1, Timeout: timeout, Log: slog.Default()}
+	Serve(listener, proxy.Serve, cleanup)
+	for range 2 {
+		start := time.Now()
+		conn, err := net.Dial("tcp", listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		conn.SetDeadline(start.Add(10 * time.Second))
+		conn.Write([]byte("x"))
+		if _, err := conn.Read(make([]byte, 1)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, syscall.ECONNRESET) || time.Since(start) < timeout {
+			t.Errorf("got the error %v after %v", err, time.Since(start))
+		}
+	}
+}
+
+// TestProxyLimit checks how many connections can exist at the same time.
+func TestProxyLimit(t *testing.T) {
+	dial := dialEcho(t)
 	for limit, count := range map[int]int{2: 2, 0: maxAttempts + 1} {
 		t.Run(fmt.Sprint(limit), func(t *testing.T) {
 			listener, cleanup := newListener(t), &sysutil.Cleanup{}
 			defer cleanup.Run()
-			proxy := Proxy{Listener: listener, Limit: limit, Log: slog.Default(), Dial: func(context.Context) (*net.TCPConn, error) {
-				return net.DialTCP("tcp", nil, server.Addr().(*net.TCPAddr))
-			}}
+			proxy := Proxy{Listener: listener, Dial: dial, Limit: limit, Log: slog.Default()}
 			Serve(listener, proxy.Serve, cleanup)
 
 			// open opens a connection. The result says whether the server gets what it sends.

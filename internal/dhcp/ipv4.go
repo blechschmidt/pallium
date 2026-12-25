@@ -19,6 +19,9 @@ const (
 	maxMessage = 1500
 	// probeTime is the time in which a machine has to say that it already uses an address.
 	probeTime = 500 * time.Millisecond
+	// probeInterval is the time for which the server relies on the result. Otherwise, a machine that asks for one address
+	// after the other would keep it so busy that nobody else gets an answer.
+	probeInterval = 30 * time.Second
 )
 
 var everybody = netip.AddrFrom4([4]byte{255, 255, 255, 255})
@@ -38,6 +41,8 @@ type server4 struct {
 	dns       []netip.Addr
 	neighbors neighbors
 	leases    *leases
+	// probed says when no other machine has used an address.
+	probed map[netip.Addr]time.Time
 	// exhausted says that the user knows already that there are not enough addresses.
 	exhausted bool
 }
@@ -47,14 +52,15 @@ func newServer4(prefix netip.Prefix, dns []netip.Addr, neighbors neighbors) *ser
 		network: prefix, address: network.OuterAddress(prefix), dns: dns, neighbors: neighbors,
 		// The host has the address before the first one, and the last one of the network is for broadcasts.
 		leases: newLeases(network.InnerAddress(prefix).Next(), netaddr.Last(prefix).Prev()),
+		probed: make(map[netip.Addr]time.Time),
 	}
 }
 
 // serve answers the messages that arrive at a socket until the context is cancelled.
-func (s *server4) serve(ctx context.Context, conn net.PacketConn) {
+func (s *server4) serve(ctx context.Context, conn *net.UDPConn) {
 	buffer := make([]byte, maxMessage)
 	for {
-		size, _, err := conn.ReadFrom(buffer)
+		size, err := conn.Read(buffer)
 		if ctx.Err() != nil {
 			return
 		}
@@ -71,7 +77,7 @@ func (s *server4) serve(ctx context.Context, conn net.PacketConn) {
 		if answer == nil {
 			continue
 		}
-		if _, err := conn.WriteTo(answer, &net.UDPAddr{IP: to.AsSlice(), Port: clientPort}); err != nil {
+		if err := relay.Send(conn, answer, netip.AddrPortFrom(to, clientPort)); err != nil {
 			slog.Debug("cannot send a DHCP message", "to", to, "error", err)
 		}
 	}
@@ -105,6 +111,7 @@ func (s *server4) handle(data []byte, now time.Time) (answer []byte, to netip.Ad
 		address := m.requested
 		if !address.IsValid() { // The client extends its lease.
 			address = m.current
+			s.leases.keep(m.client(), address)
 		}
 		if !s.isAvailable(m, address, now) {
 			slog.Debug("a machine at the bridge wants an address that is not available", "machine", m.hardware.String(), "address", address)
@@ -114,9 +121,7 @@ func (s *server4) handle(data []byte, now time.Time) (answer []byte, to netip.Ad
 		slog.Debug("a machine at the bridge has got an address", "machine", m.hardware.String(), "address", address)
 		return s.assignment(m, acknowledge, address), s.destination(m, address), nil
 	case decline:
-		if s.leases.has(m.client(), m.requested) {
-			s.leases.block(m.requested, nil, now)
-		}
+		s.leases.decline(m.client(), m.requested, now)
 	case release:
 		s.leases.release(m.client(), now)
 	case inform:
@@ -146,7 +151,7 @@ func (s *server4) isAvailable(m clientMessage, address netip.Addr, now time.Time
 	if !s.leases.isAvailable(m.client(), m.hardware, address, now) {
 		return false
 	}
-	if s.leases.has(m.client(), address) {
+	if s.leases.has(m.client(), address) || now.Sub(s.probed[address]) < probeInterval {
 		return true
 	}
 	user, err := s.neighbors.FindNeighbor(address, probeTime)
@@ -155,6 +160,7 @@ func (s *server4) isAvailable(m clientMessage, address netip.Addr, now time.Time
 		return true
 	}
 	if user == nil || bytes.Equal(user, m.hardware) {
+		s.probed[address] = now
 		return true
 	}
 	slog.Debug("a machine at the bridge uses an address without a lease", "machine", user.String(), "address", address)

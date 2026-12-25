@@ -78,7 +78,7 @@ func (c Config) startIPv4(link *network.Interface, prefix netip.Prefix, dns []ne
 		return err
 	}
 	server := newServer4(prefix, dns, link)
-	relay.Serve(conn, func(ctx context.Context) { server.serve(ctx, conn) }, cleanup)
+	relay.Serve(conn, func(ctx context.Context) { server.serve(ctx, conn.(*net.UDPConn)) }, cleanup)
 	return nil
 }
 
@@ -87,7 +87,7 @@ func (c Config) startIPv6(link *network.Interface, prefix netip.Prefix, dns []ne
 	if err != nil {
 		return err
 	}
-	server, err := newServer6(link, conn, dns)
+	server, err := newServer6(link, conn.(*net.UDPConn), dns)
 	if err != nil {
 		conn.Close()
 		return err

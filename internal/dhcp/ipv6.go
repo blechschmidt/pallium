@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"golang.org/x/net/ipv6"
+	"golang.org/x/sys/unix"
 
 	"github.com/blechschmidt/pallium/internal/network"
 	"github.com/blechschmidt/pallium/internal/relay"
@@ -68,7 +69,7 @@ var errNoLinkLocal = errors.New("the bridge has no link-local address yet")
 // routerConn is the socket of a router. It is implemented by [ipv6.PacketConn].
 type routerConn interface {
 	ReadFrom(message []byte) (size int, control *ipv6.ControlMessage, from net.Addr, err error)
-	WriteTo(message []byte, control *ipv6.ControlMessage, to net.Addr) (size int, err error)
+	WriteBatch(messages []ipv6.Message, flags int) (count int, err error)
 }
 
 // router announces itself as the gateway for IPv6. The machines choose their addresses themselves.
@@ -187,7 +188,9 @@ func (r *router) send(to netip.Addr, end bool) error {
 		return errNoLinkLocal
 	}
 	control := &ipv6.ControlMessage{HopLimit: ownHopLimit, Src: from.AsSlice(), IfIndex: r.link.Index}
-	_, err = r.conn.WriteTo(r.advertisement(end), control, &net.IPAddr{IP: to.AsSlice()})
+	_, err = r.conn.WriteBatch([]ipv6.Message{{
+		Buffers: [][]byte{r.advertisement(end)}, OOB: control.Marshal(), Addr: &net.IPAddr{IP: to.AsSlice()},
+	}}, unix.MSG_DONTWAIT) // It must not wait, see relay.Send.
 	return err
 }
 
