@@ -43,7 +43,6 @@ func checkSupport(c config.Config, root bool) error {
 			}
 		}
 	}
-	missing(network.Property("port_forwarding"), len(c.Network.PortForwarding.Local) > 0)
 
 	sandbox := at.Property("sandbox")
 	missing(sandbox.Property("virtuser"), c.Sandbox.VirtualUser != nil)

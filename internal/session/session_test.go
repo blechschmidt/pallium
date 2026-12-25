@@ -63,10 +63,7 @@ func TestCheckSupport(t *testing.T) {
 		"chain": {document: `{"chain": [{"type": "dummy", "dns": ["1.1.1.1", "tcp://1.1.1.1"]}, {"type": "tor"}]}`, root: true, want: []string{
 			"network.chain[0].dns[1]: is not supported yet", `network.chain[1]: the hop type "tor" is not supported yet`,
 		}},
-		"port forwarding": {
-			document: `{"network": {"port_forwarding": {"local": ["tcp://127.0.0.1:1:127.0.0.1:2"]}}}`,
-			want:     []string{"network.port_forwarding: is not supported yet"},
-		},
+		"port forwarding": {document: `{"network": {"port_forwarding": {"local": ["tcp://127.0.0.1:1:127.0.0.1:2"]}}}`},
 		"sandbox": {
 			document: `{"sandbox": {"virtuser": "a", "paths": {}, "gui": true, "audio": true, "gvisor": true, "unpriv_user_ns": false}}`,
 			want: []string{

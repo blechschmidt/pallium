@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/blechschmidt/pallium/internal/config"
+	"github.com/blechschmidt/pallium/internal/forward"
 	"github.com/blechschmidt/pallium/internal/hops"
 	"github.com/blechschmidt/pallium/internal/ipc"
 	"github.com/blechschmidt/pallium/internal/logging"
@@ -104,6 +105,10 @@ func runSession(ctx context.Context, end context.CancelCauseFunc, p plan, resour
 		end: end, cleanup: &resources.Cleanup,
 	}
 	if err := c.connect(ctx); err != nil {
+		return err
+	}
+	last := c.sets[len(c.sets)-1]
+	if err := forward.Start(p.Config.Network.PortForwarding.Local, last, &resources.Cleanup); err != nil {
 		return err
 	}
 	ready.set(c.sets)
