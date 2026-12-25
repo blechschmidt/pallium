@@ -1,8 +1,8 @@
 // Package pallium is the public Go API of pallium. It is meant for programs that start sessions and run commands
 // inside them.
 //
-// A [Profile] describes a session. It comes from a file, from a JSON document or from a [Config]. The API cannot start
-// sessions yet.
+// A [Profile] describes a session. It comes from a file, from a JSON document or from a [Config]. [Profile.Start] starts
+// a [Session], in which [Session.Command] runs programs. The main function has to call [Init] first.
 package pallium
 
 import (

@@ -1,6 +1,7 @@
 package pallium_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -11,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blechschmidt/pallium/internal/session"
+	"github.com/blechschmidt/pallium/internal/sysutil"
 	"github.com/blechschmidt/pallium/pkg/pallium"
 )
 
@@ -131,6 +134,66 @@ func TestNewProfile(t *testing.T) {
 	}
 }
 
+func TestListProfiles(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root has other directories, which the test would have to change")
+	}
+	home, runtimeDir := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+	if err := os.Chmod(runtimeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	expect := func(t *testing.T, want ...pallium.NamedProfile) {
+		t.Helper()
+		if got, err := pallium.ListProfiles(t.Context()); err != nil || len(got) != len(want) || len(want) > 0 && !reflect.DeepEqual(got, want) {
+			t.Errorf("got the profiles %+v (%v), want %+v", got, err, want)
+		}
+	}
+	expect(t)
+
+	directory := filepath.Join(home, ".config/pallium/profiles")
+	if err := os.MkdirAll(directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"tor.json": `{"chain": [{"type": "tor"}]}`, "broken.json": "{", "notes.txt": "{}"} {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	broken := pallium.NamedProfile{Name: "broken", Path: filepath.Join(directory, "broken.json")}
+	tor := pallium.NamedProfile{Name: "tor", Path: filepath.Join(directory, "tor.json")}
+	expect(t, broken, tor)
+
+	t.Run("running", func(t *testing.T) {
+		// The supervisor of a session has locked this file.
+		sessions := session.NewProfileDir(filepath.Join(runtimeDir, "pallium"), "file://"+tor.Path)
+		for _, index := range []int{2, 0} {
+			path := filepath.Join(string(sessions.Session(index)), "lock")
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			lock, err := sysutil.OpenLocked(t.Context(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+		}
+		tor.Sessions = []int{0, 2}
+		expect(t, broken, tor)
+		profile, err := pallium.LoadProfile(tor.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := profile.Sessions(t.Context()); err != nil || !reflect.DeepEqual(got, tor.Sessions) {
+			t.Errorf("got the sessions %v (%v)", got, err)
+		}
+		if _, err := profile.Session(t.Context(), 1); !errors.Is(err, pallium.ErrNotFound) {
+			t.Errorf("got the error %v for a session that does not exist", err)
+		}
+	})
+}
+
 func ExampleNewProfile() {
 	profile, err := pallium.NewProfile(pallium.Config{
 		Network: pallium.Network{Chain: []pallium.Hop{
@@ -160,4 +223,26 @@ func ExampleParseProfile() {
 	// invalid profile:
 	//   chain[0].timeout: must be a number of seconds, not a string
 	//   run.command: must be a string or an array of strings, not a number
+}
+
+// The program starts a session, in which curl uses the Tor network.
+func ExampleProfile_Start() {
+	pallium.Init() // has to be the first call in the main function
+
+	ctx := context.Background()
+	profile, err := pallium.ParseProfile([]byte(`{"chain": [{"type": "tor"}]}`))
+	if err != nil {
+		log.Fatal(err)
+	}
+	session, err := profile.Start(ctx, pallium.SessionOptions{})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer session.Stop()
+	output, err := session.Command(ctx, "curl", "https://check.torproject.org/api/ip").Output()
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	fmt.Printf("%s\n", output)
 }
