@@ -43,9 +43,11 @@ func (c palliumClient) commandInEmptyRoot(args []string) *exec.Cmd {
 		enter = append(enter, "--setuid="+c.account.Uid, "--setgid="+c.account.Gid)
 	}
 	cmd := c.lab.Client.Command(context.Background(), "nsenter", append(append(enter, "--", "/bin/pallium"), args...)...)
+	cmd.Env = os.Environ()
 	if c.account != nil {
 		cmd.Env = c.lab.Client.CommandAs(context.Background(), c.account, "pallium").Env
 	}
+	cmd.Env = append(cmd.Env, "SHELL=/bin/sh") // The usual shell of the user is missing.
 	return cmd
 }
 
