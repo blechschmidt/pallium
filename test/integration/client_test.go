@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,23 +21,57 @@ import (
 	"github.com/blechschmidt/pallium/test/services"
 )
 
-// The following tests run the program pallium as root on the client of a lab.
+// The following tests run the program pallium on the client of a lab, as root and as an ordinary user.
 
 // palliumClient is the client of a lab.
 type palliumClient struct {
 	host
 	lab *services.Lab
+	// account is the user who runs pallium. If it is nil, this is root.
+	account *user.User
+	// logLevel is the value of the option --loglevel. By default, there are no warnings.
+	logLevel string
 }
 
+// newPalliumClient starts a lab. The user of the client is root.
 func newPalliumClient(t *testing.T, names ...services.Service) palliumClient {
 	t.Helper()
 	lab := services.Start(t, names...)
-	return palliumClient{clientOf(lab), lab}
+	return palliumClient{host: clientOf(lab), lab: lab}
 }
 
-// command returns a command that runs pallium without its warnings.
+// asTester returns the same client for the user tester, who has no root privileges.
+func (c palliumClient) asTester(t *testing.T) palliumClient {
+	t.Helper()
+	c.account = testerAccount(t)
+	return c
+}
+
+// forEachUser runs a test as root and as an ordinary user, whose sessions use a network stack in user space.
+func (c palliumClient) forEachUser(t *testing.T, test func(*testing.T, palliumClient)) {
+	t.Helper()
+	t.Run("root", func(t *testing.T) { test(t, c) })
+	t.Run("tester", func(t *testing.T) { test(t, c.asTester(t)) })
+}
+
+// command returns a command that runs pallium.
 func (c palliumClient) command(args ...string) *exec.Cmd {
-	return c.lab.Client.Command(context.Background(), "pallium", append([]string{"--loglevel", "ERROR"}, args...)...)
+	args = append([]string{"--loglevel", cmp.Or(c.logLevel, "ERROR")}, args...)
+	if c.account == nil {
+		return c.lab.Client.Command(context.Background(), "pallium", args...)
+	}
+	cmd := c.lab.Client.CommandAs(context.Background(), c.account, "pallium", args...)
+	cmd.Dir = c.account.HomeDir
+	return cmd
+}
+
+// sessions returns the directory with the state of the sessions.
+func (c palliumClient) sessions(t *testing.T) string {
+	t.Helper()
+	if c.account == nil {
+		return runtimeDir(t)
+	}
+	return filepath.Join("/run/user", c.account.Uid, "pallium")
 }
 
 // pallium runs pallium without input until its end.
@@ -45,11 +80,24 @@ func (c palliumClient) pallium(t *testing.T, args ...string) outcome {
 	return runCommand(t, c.command(args...), "")
 }
 
+// ownDir returns a temporary directory that belongs to the user.
+func (c palliumClient) ownDir(t *testing.T) string {
+	t.Helper()
+	directory := sharedDir(t)
+	if c.account != nil {
+		owner := lookupTester(t)
+		if err := os.Chown(directory, int(owner.Uid), int(owner.Gid)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return directory
+}
+
 // newProfile creates a profile with the given properties of the network, and returns its path. The command writes "ready"
 // and waits.
 func newProfile(t *testing.T, network string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "profile.json")
+	path := filepath.Join(sharedDir(t), "profile.json")
 	writeFile(t, path, `{"network": `+network+`, "run": {"command": "echo ready; exec sleep 1120"}}`)
 	return path
 }
@@ -82,10 +130,16 @@ func (s clientSession) exec(t *testing.T, namespace int, script string, args ...
 	return strings.TrimSpace(got.stdout)
 }
 
+// state returns the state of the session.
+func (s clientSession) state(t *testing.T) sessionState {
+	t.Helper()
+	return stateIn(t, s.client.sessions(t), s.profile, 0)
+}
+
 // host returns one of the network namespaces of the session as a host.
 func (s clientSession) host(t *testing.T, index int) host {
 	t.Helper()
-	path := stateOf(t, s.profile, 0).Chain[index].Netns.FD
+	path := s.state(t).Chain[index].Netns.FD
 	return host{networkNamespace(path), func(t *testing.T, script string) string {
 		t.Helper()
 		return s.exec(t, index, script)
@@ -129,20 +183,25 @@ func (n networkNamespace) Do(f func() error) error {
 func (s clientSession) useTunnel(t *testing.T) {
 	t.Helper()
 	server := s.client.lab.WireGuard
+	config, err := os.ReadFile(server.ConfigFile) // Only root can read it.
+	if err != nil {
+		t.Fatal(err)
+	}
 	s.exec(t, 0, `
 		ip route add "$1" via $(ip -4 route show default | cut -d ' ' -f 3)
 		ip -4 route delete default; ip -6 route delete default
 		ip link add tunnel type wireguard
-		wg-quick strip "$2" | wg setconf tunnel /dev/stdin
-		for address in $(sed -n 's/^Address = //p' "$2" | tr -d ,); do ip address add "$address" dev tunnel; done
+		echo "$2" | grep -vE '^(Address|DNS|MTU) = ' | wg setconf tunnel /dev/stdin
+		for address in $(echo "$2" | sed -n 's/^Address = //p' | tr -d ,); do ip address add "$address" dev tunnel; done
 		ip link set tunnel up; ip -4 route add default dev tunnel; ip -6 route add default dev tunnel`,
-		server.IPv4.String(), server.ConfigFile)
+		server.IPv4.String(), string(config))
 }
 
 // TestNoChain checks sessions without any hop. If it fails, most of the other tests fail as well.
-func TestNoChain(t *testing.T) {
-	c := newPalliumClient(t)
-	profile := filepath.Join(t.TempDir(), "empty.json")
+func TestNoChain(t *testing.T) { newPalliumClient(t).forEachUser(t, testNoChain) }
+
+func testNoChain(t *testing.T, c palliumClient) {
+	profile := filepath.Join(sharedDir(t), "empty.json")
 	writeFile(t, profile, "{}")
 	fetch := func(t *testing.T, url string, want netip.Addr) {
 		t.Helper()
@@ -171,43 +230,56 @@ func TestNoChain(t *testing.T) {
 				own = append(own, strings.SplitN(namespace, ":", 2)[0])
 			}
 		}
-		if got := strings.Join(own, " "); got != "ipc mnt net pid uts" {
-			t.Errorf("the session has its own namespaces of the types %s", got)
+		want := "ipc mnt net pid uts"
+		if c.account != nil {
+			want = "ipc mnt net pid user uts"
+		}
+		if got := strings.Join(own, " "); got != want {
+			t.Errorf("the session has its own namespaces of the types %s, want %s", got, want)
 		}
 		s := c.start(t, "{}")
-		if hops := stateOf(t, s.profile, 0).Chain; len(hops) != 1 {
+		if hops := s.state(t).Chain; len(hops) != 1 {
 			t.Errorf("the session has %d sets of namespaces", len(hops))
 		}
 	})
 }
 
-func TestChain(t *testing.T) {
-	c := newPalliumClient(t)
+func TestChain(t *testing.T) { newPalliumClient(t).forEachUser(t, testChain) }
 
+func testChain(t *testing.T, c palliumClient) {
 	t.Run("dummy", func(t *testing.T) {
 		c.expectRestored(t)
-		// Every hop is a router on the way to the web server, whose answer needs exactly as many steps.
+		// Every hop is a router on the way to the web server. The host is one as well, unless a network stack in user space
+		// connects the first hop.
 		for network, hops := range map[string]int{
 			`{"chain": [{"type": "dummy"}]}`:                                       1,
 			`{"chain": [{"type": "dummy"}, {"type": "dummy"}, {"type": "dummy"}]}`: 3,
 		} {
 			s := c.start(t, network)
-			if got := len(stateOf(t, s.profile, 0).Chain); got != hops {
+			if got := len(s.state(t).Chain); got != hops {
 				t.Errorf("%s: the session has %d sets of namespaces", network, got)
 			}
 			for index := range hops {
 				s.host(t, index).expectSeenAs(t, public4, c.lab.Client.IPv4)
 				s.host(t, index).expectSeenAs(t, public6, c.lab.Client.IPv6)
-				var routers []string
-				for ttl := 1; ttl <= index+1; ttl++ {
-					out := s.exec(t, index, `ping -n -c 1 -W 20 -t "$1" "$2" | sed -n 's/^From \([^ ]*\) .*Time to live exceeded/\1/p'`, fmt.Sprint(ttl), public4)
-					routers = append(routers, out)
-				}
-				var want []string
+				var routers, want []string
 				for previous := index - 1; previous >= 0; previous-- {
 					want = append(want, s.exec(t, previous, "ip -4 -oneline address show next | tr -s ' ' | cut -d ' ' -f 4 | cut -d / -f 1"))
 				}
-				want = append(want, c.shell(t, "ip -4 -oneline address show pallium0 | tr -s ' ' | cut -d ' ' -f 4 | cut -d / -f 1"))
+				if c.account == nil {
+					want = append(want, c.shell(t, "ip -4 -oneline address show pallium0 | tr -s ' ' | cut -d ' ' -f 4 | cut -d / -f 1"))
+				}
+				mtu := "1500"
+				if c.account != nil {
+					mtu = "65520" // The packets never leave the host.
+				}
+				if out := s.exec(t, index, "ip -oneline link show previous"); !strings.Contains(out, " mtu "+mtu+" ") {
+					t.Errorf("%s: want an interface with the MTU %s in namespace %d: %s", network, mtu, index, out)
+				}
+				for ttl := 1; ttl <= len(want); ttl++ {
+					out := s.exec(t, index, `ping -n -c 1 -W 20 -t "$1" "$2" | sed -n 's/^From \([^ ]*\) .*Time to live exceeded/\1/p'`, fmt.Sprint(ttl), public4)
+					routers = append(routers, out)
+				}
 				if !slices.Equal(routers, want) {
 					t.Errorf("%s: the packets of namespace %d take the way %v, want %v", network, index, routers, want)
 				}
@@ -237,13 +309,15 @@ func TestChain(t *testing.T) {
 }
 
 // TestEtc checks that changes in /etc have no effect outside of the namespaces of a hop.
-func TestEtc(t *testing.T) {
-	c := newPalliumClient(t)
+func TestEtc(t *testing.T) { newPalliumClient(t).forEachUser(t, testEtc) }
+
+func testEtc(t *testing.T, c palliumClient) {
 	const script = "cat /etc/resolv.conf /etc/hosts; ls /etc | wc -l"
 	before := c.shell(t, script)
 	s := c.start(t, `{"chain": [{"type": "dummy"}, {"type": "dummy"}]}`)
 	first := s.exec(t, 0, script)
-	s.exec(t, 1, "echo changed > /etc/resolv.conf; echo changed >> /etc/hosts; touch /etc/new-file")
+	s.exec(t, 1, `echo changed > /etc/resolv.conf; touch /etc/new-file
+		(cat /etc/hosts; echo changed) > /etc/hosts.new; mv /etc/hosts.new /etc/hosts`)
 	if got := s.exec(t, 1, script); got == before || !strings.HasPrefix(got, "changed\n") {
 		t.Errorf("the changes have no effect: %q", got)
 	}
@@ -257,8 +331,9 @@ func TestEtc(t *testing.T) {
 }
 
 // TestRoutes restricts the networks that a program can reach.
-func TestRoutes(t *testing.T) {
-	c := newPalliumClient(t)
+func TestRoutes(t *testing.T) { newPalliumClient(t).forEachUser(t, testRoutes) }
+
+func testRoutes(t *testing.T, c palliumClient) {
 	s := c.start(t, `{"chain": [{"type": "dummy"}, {"type": "dummy"}], "routes": ["1.0.0.0/8", "2001:db8:192::/64"]}`)
 	last := s.host(t, 1)
 	last.expectSeenAs(t, public4, c.lab.Client.IPv4)
@@ -319,6 +394,16 @@ func TestProfileBridge(t *testing.T) {
 			c.expectSeenAs(t, server, want)
 		}
 	})
+	run("force_slirp", func(t *testing.T) {
+		// The network stack is a program of the host, but its own traffic must not return to the session.
+		s := c.start(t, `{
+			"chain": [{"type": "dummy", "dns": ["`+public4+`"]}], "force_slirp": true,
+			"bridge": {"routes": ["0.0.0.0/0", "::/0"], "reserved_bypass": false}
+		}`)
+		s.useTunnel(t)
+		c.expectSeenAs(t, public4, tunnel.IPv4)
+		c.expectSeenAs(t, public6, tunnel.IPv6)
+	})
 	run("dhcp", func(t *testing.T) {
 		s := start(t, `"name": "vpn", "dhcp": true`)
 		m := newMachine(t)
@@ -364,20 +449,13 @@ func TestProfileBridge(t *testing.T) {
 			for _, args := range [][]string{{"run", profile}, {"exec", "--one-shot", profile, "true"}} {
 				c.pallium(t, args...).expect(t, 1, "", "Error: "+want+"\n")
 			}
-			if state := stateFiles(t); len(state) > 0 {
-				t.Errorf("%s: these files remain: %v", network, state)
-			}
+			c.expectNoSession(t)
 		}
 	})
 
 	t.Run("requires_root", func(t *testing.T) {
-		account, err := user.Lookup("tester")
-		if err != nil {
-			t.Fatal(err)
-		}
-		cmd := c.lab.Client.CommandAs(context.Background(), account, "pallium", "exec", `{"network": {"bridge": {}, "outbound_interface": "eth0"}}`, "true")
-		runCommand(t, cmd, "").expect(t, 1, "",
-			"Error: invalid profile:\n  network.bridge: requires root privileges\n  network.outbound_interface: requires root privileges\n")
+		c.asTester(t).pallium(t, "exec", `{"network": {"bridge": {}}}`, "true").expect(t, 1, "",
+			"Error: invalid profile: network.bridge: requires root privileges\n")
 	})
 
 	// The next session cleans up after one that has been killed.
@@ -387,7 +465,7 @@ func TestProfileBridge(t *testing.T) {
 		before := c.networkState(t)
 		s := start(t, `"routes": ["0.0.0.0/0", "::/0"], "eth_bridge": {"devices": ["tap0"]}`)
 		c.expectSeenAs(t, public4, tunnel.IPv4)
-		kill(t, stateOf(t, s.profile, 0).PID, syscall.SIGKILL)
+		kill(t, s.state(t).PID, syscall.SIGKILL)
 		if status := s.wait(); status != 1 {
 			t.Errorf("got the status %d after the end of the supervisor", status)
 		}
@@ -401,22 +479,27 @@ func TestProfileBridge(t *testing.T) {
 	})
 }
 
-// stateFiles returns the files of the sessions of the current user.
-func stateFiles(t *testing.T) []string {
+// expectNoSession checks that the user has no session, not even its files.
+func (c palliumClient) expectNoSession(t *testing.T) {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(runtimeDir(t), "profile_*"))
-	if err != nil {
-		t.Fatal(err)
+	if paths, err := filepath.Glob(filepath.Join(c.sessions(t), "profile_*")); err != nil || len(paths) > 0 {
+		t.Errorf("these files remain: %v (%v)", paths, err)
 	}
-	return paths
 }
 
 // TestDebugCapture records the packets of a session.
-func TestDebugCapture(t *testing.T) {
-	c := newPalliumClient(t)
+func TestDebugCapture(t *testing.T) { newPalliumClient(t).forEachUser(t, testDebugCapture) }
+
+func testDebugCapture(t *testing.T, c palliumClient) {
 	c.expectRestored(t)
-	const network = `{"chain": [{"type": "dummy"}, {"type": "dummy"}], "bridge": {"name": "vpn"}}`
-	profile, directory := filepath.Join(t.TempDir(), "profile.json"), filepath.Join(t.TempDir(), "packets")
+	network := `{"chain": [{"type": "dummy"}, {"type": "dummy"}], "bridge": {"name": "vpn"}}`
+	want := []string{"0-next.pcap", "0-previous.pcap", "1-bridge.pcap", "1-previous.pcap", "host-pallium0.pcap", "host-vpn.pcap"}
+	if c.account != nil {
+		// Nothing changes on the host, so there are no further interfaces.
+		network = `{"chain": [{"type": "dummy"}, {"type": "dummy"}]}`
+		want = []string{"0-next.pcap", "0-previous.pcap", "1-previous.pcap"}
+	}
+	profile, directory := filepath.Join(sharedDir(t), "profile.json"), filepath.Join(c.ownDir(t), "packets")
 	command, err := json.Marshal([]string{"curl", "-sS", "--max-time", "20", "-w", "\n", "http://" + public4})
 	if err != nil {
 		t.Fatal(err)
@@ -433,7 +516,6 @@ func TestDebugCapture(t *testing.T) {
 	for _, entry := range entries {
 		names = append(names, entry.Name())
 	}
-	want := []string{"0-next.pcap", "0-previous.pcap", "1-bridge.pcap", "1-previous.pcap", "host-pallium0.pcap", "host-vpn.pcap"}
 	if !slices.Equal(names, want) {
 		t.Errorf("got the files %q, want %q", names, want)
 	}

@@ -485,10 +485,16 @@ type sessionState struct {
 	} `json:"chain"`
 }
 
-// stateOf returns the state of a session. The profile is the path of a file.
+// stateOf returns the state of a session of the current user. The profile is the path of a file.
 func stateOf(t *testing.T, profile string, index int) sessionState {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(runtimeDir(t), "profile_*", fmt.Sprint("session_", index), "state"))
+	return stateIn(t, runtimeDir(t), profile, index)
+}
+
+// stateIn returns the state of a session of the user with the given runtime directory.
+func stateIn(t *testing.T, directory, profile string, index int) sessionState {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(directory, "profile_*", fmt.Sprint("session_", index), "state"))
 	if err != nil {
 		t.Fatal(err)
 	}

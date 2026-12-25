@@ -64,13 +64,20 @@ func TestInternalCommands(t *testing.T) {
 	}
 }
 
-// lookupTester returns the unprivileged user of the virtual machine.
-func lookupTester(t *testing.T) *syscall.Credential {
+// testerAccount returns the unprivileged user of the virtual machine.
+func testerAccount(t *testing.T) *user.User {
 	t.Helper()
 	account, err := user.Lookup("tester")
 	if err != nil {
 		t.Fatal(err)
 	}
+	return account
+}
+
+// lookupTester returns the IDs of the unprivileged user.
+func lookupTester(t *testing.T) *syscall.Credential {
+	t.Helper()
+	account := testerAccount(t)
 	uid, err := strconv.ParseUint(account.Uid, 10, 32)
 	if err != nil {
 		t.Fatal(err)
@@ -80,6 +87,16 @@ func lookupTester(t *testing.T) *syscall.Credential {
 		t.Fatal(err)
 	}
 	return &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}
+}
+
+// sharedDir returns a temporary directory that all users can access, in contrast to that of t.TempDir.
+func sharedDir(t *testing.T) string {
+	t.Helper()
+	directory := t.TempDir()
+	if err := os.Chmod(filepath.Dir(directory), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return directory
 }
 
 // copyProgram copies a program from the PATH into a directory that all users can access, and returns the new path.
@@ -95,16 +112,7 @@ func copyProgram(t *testing.T, name string) string {
 	}
 	defer source.Close()
 
-	// The directory of t.TempDir belongs to root alone.
-	directory, err := os.MkdirTemp("", "program-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(directory) })
-	if err := os.Chmod(directory, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	target, err := os.Create(filepath.Join(directory, name))
+	target, err := os.Create(filepath.Join(sharedDir(t), name))
 	if err != nil {
 		t.Fatal(err)
 	}

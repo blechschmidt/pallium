@@ -107,7 +107,7 @@ help to write them:
 | `newTerminalUser` | Opens a terminal. The method `enter` presses keys, and `expect` waits for output. Wait for a prompt before you enter something. Otherwise, a shell can lose it. |
 | `stateOf` | Returns the process IDs and network namespaces of a session |
 | `newSessionCheck` | Compares the processes, namespaces, mounts, network interfaces and files before and after sessions |
-| `newPalliumClient` | Starts a [lab](#the-service-lab) with a client. Its method `start` starts a session with certain properties of the network, and `exec` runs programs in it. This requires root privileges. |
+| `newPalliumClient` | Starts a [lab](#the-service-lab) with a client. Its method `start` starts a session with certain properties of the network, and `exec` runs programs in it. The test requires root privileges, but the sessions do not: `forEachUser` runs a function as `root` and as `tester`. |
 
 `TestCleanup` ends sessions in all possible ways and checks that nothing is left of them. Extend it if pallium creates
 something new outside of its namespaces.
@@ -123,6 +123,7 @@ These functions help to test code that uses namespaces, see [`doc/architecture.m
 | `startChain` | Connects two sets of namespaces with each other and with a host, optionally with a WireGuard tunnel and a bridge |
 | `thisMachine`, `clientOf`, `newHost` | Return a host for `startChain`: the virtual machine itself, the client of a [lab](#the-service-lab), or a new set of namespaces |
 | `cable` | Connects two hosts with a pair of network interfaces that udev leaves alone |
+| `loopbackTest` | Sends packets through a link and checks that none of them reaches the loopback interface at its other end. Extend `TestHostLoopback` if something new connects sessions with the host. |
 | `host.expectRestored` | Checks at the end of the test that the interfaces, addresses, routes, firewall rules and network parameters of the host are the same as before |
 
 ## The service lab

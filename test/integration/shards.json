@@ -61,20 +61,26 @@
   },
   {
     "name": "network-root",
-    "description": "Firewall rules, links between namespaces, and what a session changes on the host, as root",
-    "tests": "^(TestNftRules|TestConnect|TestHasDefaultRoute|TestNetworkSetup|TestHostConfigurations)$",
+    "description": "Firewall rules, links between namespaces, port forwarding, and what a session changes on the host, as root",
+    "tests": "^(TestNftRules|TestConnect|TestHasDefaultRoute|TestNetworkSetup|TestHostConfigurations|TestPortForwarding)$",
     "user": "root"
   },
   {
     "name": "network-user",
-    "description": "Firewall rules and links between namespaces, without root privileges",
-    "tests": "^(TestNftRules|TestConnect|TestHasDefaultRoute)$",
+    "description": "Firewall rules, links between namespaces and port forwarding, without root privileges",
+    "tests": "^(TestNftRules|TestConnect|TestHasDefaultRoute|TestPortForwarding)$",
     "user": "tester"
   },
   {
     "name": "profiles-network",
-    "description": "Networks of profiles: no chain, dummy hops, DNS, routes, bridge and packet captures, as root",
+    "description": "Networks of profiles: no chain, dummy hops, DNS, routes, bridge and packet captures, for root and other users",
     "tests": "^(TestNoChain|TestChain|TestEtc|TestRoutes|TestProfileBridge|TestDebugCapture)$",
+    "user": "root"
+  },
+  {
+    "name": "slirp",
+    "description": "Network stacks in user space, and services that only the host can use, for root and other users",
+    "tests": "^(TestSlirp|TestHostLoopback)$",
     "user": "root"
   },
   {

@@ -10,7 +10,6 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -253,10 +252,7 @@ func testLabFiles(t *testing.T, lab *services.Lab) {
 
 // testLabUser checks that an ordinary user can work on the client as after a login. Many tests run pallium this way.
 func testLabUser(t *testing.T, lab *services.Lab) {
-	account, err := user.Lookup("tester")
-	if err != nil {
-		t.Fatal(err)
-	}
+	account := testerAccount(t)
 	asTester := func(args ...string) string {
 		t.Helper()
 		cmd := lab.Client.CommandAs(t.Context(), account, args[0], args[1:]...)

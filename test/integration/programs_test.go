@@ -116,6 +116,15 @@ func TestUnprivileged(t *testing.T) {
 		}
 	})
 
+	t.Run("ping", func(t *testing.T) {
+		// The program needs a raw socket or the permission of the kernel. Only the latter is possible here.
+		for _, address := range []string{"127.0.0.1", "::1", firstAddress} {
+			if out, status := run(t, start, netns.Program{Args: []string{"ping", "-c", "1", "-W", "20", address}, User: tester(t)}); status != 0 {
+				t.Errorf("got the status %d: %s", status, out)
+			}
+		}
+	})
+
 	t.Run("root of the set", func(t *testing.T) {
 		expectOutput(t, start, "id -u; id -g; ip link set dev "+linkName+" mtu 1400; mount -t tmpfs tmpfs /mnt; stat -f -c %T /mnt", "0\n0\ntmpfs")
 		// Root is only root of the set.
