@@ -2,23 +2,13 @@ package network
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"time"
 
 	"golang.org/x/sys/unix"
-)
-
-const (
-	// lockTimeout limits how long the cleanup waits for other sessions. Changes take less than a second.
-	lockTimeout = 30 * time.Second
-	// lockInterval is the time between two attempts to get a lock.
-	lockInterval = 10 * time.Millisecond
 )
 
 // sharedState is what the sessions on a host have to know about each other. It is in a file that exists as long as there
@@ -62,48 +52,6 @@ func writeState(file *os.File, state sharedState) error {
 		return err
 	}
 	return file.Truncate(int64(len(content)))
-}
-
-// openLocked opens a file, which it creates if necessary, and waits until it has an exclusive lock on it. Closing the
-// file removes the lock.
-func openLocked(ctx context.Context, path string) (*os.File, error) {
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	for {
-		locked, err := tryLock(file)
-		if locked {
-			return file, nil
-		}
-		if err == nil {
-			select {
-			case <-time.After(lockInterval):
-				continue
-			case <-ctx.Done():
-				err = fmt.Errorf("another process has locked %s: %w", path, context.Cause(ctx))
-			}
-		}
-		file.Close()
-		return nil, err
-	}
-}
-
-// tryLock tries to get an exclusive lock on a file. It returns false if another process has a lock.
-func tryLock(file *os.File) (bool, error) {
-	err := flock(file, unix.LOCK_EX|unix.LOCK_NB)
-	if errors.Is(err, unix.EWOULDBLOCK) {
-		return false, nil
-	}
-	return err == nil, err
-}
-
-func flock(file *os.File, operation int) error {
-	for {
-		if err := unix.Flock(int(file.Fd()), operation); err != unix.EINTR {
-			return os.NewSyscallError("flock", err)
-		}
-	}
 }
 
 // statePath returns the file for the state of the network namespace of the calling thread. Several of them can use the

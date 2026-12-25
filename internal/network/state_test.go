@@ -1,16 +1,10 @@
 package network
 
 import (
-	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
-	"time"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/blechschmidt/pallium/internal/nft"
 )
@@ -71,55 +65,5 @@ func TestState(t *testing.T) {
 		if err != nil || got.Forwarding == nil || got.Ports == nil || len(got.Forwarding)+len(got.Ports) > 0 {
 			t.Errorf("%q: got %+v (%v), want an empty state", incomplete, got, err)
 		}
-	}
-}
-
-func TestLock(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "lock")
-	first, err := openLocked(t.Context(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer first.Close()
-
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
-	if _, err := openLocked(ctx, path); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), path) {
-		t.Errorf("the lock of another process: got the error %v", err)
-	}
-
-	time.AfterFunc(50*time.Millisecond, func() { first.Close() })
-	second, err := openLocked(t.Context(), path)
-	if err != nil {
-		t.Fatalf("the lock has been released: %v", err)
-	}
-	second.Close()
-
-	link := path + "-link"
-	if err := os.Symlink(path, link); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := openLocked(t.Context(), link); !errors.Is(err, unix.ELOOP) {
-		t.Errorf("a symbolic link: got the error %v", err)
-	}
-}
-
-// TestSharedLock checks that the last user of a file finds out that there is no other one.
-func TestSharedLock(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state")
-	users := []*os.File{openState(t, path), openState(t, path)}
-	for i, user := range users {
-		if alone, err := tryLock(user); err != nil || alone != (i == 0) {
-			t.Errorf("user %d is alone: %t (%v)", i, alone, err)
-		}
-		if err := flock(user, unix.LOCK_SH); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for i, user := range users {
-		if alone, err := tryLock(user); err != nil || alone != (i == 1) {
-			t.Errorf("at the end, user %d is alone: %t (%v)", i, alone, err)
-		}
-		user.Close()
 	}
 }

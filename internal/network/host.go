@@ -51,7 +51,7 @@ func OpenHost(ctx context.Context, space Space, directory string) (_ *Host, err 
 		if _, err := h.cleanUp(ctx, handle); err != nil {
 			return err
 		}
-		return flock(h.file, unix.LOCK_SH)
+		return sysutil.LockShared(ctx, h.file)
 	})
 	if err != nil {
 		if h.file != nil {
@@ -77,7 +77,7 @@ func (h *Host) Close() error {
 // cleanUp removes what sessions that do not exist any more have left behind. If there is no other session, it also
 // restores the original state and returns true.
 func (h *Host) cleanUp(ctx context.Context, handle *netlink.Handle) (restored bool, err error) {
-	alone, err := tryLock(h.file)
+	alone, err := sysutil.TryLock(h.file)
 	if err != nil {
 		return false, err
 	}
@@ -92,8 +92,14 @@ func (h *Host) cleanUp(ctx context.Context, handle *netlink.Handle) (restored bo
 	return true, h.restore()
 }
 
-// removalTimeout limits how long a session waits for the end of those that have been killed.
-const removalTimeout = 5 * time.Second
+const (
+	// undoTimeout limits how long the cleanup waits for other sessions. Changes take less than a second.
+	undoTimeout = 30 * time.Second
+	// removalTimeout limits how long a session waits for the end of those that have been killed.
+	removalTimeout = 5 * time.Second
+	// removalInterval is the time between two checks whether they have ended.
+	removalInterval = 10 * time.Millisecond
+)
 
 // awaitRemoval waits until the interfaces of all sessions have disappeared. The kernel removes them in the background,
 // together with their namespaces. If this takes too long, awaitRemoval returns false. In this case, there may be sessions
@@ -117,7 +123,7 @@ func awaitRemoval(ctx context.Context, handle *netlink.Handle) (bool, error) {
 			return true, nil
 		}
 		select {
-		case <-time.After(lockInterval):
+		case <-time.After(removalInterval):
 		case <-timeout:
 			return false, nil
 		case <-ctx.Done():
@@ -142,7 +148,7 @@ func (h *Host) restore() error {
 
 // change calls a function in the network namespace of the host while no other session changes it.
 func (h *Host) change(ctx context.Context, f func(*netlink.Handle) error) error {
-	lock, err := openLocked(ctx, h.lock)
+	lock, err := sysutil.OpenLocked(ctx, h.lock)
 	if err != nil {
 		return err
 	}
@@ -152,7 +158,7 @@ func (h *Host) change(ctx context.Context, f func(*netlink.Handle) error) error 
 
 // undo is like change, but for the cleanup, which cannot be cancelled.
 func (h *Host) undo(f func(*netlink.Handle) error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), lockTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), undoTimeout)
 	defer cancel()
 	if err := h.change(ctx, f); err != nil {
 		return fmt.Errorf("cannot restore the network of the host: %w", err)
