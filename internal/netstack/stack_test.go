@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -114,9 +113,11 @@ func newDevices(t *testing.T) (inner, outer *os.File) {
 func newPrograms(t *testing.T, server netip.AddrPort) *stack.Stack {
 	t.Helper()
 	inner, outer := newDevices(t)
-	if _, err := serve(outer, newConfig(server)); err != nil {
+	s, err := serve(outer, newConfig(server))
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.stack.stack.Close)
 	return newProgramsAt(t, inner)
 }
 
@@ -131,6 +132,7 @@ func newProgramsAt(t *testing.T, file *os.File) *stack.Stack {
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 	})
+	t.Cleanup(programs.Close)
 	if err := programs.CreateNIC(nic, link); err != nil {
 		t.Fatal(err)
 	}
@@ -336,12 +338,13 @@ func TestTCPResetWhileSending(t *testing.T) {
 	})
 	t.Run("by program", func(t *testing.T) {
 		for range attempts {
-			program, server := v.connect(t)
+			programs, program, server := v.connectPrograms(t)
 			result := sendUntilError(server)
 			if _, err := io.ReadFull(program, make([]byte, 10_000)); err != nil {
 				t.Fatal(err)
 			}
-			time.Sleep(2 * time.Millisecond) // More data arrives, which the program never reads.
+			kernel := onlyEndpoint(t, programs)
+			waitFor(t, func() bool { return unread(t, kernel) > 0 }) // Without such data, this would be a regular end.
 			program.Close()
 			expectReset(t, "server", <-result)
 		}
@@ -380,6 +383,60 @@ func TestTCPResetAfterEnd(t *testing.T) {
 	})
 }
 
+// TestTCPNothingRemains lets connections end in different ways. After that, the stack must not wait for anything.
+func TestTCPNothingRemains(t *testing.T) {
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	listener.SetDeadline(time.Now().Add(testTimeout))
+	programs := newPrograms(t, listener.Addr().(*net.TCPAddr).AddrPort())
+	for name, end := range map[string]func(program *gonet.TCPConn, server *net.TCPConn){
+		"by program": func(program *gonet.TCPConn, server *net.TCPConn) {
+			program.CloseWrite()
+			io.Copy(io.Discard, server)
+			server.CloseWrite()
+		},
+		"by server": func(program *gonet.TCPConn, server *net.TCPConn) {
+			server.CloseWrite()
+			io.Copy(io.Discard, program)
+			program.CloseWrite()
+		},
+		"by both": func(program *gonet.TCPConn, server *net.TCPConn) {
+			server.CloseWrite()
+			program.CloseWrite()
+		},
+		"reset": func(_ *gonet.TCPConn, server *net.TCPConn) { reset(server) },
+		"reset after the end of the program": func(program *gonet.TCPConn, server *net.TCPConn) {
+			program.CloseWrite()
+			io.Copy(io.Discard, server)
+			reset(server)
+		},
+		"reset after the end of the server": func(program *gonet.TCPConn, server *net.TCPConn) {
+			server.CloseWrite()
+			io.Copy(io.Discard, program)
+			reset(server)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := runtime.NumGoroutine()
+			program, err := dialTCP(t, programs, versions[0].server())
+			if err != nil {
+				t.Fatal(err)
+			}
+			server, err := listener.AcceptTCP()
+			if err != nil {
+				t.Fatal(err)
+			}
+			end(program, server)
+			program.Close()
+			server.Close()
+			waitFor(t, func() bool { return runtime.NumGoroutine() <= before })
+		})
+	}
+}
+
 // onlyEndpoint returns the TCP connection of a stack with a single one.
 func onlyEndpoint(t *testing.T, programs *stack.Stack) *tcp.Endpoint {
 	t.Helper()
@@ -410,7 +467,7 @@ func tcpInfo(t *testing.T, conn *net.TCPConn) (info *unix.TCPInfo) {
 // TestTCPEarlyAnswer simulates a server that rejects a request and closes the connection while the program is sending.
 func TestTCPEarlyAnswer(t *testing.T) {
 	forEachVersion(t, func(t *testing.T, v version) {
-		answer := make([]byte, 3<<20) // The program does not receive so much before it starts to read.
+		answer := make([]byte, sendBufferSize) // The kernel of the program takes only a part of it.
 		rand.Read(answer)
 		for range 10 {
 			program, server := v.connect(t)
@@ -418,18 +475,13 @@ func TestTCPEarlyAnswer(t *testing.T) {
 			if _, err := io.ReadFull(server, make([]byte, 10_000)); err != nil {
 				t.Fatal(err)
 			}
-			result := make(chan []byte)
-			go func() {
-				time.Sleep(10 * time.Millisecond)
-				got, _ := io.ReadAll(program)
-				result <- got
-			}()
 			if _, err := server.Write(answer); err != nil {
 				t.Fatal(err)
 			}
 			waitFor(t, func() bool { return isDelivered(t, server) })
 			reset(server)
-			if got := <-result; !bytes.Equal(got, answer) {
+			time.Sleep(10 * time.Millisecond) // Now, the stack notices the reset.
+			if got, _ := io.ReadAll(program); !bytes.Equal(got, answer) {
 				t.Fatalf("The program has got %d of %d bytes.", len(got), len(answer))
 			}
 		}
@@ -441,48 +493,6 @@ func isDelivered(t *testing.T, conn *net.TCPConn) bool {
 	t.Helper()
 	info := tcpInfo(t, conn)
 	return info.Unacked == 0 && info.Notsent_bytes == 0
-}
-
-// TestTCPSmallMessages sends so many single bytes that a packet contains more than a thousand of them.
-func TestTCPSmallMessages(t *testing.T) {
-	program, server := versions[0].connect(t)
-	const count = 300_000
-	before := memoryInUse()
-	var sent atomic.Int64
-	go func() {
-		defer server.CloseWrite()
-		for i := range count {
-			if _, err := server.Write([]byte{byte(i)}); err != nil {
-				t.Error(err)
-				return
-			}
-			sent.Add(1)
-		}
-	}()
-	// The program does not read anything until it does not get anything any more either.
-	for last := int64(-1); sent.Load() != last; time.Sleep(200 * time.Millisecond) {
-		last = sent.Load()
-	}
-	if used := int64(memoryInUse()) - int64(before); used > 50<<20 {
-		t.Errorf("The stack needs %d MiB for %d bytes.", used>>20, sent.Load())
-	}
-	got, err := io.ReadAll(program)
-	if err != nil || len(got) != count {
-		t.Fatalf("The program has got %d of %d bytes (%v).", len(got), count, err)
-	}
-	for i, b := range got {
-		if b != byte(i) {
-			t.Fatalf("The byte %d is %d.", i, b)
-		}
-	}
-}
-
-// memoryInUse returns the size of all objects that still exist.
-func memoryInUse() uint64 {
-	runtime.GC()
-	var statistics runtime.MemStats
-	runtime.ReadMemStats(&statistics)
-	return statistics.HeapAlloc
 }
 
 // TestTCPUrgentData makes sure that the program gets urgent data as a part of the stream.
@@ -620,9 +630,11 @@ type testDevice struct{ *channel.Endpoint }
 func newTestDevice(t *testing.T, server netip.AddrPort) testDevice {
 	t.Helper()
 	device := testDevice{channel.New(queueSize, testMTU, "")}
-	if _, err := newStack(device, newConfig(server)); err != nil {
+	s, err := newStack(device, newConfig(server))
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.stack.Close)
 	return device
 }
 

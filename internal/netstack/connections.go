@@ -8,11 +8,9 @@ import (
 	"sync"
 	"time"
 
-	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
-	"gvisor.dev/gvisor/pkg/waiter"
 
 	"github.com/blechschmidt/pallium/internal/relay"
 )
@@ -108,20 +106,12 @@ func (c *connections) accept(request *tcp.ForwarderRequest, outside *relay.TCP) 
 	upload := c.uploads.Begin()
 	defer upload.End()
 	id := request.ID()
-	var events waiter.Queue
-	endpoint, err := request.CreateEndpoint(&events)
-	request.Complete(false)
+	stream, err := newInside(request)
 	c.end(id)
 	if err != nil { // The program does not wait any more.
 		slog.Debug("cannot accept a connection", "error", err)
 		outside.Reset()
 		return
 	}
-	// The kernel of a program can forget a connection without a packet, for example if the program has ended.
-	idle, interval := tcpip.KeepaliveIdleOption(relay.KeepAlive.Idle), tcpip.KeepaliveIntervalOption(relay.KeepAlive.Interval)
-	endpoint.SetSockOpt(&idle)
-	endpoint.SetSockOpt(&interval)
-	endpoint.SetSockOptInt(tcpip.KeepaliveCountOption, relay.KeepAlive.Count)
-	endpoint.SocketOptions().SetKeepAlive(true)
-	upload.Run(newInside(&events, endpoint), outside)
+	upload.Run(stream, outside)
 }

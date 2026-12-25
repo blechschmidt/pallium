@@ -31,30 +31,41 @@ var errInterrupted = errors.New("the connection has been interrupted")
 
 // inside is the connection between a program and the stack. It implements [relay.Stream].
 type inside struct {
-	endpoint tcpip.Endpoint
+	endpoint *tcp.Endpoint
 	// The channels receive something when it may be possible to continue.
 	readable, writable <-chan struct{}
 	pieces             int // the number of small pieces since the last check of the backlog
 
-	finished atomic.Bool // whether CloseWrite has been called
-	abort    sync.Once
+	finished atomic.Bool   // whether CloseWrite has been called
+	ending   sync.Once     // for the function end
 	closed   chan struct{} // closed by Reset and Close
-	release  func()        // closes this channel
 }
 
-func newInside(events *waiter.Queue, endpoint tcpip.Endpoint) *inside {
+// newInside establishes the connection that a program has requested.
+func newInside(request *tcp.ForwarderRequest) (*inside, error) {
+	var events waiter.Queue
+	created, err := request.CreateEndpoint(&events)
+	request.Complete(false)
+	if err != nil {
+		return nil, asError(err)
+	}
+	endpoint := created.(*tcp.Endpoint)
+	// The kernel of a program can forget a connection without a packet, for example if the program has ended.
+	idle, interval := tcpip.KeepaliveIdleOption(relay.KeepAlive.Idle), tcpip.KeepaliveIntervalOption(relay.KeepAlive.Interval)
+	endpoint.SetSockOpt(&idle)
+	endpoint.SetSockOpt(&interval)
+	endpoint.SetSockOptInt(tcpip.KeepaliveCountOption, relay.KeepAlive.Count)
+	endpoint.SocketOptions().SetKeepAlive(true)
+	endpoint.SocketOptions().SetSendBufferSize(sendBufferSize, true) // Otherwise, the stack would adapt the size.
 	register := func(mask waiter.EventMask) <-chan struct{} {
 		entry, channel := waiter.NewChannelEntry(mask | waiter.EventErr | waiter.EventHUp)
 		events.EventRegister(&entry)
 		return channel
 	}
-	c := &inside{
+	return &inside{
 		endpoint: endpoint, readable: register(waiter.ReadableEvents), writable: register(waiter.WritableEvents),
 		closed: make(chan struct{}),
-	}
-	c.release = sync.OnceFunc(func() { close(c.closed) })
-	c.limitBacklog(sendBufferSize)
-	return c
+	}, nil
 }
 
 // Receive implements [relay.Stream].
@@ -84,11 +95,9 @@ func (c *inside) Receive() ([]byte, error) {
 // state returns the state of the connection. While the stack processes a packet, it can confirm the receipt before it
 // changes the state, so this waits until the stack has finished.
 func (c *inside) state() tcp.EndpointState {
-	if endpoint, ok := c.endpoint.(*tcp.Endpoint); ok {
-		endpoint.LockUser()
-		defer endpoint.UnlockUser()
-	}
-	return tcp.EndpointState(c.endpoint.State())
+	c.endpoint.LockUser()
+	defer c.endpoint.UnlockUser()
+	return c.endpoint.EndpointState()
 }
 
 // Ended implements [relay.Stream].
@@ -103,14 +112,18 @@ func (c *inside) Ended() bool {
 // AwaitInterruption implements [relay.Stream].
 func (c *inside) AwaitInterruption() bool {
 	for {
-		switch c.state() {
-		case tcp.StateClose, tcp.StateError:
+		state := c.state()
+		select {
+		case <-c.closed:
+			return false
+		default:
+		}
+		if state == tcp.StateClose || state == tcp.StateError {
 			return !c.finished.Load()
 		}
 		select {
 		case <-c.readable:
 		case <-c.closed:
-			return false
 		}
 	}
 }
@@ -158,12 +171,6 @@ func (c *inside) Send(data []byte) error {
 	return nil
 }
 
-// limitBacklog sets the size of the send buffer. Without this, the stack would adapt it.
-func (c *inside) limitBacklog(size int64) { c.endpoint.SocketOptions().SetSendBufferSize(size, true) }
-
-// hasSpace says whether the send buffer is not full, or the connection has been interrupted.
-func (c *inside) hasSpace() bool { return c.endpoint.Readiness(waiter.WritableEvents) != 0 }
-
 // waitForProgram waits until the program has received almost everything.
 func (c *inside) waitForProgram() {
 	c.limitBacklog(maxBacklog)
@@ -171,6 +178,20 @@ func (c *inside) waitForProgram() {
 	for !c.hasSpace() {
 		<-c.writable
 	}
+}
+
+// limitBacklog sets the size of the send buffer. This does not wake up anybody who waits for space.
+func (c *inside) limitBacklog(size int64) {
+	c.endpoint.LockUser()
+	defer c.endpoint.UnlockUser()
+	c.endpoint.SocketOptions().SetSendBufferSize(size, false)
+}
+
+// hasSpace says whether the send buffer is not full, or the connection has been interrupted.
+func (c *inside) hasSpace() bool {
+	c.endpoint.LockUser()
+	defer c.endpoint.UnlockUser()
+	return c.endpoint.Readiness(waiter.WritableEvents) != 0
 }
 
 // CloseWrite implements [relay.Stream].
@@ -181,25 +202,33 @@ func (c *inside) CloseWrite() error {
 
 // Delivered implements [relay.Stream].
 func (c *inside) Delivered() bool {
-	switch c.state() {
+	c.endpoint.LockUser() // Nobody else notices or changes the temporary limit.
+	defer c.endpoint.UnlockUser()
+	switch c.endpoint.EndpointState() {
 	case tcp.StateFinWait1, tcp.StateClosing, tcp.StateLastAck:
 		return false // The program has not received the end of the stream yet.
 	}
 	// The stack does not reveal the size of the backlog, but whether it reaches a limit.
-	c.limitBacklog(1)
-	defer c.limitBacklog(sendBufferSize)
-	return c.hasSpace()
+	options := c.endpoint.SocketOptions()
+	defer options.SetSendBufferSize(options.GetSendBufferSize(), false)
+	options.SetSendBufferSize(1, false)
+	return c.endpoint.Readiness(waiter.WritableEvents) != 0
 }
 
 // Reset implements [relay.Stream].
-func (c *inside) Reset() {
-	c.abort.Do(c.endpoint.Abort)
-	c.release()
-}
+func (c *inside) Reset() { c.end(c.endpoint.Abort) }
 
 // Close implements [relay.Stream].
 func (c *inside) Close() error {
-	c.endpoint.Close()
-	c.release()
+	c.end(c.endpoint.Close)
 	return nil
+}
+
+// end releases the connection in the given way. Only the first call has an effect, because the stack does not permit more.
+// The two directions of a connection can end at the same time.
+func (c *inside) end(release func()) {
+	c.ending.Do(func() {
+		close(c.closed) // This comes first, so that AwaitInterruption knows the reason for the end.
+		release()
+	})
 }
