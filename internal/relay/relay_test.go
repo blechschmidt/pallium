@@ -69,6 +69,11 @@ func startRun(t *testing.T) (first, second *net.TCPConn, ended chan struct{}) {
 	go func() {
 		defer close(ended)
 		Run(streamA, streamB)
+		for _, conn := range []*net.TCPConn{a, b} {
+			if err := conn.SetDeadline(time.Time{}); !errors.Is(err, net.ErrClosed) {
+				t.Errorf("A connection is still open after the end: %v", err)
+			}
+		}
 	}()
 	return first, second, ended
 }
@@ -347,6 +352,61 @@ func TestTCPEnded(t *testing.T) {
 			}
 			end(stream, other)
 			waitFor(t, stream.Ended)
+		})
+	}
+}
+
+// TestTCPReceiveReason checks that Receive reports an interruption although the kernel has already told Send about it.
+func TestTCPReceiveReason(t *testing.T) {
+	conn, other := connect(t)
+	stream := newStream(t, conn)
+	stream.sending.Lock() // Send has not returned yet.
+	reset(other)
+	waitFor(t, stream.Ended)
+	stream.socket.Control(func(fd uintptr) { unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_ERROR) }) // reports it only once
+	time.AfterFunc(20*time.Millisecond, func() {
+		stream.sendErr = syscall.ECONNRESET
+		stream.sending.Unlock()
+	})
+	if data, err := stream.Receive(); data != nil || err != syscall.ECONNRESET {
+		t.Errorf("got %q and the error %v", data, err)
+	}
+}
+
+// TestTCPInterruption checks that a stream tells an interruption from the regular end of both directions.
+func TestTCPInterruption(t *testing.T) {
+	for name, test := range map[string]struct {
+		end  func(stream *TCP, other *net.TCPConn)
+		want bool
+	}{
+		"interruption": {func(_ *TCP, other *net.TCPConn) { reset(other) }, true},
+		"regular end":  {func(stream *TCP, _ *net.TCPConn) { stream.CloseWrite() }, false},
+		"closed":       {func(stream *TCP, _ *net.TCPConn) { stream.Close() }, false},
+		"reset":        {func(stream *TCP, _ *net.TCPConn) { stream.Reset() }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			conn, other := connect(t)
+			stream := newStream(t, conn)
+			other.CloseWrite()
+			if data, err := stream.Receive(); data != nil || err != io.EOF {
+				t.Fatalf("got %q and the error %v", data, err)
+			}
+			interrupted := make(chan bool, 1)
+			go func() { interrupted <- stream.AwaitInterruption() }()
+			select {
+			case <-interrupted:
+				t.Fatal("The stream does not wait.")
+			case <-time.After(20 * time.Millisecond):
+			}
+			test.end(stream, other)
+			select {
+			case got := <-interrupted:
+				if got != test.want {
+					t.Errorf("got %v, want %v", got, test.want)
+				}
+			case <-time.After(testTimeout):
+				t.Error("The stream still waits.")
+			}
 		})
 	}
 }

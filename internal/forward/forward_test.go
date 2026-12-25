@@ -187,6 +187,76 @@ func TestTCPEnd(t *testing.T) {
 	start(t, forward) // The port is available again.
 }
 
+// isConfirmed says whether the other side has received everything including the end of the stream.
+func isConfirmed(t *testing.T, conn *net.TCPConn) (confirmed bool) {
+	t.Helper()
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.Control(func(fd uintptr) {
+		info, err := unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO)
+		confirmed = err == nil && info.State == unix.BPF_TCP_FIN_WAIT2
+	})
+	return confirmed
+}
+
+// TestTCPEndLastAnswer checks that a client gets everything from a server that has ended before the port.
+func TestTCPEndLastAnswer(t *testing.T) {
+	forward := newForward("tcp")
+	end := start(t, forward)
+	listener := listenTCP(t, forward.Guest)
+	// The kernel only keeps little data for a client with small packets that has not received anything yet.
+	dialer := net.Dialer{Timeout: testTimeout, Control: func(_, _ string, conn syscall.RawConn) error {
+		var optionErr error
+		err := conn.Control(func(fd uintptr) {
+			optionErr = errors.Join(
+				unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_MAXSEG, 1400),
+				unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF, 16<<10),
+			)
+		})
+		return errors.Join(err, optionErr)
+	}}
+	client, err := dialer.Dial("tcp4", forward.Host.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	client.SetDeadline(time.Now().Add(testTimeout))
+	server, err := listener.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	answer := make([]byte, 128<<10)
+	rand.NewChaCha8([32]byte{}).Read(answer)
+	if _, err := server.Write(answer); err != nil {
+		t.Fatal(err)
+	}
+	server.CloseWrite()
+	// The end of a session waits for this before it closes the ports.
+	for deadline := time.Now().Add(testTimeout); !isConfirmed(t, server); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("The current process does not receive the answer.")
+		}
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- end() }()
+	var got []byte
+	for buffer := make([]byte, 16<<10); err == nil; {
+		time.Sleep(10 * time.Millisecond) // The client is still busy when the current process has nothing left to do.
+		var n int
+		n, err = client.Read(buffer)
+		got = append(got, buffer[:n]...)
+	}
+	if err != io.EOF || !bytes.Equal(got, answer) {
+		t.Errorf("The client has got %d of %d bytes (%v).", len(got), len(answer), err)
+	}
+	if err := <-ended; err != nil {
+		t.Error(err)
+	}
+}
+
 // TestTCPEndWithoutServer checks that a server that does not answer does not delay the end.
 func TestTCPEndWithoutServer(t *testing.T) {
 	forward := newForward("tcp")
