@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -286,6 +288,63 @@ func TestPortForwarding(t *testing.T) {
 			"Error: cannot forward the port "+forwardTCP+": listen tcp4 127.0.0.1:1337: bind: address already in use\n")
 		expectTCP(t, "127.0.0.1:1337") // The first session continues.
 	})
+}
+
+// TestSilentClients checks that answers for clients that do not exist any more do not delay those for others. The kernel
+// looks for each of these clients for three seconds, and keeps the packets in the buffer of the socket until then.
+func TestSilentClients(t *testing.T) {
+	c := newPalliumClient(t)
+	other := uplink(t, c.host, "eth1", 5000, network4, network6)
+	profile := `{"network": {` + forwardings("udp://0.0.0.0:1337:127.0.0.1:8000") + `}}`
+	f := startProcess(t, c.command("exec", profile, testExecutable(t), "127.0.0.1:8000"), func(cmd *exec.Cmd) {
+		cmd.Env = append(cmd.Environ(), helperEnv+"="+echoHelper)
+	})
+	t.Cleanup(f.end)
+	f.waitForText("ready\n")
+	server := &net.UDPAddr{IP: net.ParseIP(second4), Port: 1337}
+
+	// This makes it possible to send packets from addresses that do not belong to anybody.
+	config := net.ListenConfig{Control: func(_, _ string, conn syscall.RawConn) error {
+		var optionErr error
+		err := conn.Control(func(fd uintptr) {
+			optionErr = unix.SetsockoptInt(int(fd), unix.SOL_IP, unix.IP_TRANSPARENT, 1)
+		})
+		return errors.Join(err, optionErr)
+	}}
+	for number := 50; number < 250; number++ {
+		var conn net.PacketConn
+		err := other.Do(func() (err error) {
+			conn, err = config.ListenPacket(t.Context(), "udp4", fmt.Sprint(network4, number, ":5000"))
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 3 { // The buffer has space for about 15 of them.
+			if _, err := conn.WriteTo(make([]byte, 8000), server); err != nil {
+				t.Fatal(err)
+			}
+		}
+		conn.Close()
+		time.Sleep(3 * time.Millisecond)
+	}
+
+	conn := other.dialUDP(t, second4, 1337)
+	begin := time.Now()
+	for answer := make([]byte, 100); ; {
+		if _, err := conn.Write([]byte("test")); err != nil {
+			t.Fatal(err)
+		}
+		conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		if _, err := conn.Read(answer); err == nil {
+			break
+		} else if !errors.Is(err, os.ErrDeadlineExceeded) || time.Since(begin) > waitTime {
+			t.Fatal(err)
+		}
+	}
+	if duration := time.Since(begin); duration > 6*time.Second {
+		t.Errorf("the first answer has arrived after %v", duration)
+	}
 }
 
 // exchange opens a connection, sends data, and returns the complete answer.

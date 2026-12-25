@@ -59,7 +59,7 @@ func (f *Flow) Send(data []byte, port uint16, to unix.Sockaddr) error {
 		timeout = queryTimeout
 	}
 	f.use(timeout)
-	return send(f.Conn, data, to)
+	return send(f.Conn, data, nil, to)
 }
 
 // use says that a flow is in use. It ends if there are no further packets for the given time.

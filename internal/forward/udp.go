@@ -95,7 +95,7 @@ func answer(flow *relay.Flow, to client, conn *net.UDPConn) error {
 		}
 		flow.Continue()
 		control := unix.PktInfo4(&unix.Inet4Pktinfo{Spec_dst: to.server})
-		if _, _, err := conn.WriteMsgUDPAddrPort(buffer[:size], control, to.address); err != nil {
+		if err := relay.SendWith(conn, buffer[:size], control, to.address); err != nil {
 			slog.Debug("cannot pass on an answer", "client", to.address, "error", err)
 		}
 		return true
