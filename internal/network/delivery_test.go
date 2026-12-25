@@ -103,9 +103,9 @@ func TestSocketStates(t *testing.T) {
 	client, server := connect(t)
 	expect := func(step string, wantState uint8, wantOpen, wantClosing bool) {
 		t.Helper()
-		s, ok := findSocket(t, server)
-		if !ok {
-			t.Fatalf("%s: the socket is missing", step)
+		var s socket
+		for start := time.Now(); s.state != wantState && time.Since(start) < 5*time.Second; time.Sleep(time.Millisecond) {
+			s, _ = findSocket(t, server)
 		}
 		if s.state != wantState || s.isOpen() != wantOpen || s.isClosing() != wantClosing {
 			t.Errorf("%s: got the state %d (open: %v, closing: %v), want %d", step, s.state, s.isOpen(), s.isClosing(), wantState)
@@ -116,6 +116,15 @@ func TestSocketStates(t *testing.T) {
 	expect("full", unix.BPF_TCP_ESTABLISHED, true, false)
 	client.CloseWrite()
 	expect("ended", unix.BPF_TCP_FIN_WAIT1, false, true)
+	server.CloseWrite()
+	expect("ended by both", unix.BPF_TCP_CLOSING, false, true)
+
+	client, server = connect(t)
+	server.CloseWrite()
+	expect("ended by the other side", unix.BPF_TCP_CLOSE_WAIT, true, false)
+	fill(client)
+	client.CloseWrite()
+	expect("ended last", unix.BPF_TCP_LAST_ACK, false, true)
 }
 
 // TestSelectClosing lets programs end while the other side does not receive anything.
@@ -203,13 +212,9 @@ func TestWatchRelays(t *testing.T) {
 		time.Sleep(relayInterval)
 		return relayed()
 	}
-	// If other processes open or close connections at the same time, the kernel can list a socket twice.
 	before := next()
-	for attempt := 1; next() != before; attempt++ {
-		if attempt == 10 {
-			t.Fatal("The result changes all the time, although nobody receives anything.")
-		}
-		before = next()
+	if got := next(); got != before {
+		t.Errorf("got %d instead of %d, although nobody has received anything", got, before)
 	}
 	if _, err := io.CopyN(io.Discard, receiver, int64(size/2)); err != nil {
 		t.Fatal(err)

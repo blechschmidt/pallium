@@ -121,9 +121,15 @@ func listSockets(protocol nft.Protocol) ([]socket, error) {
 	return sockets, nil
 }
 
-// parseSockets reads a table like /proc/net/tcp.
+// parseSockets reads a table like /proc/net/tcp. The kernel delivers it in pieces. If other sockets come or go in the
+// meantime, it can list a socket twice. The result only contains the later line then, because it is newer.
 func parseSockets(input io.Reader) ([]socket, error) {
+	type identity struct {
+		local, remote netip.AddrPort
+		inode         uint64
+	}
 	var sockets []socket
+	positions := make(map[identity]int)
 	lines := bufio.NewScanner(input)
 	lines.Scan() // titles
 	for lines.Scan() {
@@ -131,6 +137,12 @@ func parseSockets(input io.Reader) ([]socket, error) {
 		if err != nil {
 			return nil, err
 		}
+		id := identity{s.local, s.remote, s.inode}
+		if position, ok := positions[id]; ok {
+			sockets[position] = s
+			continue
+		}
+		positions[id] = len(sockets)
 		sockets = append(sockets, s)
 	}
 	return sockets, lines.Err()
