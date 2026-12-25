@@ -148,7 +148,7 @@ func (c *chain) link(ctx context.Context, index int) error {
 		return err
 	}
 	slog.Debug("the link exists", "hop", index, "outer", link.Outer.Name, "networks", link.Networks)
-	if err := c.captureLink(ctx, link, index-1, index); err != nil {
+	if err := c.captureLink(link, index-1, index); err != nil {
 		return err
 	}
 	if index == 0 {
@@ -277,7 +277,7 @@ func (c *chain) addBridge(ctx context.Context) error {
 		return err
 	}
 	slog.Debug("the bridge exists", "interface", link.Inner.Name, "networks", link.Networks)
-	if err := c.captureLink(ctx, link, len(c.sets)-1, onHost); err != nil {
+	if err := c.captureLink(link, len(c.sets)-1, onHost); err != nil {
 		return err
 	}
 	if !bridge.DHCP {

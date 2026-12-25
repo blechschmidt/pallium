@@ -61,14 +61,14 @@
   },
   {
     "name": "network-root",
-    "description": "Firewall rules, links between namespaces, port forwarding, and what a session changes on the host, as root",
-    "tests": "^(TestNftRules|TestConnect|TestHasDefaultRoute|TestNetworkSetup|TestHostConfigurations|TestPortForwarding)$",
+    "description": "Firewall rules, links between namespaces, packet captures, port forwarding, and what a session changes on the host, as root",
+    "tests": "^(TestNftRules|TestCapture|TestConnect|TestHasDefaultRoute|TestNetworkSetup|TestHostConfigurations|TestPortForwarding)$",
     "user": "root"
   },
   {
     "name": "network-user",
-    "description": "Firewall rules, links between namespaces and port forwarding, without root privileges",
-    "tests": "^(TestNftRules|TestConnect|TestHasDefaultRoute|TestPortForwarding)$",
+    "description": "Firewall rules, links between namespaces, packet captures and port forwarding, without root privileges",
+    "tests": "^(TestNftRules|TestCapture|TestConnect|TestHasDefaultRoute|TestPortForwarding)$",
     "user": "tester"
   },
   {

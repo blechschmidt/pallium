@@ -147,8 +147,9 @@ would be dangerous, because the user relies on it.
 The supervisor ends the session as soon as one of its sets or an indispensable helper, such as the DHCP server of a
 bridge, ends unexpectedly.
 
-If the front end asks for it, `tcpdump` records the packets of every link, at both ends. It runs in the namespaces of
-the hops, and on the host for the interfaces there. A network stack in user space has no such interface.
+If the front end asks for it, the supervisor records the packets of every link, at both ends, in files for tcpdump and
+Wireshark. `internal/capture` receives them through a packet socket in the namespace of the interface. A network stack
+in user space has no such interface.
 
 ## Files of a session
 
@@ -662,7 +663,8 @@ The isolation of the file system and restrictions of system calls are the task o
 | `internal/slirp` | Connecting a set with the host through a network stack in user space: the embedded one or an external program |
 | `internal/forward` | Port forwarding |
 | `internal/relay` | Passing on data between two connections, and sockets for protocols without connections |
-| `internal/nft` | Firewall rules, address translation and packet marks. Does not need the program `nft` |
+| `internal/nft` | Firewall rules, address translation and packet marks |
+| `internal/capture` | Recording the packets of network interfaces |
 | `internal/dhcp` | DHCP server of the bridge |
 | `internal/terminal` | Pseudoterminals, raw mode, copying between two terminals |
 | `internal/dns` | Reading and writing `resolv.conf` |

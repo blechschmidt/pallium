@@ -868,7 +868,7 @@ func TestInformation(t *testing.T) {
 	t.Run("debug", func(t *testing.T) {
 		expectLines(t, pallium(t, "debug"), "PROPERTY | VALUE", fmt.Sprintf("user ID | %d", os.Getuid()),
 			"profiles | "+filepath.Dir(path), "runtime directory | "+runtimeDir(t),
-			"IP versions | IPv4 IPv6", "dnsmasq | /usr/sbin/dnsmasq", "tcpdump | /usr/bin/tcpdump",
+			"IP versions | IPv4 IPv6", "dnsmasq | /usr/sbin/dnsmasq",
 			fmt.Sprintf("session | waiting, index 1, supervisor %d", state.PID))
 	})
 	t.Run("pyshell", func(t *testing.T) {

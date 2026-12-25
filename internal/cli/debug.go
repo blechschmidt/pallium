@@ -29,7 +29,7 @@ import (
 )
 
 // externalPrograms contains the programs that pallium needs for some of its features.
-var externalPrograms = append([]string{"dnsmasq", "tcpdump"}, slirp.Tools()...)
+var externalPrograms = append([]string{"dnsmasq"}, slirp.Tools()...)
 
 // namespaceSettings are files that limit the use of user namespaces. Most systems have only some of them.
 var namespaceSettings = []string{
@@ -91,7 +91,7 @@ func consoleCommands() []consoleCommand {
 			required: 1, optional: 1, run: (*process).describeSession,
 		},
 		{
-			name: "capture", arguments: "<config> [<directory>]", help: "Run a profile and record the packets on all of its links with tcpdump.",
+			name: "capture", arguments: "<config> [<directory>]", help: "Run a profile and record the packets on all of its links in files for tcpdump or Wireshark.",
 			required: 1, optional: 1, run: (*process).capture,
 		},
 	}

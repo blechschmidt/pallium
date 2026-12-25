@@ -109,7 +109,7 @@ of the row:
 | PRF-19 | Temporary files are kept in a directory that is removed on exit | `pallium/util.py:466` | `pallium/util.py` | `internal/sysutil` | `TestTempDir`, `integration.TestCleanup` | ported T08 |
 | PRF-20 | Everything is cleaned up after a normal exit, `SIGINT`, `SIGTERM` and a failed setup ([F46](#findings)) | `pallium/onexit.py:27`, `pallium/profiles.py:1277` | `pallium/onexit.py`, `pallium/profiles.py` | `internal/sysutil`, `internal/netns`, `internal/supervisor`, `internal/session` | `integration.TestCleanup`, `integration.TestSupervisorCleanup` | pass |
 | PRF-21 | By default, only the network is isolated. Host files and the X11 socket stay available | `README.md:282`, `doc/examples.md:129` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestDefaultIsolation` | todo T10 |
-| PRF-22 | With `Profile.debug`, `tcpdump` records the traffic of every interface. In Go, this is the command `capture` of `debug --pyshell`, or the option `CaptureDir` of the Go package | `pallium/debugging.py:17` | `pallium/debugging.py`, `pallium/profiles.py` | `internal/session` | `integration.TestDebugCapture` | pass |
+| PRF-22 | With `Profile.debug`, `tcpdump` records the traffic of every interface. In Go, this is the command `capture` of `debug --pyshell`, or the option `CaptureDir` of the Go package. It does not need `tcpdump` | `pallium/debugging.py:17` | `pallium/debugging.py`, `pallium/profiles.py` | `internal/session`, `internal/capture` | `integration.TestDebugCapture`, `integration.TestCapture` | pass |
 | PRF-23 | Other systems than Linux are rejected | `pallium/cmd.py:355` | `pallium/cmd.py` | `cmd/pallium` | ci | ported T14 |
 
 ## Command line
@@ -611,7 +611,7 @@ Where the code of each file goes, and in which step.
 | `pallium/audio.py` | `internal/audio` | T11 |  |
 | `pallium/cmd.py` | `internal/cli`, `internal/transfer`, `cmd/pallium` | T06 | `internal/transfer` copies and moves files |
 | `pallium/config.py` | `internal/config`, `internal/jsonconf` | T03 | `internal/jsonconf` replaces the decorator `json_deserializable` |
-| `pallium/debugging.py` | `internal/session` | T06 | The recordings of `tcpdump` |
+| `pallium/debugging.py` | `internal/session`, `internal/capture` | T06, T16 | The recordings of `tcpdump` |
 | `pallium/dhcp.py` | `internal/dhcp` | T05 |  |
 | `pallium/dnsproxy.py` | `internal/dns` | T08 |  |
 | `pallium/exceptions.py` | `internal/config` | T03 | Go errors need no common class. Each package defines its own ones |

@@ -499,16 +499,19 @@ func testDebugCapture(t *testing.T, c palliumClient) {
 		network = `{"chain": [{"type": "dummy"}, {"type": "dummy"}]}`
 		want = []string{"0-next.pcap", "0-previous.pcap", "1-previous.pcap"}
 	}
-	profile, directory := filepath.Join(sharedDir(t), "profile.json"), filepath.Join(c.ownDir(t), "packets")
+	const directory = "packets" // in the working directory of the user
+	profile, workdir := filepath.Join(sharedDir(t), "profile.json"), c.ownDir(t)
 	command, err := json.Marshal([]string{"curl", "-sS", "--max-time", "20", "-w", "\n", "http://" + public4})
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeFile(t, profile, fmt.Sprintf(`{"network": %s, "run": {"command": %s}}`, network, command))
-	got := runCommand(t, c.command("debug", "--pyshell"), "capture "+profile+" "+directory+"\n")
+	console := c.command("debug", "--pyshell")
+	console.Dir = workdir
+	got := runCommand(t, console, "capture "+profile+" "+directory+"\n")
 	got.expect(t, 0, c.lab.Client.IPv4.String()+"\nThe command has ended with the exit status 0. The packets are in "+directory+".\n", "")
 
-	entries, err := os.ReadDir(directory)
+	entries, err := os.ReadDir(filepath.Join(workdir, directory))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -520,7 +523,7 @@ func testDebugCapture(t *testing.T, c palliumClient) {
 		t.Errorf("got the files %q, want %q", names, want)
 	}
 	for _, name := range want {
-		packets, err := exec.Command("tcpdump", "-n", "-r", filepath.Join(directory, name), "tcp port 80 and host "+public4).Output()
+		packets, err := exec.Command("tcpdump", "-n", "-r", filepath.Join(workdir, directory, name), "tcp port 80 and host "+public4).Output()
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -529,7 +532,7 @@ func testDebugCapture(t *testing.T, c palliumClient) {
 		if link := strings.Contains(name, "previous") || strings.Contains(name, "next") || strings.Contains(name, "pallium0"); complete != link {
 			t.Errorf("%s contains these packets of the connection:\n%s", name, packets)
 		}
-		info, err := os.Stat(filepath.Join(directory, name))
+		info, err := os.Stat(filepath.Join(workdir, directory, name))
 		if err != nil || info.Mode() != 0o600 {
 			t.Errorf("got the file %v (%v)", info, err)
 		}

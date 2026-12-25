@@ -246,13 +246,13 @@ func TestAPI(t *testing.T) {
 		if first.Index() != 0 || second.Index() != 1 || first.PID() == second.PID() {
 			t.Errorf("got the indexes %d and %d", first.Index(), second.Index())
 		}
+		directory, want := t.TempDir(), 4 // one for each end of two links
 		if os.Getuid() != 0 {
-			return // There are no links whose packets could be recorded.
+			want-- // One end is a network stack in user space.
 		}
-		directory := t.TempDir()
 		start(t, api.SessionOptions{Another: true, CaptureDir: directory})
-		if paths, err := filepath.Glob(filepath.Join(directory, "*.pcap")); err != nil || len(paths) != 4 {
-			t.Errorf("got the files %v (%v)", paths, err)
+		if paths, err := filepath.Glob(filepath.Join(directory, "*.pcap")); err != nil || len(paths) != want {
+			t.Errorf("got the files %v (%v), want %d", paths, err, want)
 		}
 	})
 

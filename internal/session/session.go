@@ -69,15 +69,8 @@ func Start(ctx context.Context, dirs config.Dirs, profile *config.Profile, optio
 	if err != nil {
 		return nil, err
 	}
-	if options.CaptureDir != "" {
-		// The user of the supervisor sees the same files, but tcpdump gets only a name.
-		captureDir, err := filepath.Abs(options.CaptureDir)
-		if err != nil {
-			return nil, err
-		}
-		p.CaptureDir = ipc.Bytes(captureDir)
-	}
 	p.RuntimeDir, p.Location = ipc.Bytes(runtimeDir), ipc.Bytes(profile.Location())
+	p.CaptureDir = ipc.Bytes(options.CaptureDir)
 	p.Another, p.Root, p.Programs, p.LogLevel = options.Another, root, global.Programs, logging.CurrentLevel()
 	if options.Quiet || profile.Config.Run.Quiet {
 		p.LogLevel = max(p.LogLevel, slog.LevelWarn)

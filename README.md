@@ -287,14 +287,14 @@ the external programs and all running sessions. Please add this information to b
 `pallium debug --pyshell` opens a console with the following commands. It also reads them from standard input if that is
 not a terminal.
 
-| Command                          | Purpose                                                                            |
-|----------------------------------|------------------------------------------------------------------------------------|
-| `system`                         | Shows the same as `pallium debug`                                                  |
-| `profiles`                       | Lists all profiles, and the mistakes in them                                       |
-| `profile <config>`               | Shows how pallium interprets a profile, with all defaults but without passwords    |
-| `session <config> [<index>]`     | Shows the processes and namespaces of a session                                    |
-| `capture <config> [<directory>]` | Runs a profile and records the packets on each of its network links with `tcpdump` |
-| `help`, `exit`                   | Lists the commands, or leaves the console                                          |
+| Command                          | Purpose                                                                                                   |
+|----------------------------------|-----------------------------------------------------------------------------------------------------------|
+| `system`                         | Shows the same as `pallium debug`                                                                         |
+| `profiles`                       | Lists all profiles, and the mistakes in them                                                              |
+| `profile <config>`               | Shows how pallium interprets a profile, with all defaults but without passwords                           |
+| `session <config> [<index>]`     | Shows the processes and namespaces of a session                                                           |
+| `capture <config> [<directory>]` | Runs a profile and records the packets on each of its network links in files for `tcpdump` and Wireshark |
+| `help`, `exit`                   | Lists the commands, or leaves the console                                                                 |
 
 In the Python version of pallium, this option opened a Python shell inside of pallium. The Go version does not contain
 an interpreter, so the console has these fixed commands instead and cannot run any code. If you want to control pallium
