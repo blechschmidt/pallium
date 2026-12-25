@@ -1010,31 +1010,44 @@ func TestStop(t *testing.T) {
 		expectSessions(t, "stop", "0")
 		running.end()
 	})
-	t.Run("during_setup", func(t *testing.T) {
-		if os.Getuid() != 0 {
-			t.Skip("the setup cannot be interrupted at a certain point without a network")
-		}
-		// The setup waits for this lock.
-		lock, err := sysutil.OpenLocked(t.Context(), filepath.Join(directory, "network.lock"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer lock.Close()
-		f := startPallium(t, "run", "stop")
+	stopDuringSetup := func(t *testing.T, profile string, change func(*exec.Cmd)) {
+		t.Helper()
+		f := startProcess(t, palliumCommand("run", profile), change)
 		f.whileRunning(func() error {
-			if _, err := filepath.Glob(filepath.Join(directory, "profile_*", "session_0", "control")); err != nil {
-				return err
-			}
-			if got := pallium(t, "exec", "stop", "true"); got != (outcome{1, "", "Error: the session is still being set up\n"}) {
-				return fmt.Errorf("got %+v", got)
+			// Before the session has this socket, "exec" would start another one.
+			if paths, err := filepath.Glob(filepath.Join(directory, "profile_*", "session_0", "control")); err != nil || len(paths) == 0 {
+				return fmt.Errorf("there is no session yet (%v)", err)
 			}
 			return nil
 		})
-		expectSessions(t, "stop", "0")
-		pallium(t, "stop", "stop").expect(t, 0, "", "")
+		pallium(t, "exec", profile, "true").expect(t, 1, "", "Error: the session is still being set up\n")
+		expectSessions(t, profile, "0")
+		pallium(t, "stop", profile).expect(t, 0, "", "")
 		if status := f.wait(); status != 130 || f.text() != "Interrupted.\n" {
 			t.Errorf("the front end has ended with the status %d and the output %q", status, f.text())
 		}
+	}
+	t.Run("during_setup", func(t *testing.T) {
+		// The setup waits for a network stack that never becomes ready.
+		programs := t.TempDir()
+		program := filepath.Join(programs, "slirp4netns")
+		writeFile(t, program, "#!/bin/sh\nexec sleep 1123\n")
+		if err := os.Chmod(program, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		addProfile(t, "slow", `{"network": {"force_slirp": true, "slirp_backend": "slirp4netns"}}`)
+		stopDuringSetup(t, "slow", func(cmd *exec.Cmd) { cmd.Env = append(os.Environ(), "PATH="+programs+":"+os.Getenv("PATH")) })
 	})
+	if privileged() {
+		t.Run("waiting_for_lock", func(t *testing.T) {
+			// Another session changes the network of the host at the moment.
+			lock, err := sysutil.OpenLocked(t.Context(), filepath.Join(directory, "network.lock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			stopDuringSetup(t, "stop", nil)
+		})
+	}
 	check.nothingRemains()
 }

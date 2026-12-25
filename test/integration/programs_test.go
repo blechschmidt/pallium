@@ -55,11 +55,22 @@ func requireTester(t *testing.T) {
 func TestUnprivileged(t *testing.T) {
 	requireTester(t)
 	uid, gid := os.Getuid(), os.Getgid()
-	session := startSession(t, newSessionConfig(t))
-	start := session.join(1)
+	addProfile(t, "unprivileged", `{"run": {"command": "echo ready; exec sleep 1122"}}`)
+	startWaiting(t, "unprivileged")
+	exec := func(t *testing.T, args ...string) outcome {
+		t.Helper()
+		return pallium(t, append([]string{"exec", "unprivileged"}, args...)...)
+	}
 
 	t.Run("run", func(t *testing.T) {
-		as := func(script string) string { t.Helper(); return shellAs(t, start, tester(t), script) }
+		as := func(script string) string {
+			t.Helper()
+			got := exec(t, "sh", "-ec", script)
+			if got.status != 0 || got.stderr != "" {
+				t.Fatalf("%s: got %+v", script, got)
+			}
+			return strings.TrimSpace(got.stdout)
+		}
 		if got, want := as("id -u; id -g; id -un"), fmt.Sprintf("%d\n%d\ntester", uid, gid); got != want {
 			t.Errorf("got the identity %q, want %q", got, want)
 		}
@@ -87,18 +98,17 @@ func TestUnprivileged(t *testing.T) {
 
 		// It has no power over the namespaces, not even with sudo, although the user may use that otherwise.
 		for _, command := range []string{
-			"mount -t tmpfs tmpfs /mnt", "umount /proc", "ip link set dev " + linkName + " down", "hostname changed",
+			"mount -t tmpfs tmpfs /mnt", "umount /proc", "ip link set dev " + previousName + " down", "hostname changed",
 			"sudo --non-interactive true", "nsenter --target 1 --net true",
 		} {
-			if out, status := run(t, start, netns.Program{Args: strings.Fields(command), User: tester(t)}); status <= 0 {
-				t.Errorf("%s: got the status %d, want an error: %s", command, status, out)
+			if got := exec(t, strings.Fields(command)...); got.status <= 0 || strings.HasPrefix(got.stderr, "Error: cannot start") {
+				t.Errorf("%s: got %+v, want an error of the program", command, got)
 			}
 		}
 		// It cannot control the init process like a debugger either, although both have the same user ID.
 		for _, script := range []string{"ls /proc/1/root/", "cat /proc/1/environ", "ls /proc/1/fd/0/", ": < /proc/1/mem"} {
-			if out, status := run(t, start, netns.Program{Args: []string{"sh", "-c", script}, User: tester(t)}); status <= 0 ||
-				!strings.Contains(out, "Permission denied") && out != "" {
-				t.Errorf("%s: got the status %d, want an error: %s", script, status, out)
+			if got := exec(t, "sh", "-c", script); got.status <= 0 || got.stdout != "" || !strings.Contains(got.stderr, "Permission denied") {
+				t.Errorf("%s: got %+v, want an error", script, got)
 			}
 		}
 		// The files in the overlay on /etc belong to the user. Changing them has no effect on the system.
@@ -106,9 +116,8 @@ func TestUnprivileged(t *testing.T) {
 		if content, err := os.ReadFile(dns.ResolvConfPath); err != nil || strings.Contains(string(content), "changed") {
 			t.Errorf("%s of the system contains %q (%v)", dns.ResolvConfPath, content, err)
 		}
-		if got := as("cat /proc/sys/kernel/hostname; ip -oneline link show up | wc -l; bash -c 'cat < /dev/tcp/" + secondAddress + "/7'"); got !=
-			shell(t, start, "hostname")+"\n2\n"+greeting {
-			t.Errorf("got the host name, the number of interfaces and the answer of the server %q", got)
+		if got := as("cat /proc/sys/kernel/hostname; ip -oneline link show up | cut -d ' ' -f 2"); got != "pallium\nlo:\n"+previousName+":" {
+			t.Errorf("got the host name and the network interfaces %q", got)
 		}
 		// Browsers use further user namespaces for their own sandbox.
 		if got := as("unshare --user --map-root-user --net id -u"); got != "0" {
@@ -118,13 +127,15 @@ func TestUnprivileged(t *testing.T) {
 
 	t.Run("ping", func(t *testing.T) {
 		// The program needs a raw socket or the permission of the kernel. Only the latter is possible here.
-		for _, address := range []string{"127.0.0.1", "::1", firstAddress} {
-			if out, status := run(t, start, netns.Program{Args: []string{"ping", "-c", "1", "-W", "20", address}, User: tester(t)}); status != 0 {
-				t.Errorf("got the status %d: %s", status, out)
+		for _, address := range []string{"127.0.0.1", "::1", "$(ip -4 route show default | cut -d ' ' -f 3)"} {
+			if got := exec(t, "sh", "-c", "ping -c 1 -W 20 "+address); got.status != 0 || got.stderr != "" {
+				t.Errorf("%s: got %+v", address, got)
 			}
 		}
 	})
 
+	session := startSession(t, newSessionConfig(t))
+	start := session.join(1)
 	t.Run("root of the set", func(t *testing.T) {
 		expectOutput(t, start, "id -u; id -g; ip link set dev "+linkName+" mtu 1400; mount -t tmpfs tmpfs /mnt; stat -f -c %T /mnt", "0\n0\ntmpfs")
 		// Root is only root of the set.

@@ -466,7 +466,7 @@ between the values are meaningful):
 | Largest datagram with IPv6 | 65507 bytes | 65507 bytes | 65472 bytes |
 | Download, 122 MiB/s without a stack | 24–29 MiB/s | 30–40 MiB/s | 23–38 MiB/s |
 | Memory | 73 MB | 56 MB | 149 MB |
-| Installation | none, the executable file of pallium grows from 6.3 to 9.3 MB | often not in the distribution | package of the distribution |
+| Installation | none, the executable file of pallium grows from 6.3 to 9.2 MB | often not in the distribution | package of the distribution |
 
 - [gvisor-tap-vsock](https://github.com/containers/gvisor-tap-vsock) 0.9.1 is a Go package on the basis of the same
   stack. It does not forward IPv6 connections, and requires many other modules.

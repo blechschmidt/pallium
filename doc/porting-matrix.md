@@ -93,7 +93,7 @@ of the row:
 | PRF-03 | Select a profile by path, if the argument contains `/` ([F13](#findings)) | `doc/examples.md:55`, `pallium/cmd.py:33` | `pallium/cmd.py` | `internal/config` | `TestProfilePath/file` | pass |
 | PRF-04 | `exec` and `shell` read a profile from standard input if its name is `-` | `doc/examples.md:55`, `pallium/cmd.py:189` | `pallium/cmd.py` | `internal/cli` | `integration.TestExec/stdin_profile` | pass |
 | PRF-05 | `exec` and `shell` accept a JSON object in place of the profile name | `pallium/cmd.py:183` | `pallium/cmd.py` | `internal/cli` | `integration.TestExec/inline_json` | pass |
-| PRF-06 | The empty profile `{}` creates only the namespaces needed for connectivity | `doc/examples.md:56` | `pallium/profiles.py`, `pallium/hops/dummy.py` | `internal/session` | `integration.TestNoChain/with_dns`, `integration.TestNoChain/namespaces` | pass |
+| PRF-06 | The empty profile `{}` creates only the namespaces needed for connectivity | `doc/examples.md:56` | `pallium/profiles.py`, `pallium/hops/dummy.py` | `internal/session` | `integration.TestNoChain/root/with_dns`, `integration.TestNoChain/tester/with_dns`, `integration.TestNoChain/root/namespaces`, `integration.TestNoChain/tester/namespaces` | pass |
 | PRF-07 | A session is the set of namespaces created by `run`. It lives as long as its command | `README.md:205` | `pallium/profiles.py`, `pallium/sandbox.py` | `internal/session` | `integration.TestRun/session_lifetime` | pass |
 | PRF-08 | Sessions are numbered from 0, and commands use session 0 by default | `README.md:209` | `pallium/profiles.py` | `internal/session` | `integration.TestSessions/indexes` | pass |
 | PRF-09 | Running a profile again without `--new-session` is an error ([F22](#findings)) | `README.md:208`, `pallium/profiles.py:649` | `pallium/profiles.py` | `internal/session` | `integration.TestSessions/already_running` | pass |
@@ -304,7 +304,7 @@ of the row:
 | HOP-09 | `providing_routes` ([F07](#findings)) | `pallium/hops/hop.py:104` | `pallium/hops/hop.py` | `internal/hops` | `TestParseHop/providing_routes` | pass |
 | HOP-10 | Several hops form a chain: the last hop is reached through all previous ones | `README.md:139` | `pallium/profiles.py`, `pallium/hops/hop.py` | `internal/session` | `integration.TestChain/order` | todo T08 |
 | HOP-11 | A dummy hop is added to every chain and becomes the namespace of the application. This is not necessary if the last hop is already a dummy. In Go, it must not have the property `dns` either, whose servers are for the next namespace | `pallium/profiles.py:101` | `pallium/profiles.py`, `pallium/hops/dummy.py` | `internal/session` | `TestCompleteChain`, `integration.TestNoChain` | pass |
-| HOP-12 | `dummy`: a namespace that only forwards traffic | `pallium/hops/dummy.py:7` | `pallium/hops/dummy.py` | `internal/hops` | `integration.TestChain/dummy` | pass |
+| HOP-12 | `dummy`: a namespace that only forwards traffic | `pallium/hops/dummy.py:7` | `pallium/hops/dummy.py` | `internal/hops` | `integration.TestChain/root/dummy`, `integration.TestChain/tester/dummy` | pass |
 
 ### OpenVPN
 
@@ -437,7 +437,7 @@ of the row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| NET-01 | Each hop has its own network namespace. A veth pair connects it to the previous one, which masquerades its traffic ([F63](#findings), [F68](#findings)) | `README.md:177`, `pallium/profiles.py:449` | `pallium/profiles.py`, `pallium/netns.py` | `internal/netns`, `internal/network` | `integration.TestNetworkSetup/links`, `integration.TestBridge/hardware_addresses`, `integration.TestChain/dummy` | pass |
+| NET-01 | Each hop has its own network namespace. A veth pair connects it to the previous one, which masquerades its traffic ([F63](#findings), [F68](#findings)) | `README.md:177`, `pallium/profiles.py:449` | `pallium/profiles.py`, `pallium/netns.py` | `internal/netns`, `internal/network` | `integration.TestNetworkSetup/links`, `integration.TestBridge/hardware_addresses`, `integration.TestChain/root/dummy`, `integration.TestChain/tester/dummy` | pass |
 | NET-02 | Links use private networks that the host does not use: /28 for IPv4 and /64 for IPv6 | `pallium/util.py:275` | `pallium/util.py` | `internal/network` | `TestPool`, `integration.TestNetworkSetup/forwarding` | pass |
 | NET-03 | IP forwarding is enabled and allowed for the first link ([F46](#findings)) | `pallium/profiles.py:675` | `pallium/profiles.py`, `pallium/sysutil.py` | `internal/network` | `integration.TestNetworkSetup/forwarding` | pass |
 | NET-04 | Services of a hop, such as the SOCKS port of Tor, cannot be reached from the host | `pallium/profiles.py:736` | `pallium/profiles.py` | `internal/network` | `integration.TestNetworkSetup/output_filter` | pass |
@@ -526,8 +526,8 @@ options `-device` and `-proxy` on with two dashes ([F59](#findings)).
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
 | PYT-01 | `test_pyroute` | `tests/test_api.py:160` | `pallium/nftables.py` | `internal/nft` | `integration.TestNftRules/table_lifecycle` | pass |
-| PYT-02 | `test_no_chain_no_dns` | `tests/test_api.py:178` | `pallium/profiles.py` | `internal/session` | `integration.TestNoChain/without_dns` | pass |
-| PYT-03 | `test_no_chain` | `tests/test_api.py:187` | `pallium/profiles.py` | `internal/session` | `integration.TestNoChain/with_dns` | pass |
+| PYT-02 | `test_no_chain_no_dns` | `tests/test_api.py:178` | `pallium/profiles.py` | `internal/session` | `integration.TestNoChain/root/without_dns`, `integration.TestNoChain/tester/without_dns` | pass |
+| PYT-03 | `test_no_chain` | `tests/test_api.py:187` | `pallium/profiles.py` | `internal/session` | `integration.TestNoChain/root/with_dns`, `integration.TestNoChain/tester/with_dns` | pass |
 | PYT-04 | `test_tor_simple` | `tests/test_api.py:203` | `pallium/hops/tor.py` | `internal/hops` | `integration.TestTor/exit_address` | todo T13 |
 | PYT-05 | `test_tor_onion_url` | `tests/test_api.py:220` | `pallium/hops/tor.py` | `internal/hops` | `integration.TestTor/onion_service` | todo T13 |
 | PYT-06 | `test_ssh_no_dns` | `tests/test_api.py:272` | `pallium/hops/ssh.py` | `internal/hops` | `integration.TestSSH/without_dns` | todo T13 |
