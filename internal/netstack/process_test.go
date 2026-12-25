@@ -119,6 +119,27 @@ func TestProcess(t *testing.T) {
 			t.Errorf("got the error %v, want %v", err, reason)
 		}
 	})
+	t.Run("cancelled before the answer", func(t *testing.T) {
+		output, file, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer output.Close()
+		defer func(original *os.File) { os.Stderr = original }(os.Stderr)
+		os.Stderr = file
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, _, _, err = startProcess(t, ctx, config)
+		file.Close()
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("got the error %v", err)
+		}
+		// The process ends by itself, because nobody waits for its answer. This is not an error.
+		output.SetReadDeadline(time.Now().Add(testTimeout))
+		if message, err := io.ReadAll(output); err != nil || len(message) != 0 {
+			t.Errorf("The process has written %q (%v).", message, err)
+		}
+	})
 }
 
 // TestProcessUpload checks what a server gets if the stack ends while it still has data of a program.

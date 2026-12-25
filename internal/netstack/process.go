@@ -175,7 +175,9 @@ func run() error {
 	// Parts of gVisor have a reference to this logger, so a new one would not receive their messages.
 	log.Log().Emitter = libraryLog{}
 	s, err := serve(device, request.Config)
-	if err := conn.Send(startResponse{Error: ipc.NewError(err)}); err != nil {
+	if err := conn.Send(startResponse{Error: ipc.NewError(err)}); errors.Is(err, unix.EPIPE) {
+		return nil // The other process does not wait any more, for example because of Ctrl+C.
+	} else if err != nil {
 		return err
 	}
 	conn.Close()
