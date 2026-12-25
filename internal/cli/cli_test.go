@@ -265,6 +265,8 @@ func TestLicenses(t *testing.T) {
 		want := "go.txt"
 		if repository, ok := strings.CutPrefix(module.Path, "github.com/"); ok {
 			want = strings.ReplaceAll(repository, "/", "-") + ".txt"
+		} else if module.Path == "gvisor.dev/gvisor" {
+			want = "gvisor.txt"
 		} else if !strings.HasPrefix(module.Path, "golang.org/x/") {
 			want = module.Path
 		}

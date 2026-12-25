@@ -125,6 +125,28 @@ func SealedCommand(name string, files ...*os.File) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
+// RunAs makes a command from this package run as another user, with only the given capabilities. This requires root
+// privileges. If the user cannot execute the file of pallium, the new process runs a copy in memory.
+func RunAs(cmd *exec.Cmd, user security.User, capabilities ...uintptr) error {
+	info, err := os.Stat(self)
+	if err != nil {
+		return fmt.Errorf("cannot determine the permissions of the pallium executable: %w", err)
+	}
+	const byOthers = 0o001
+	if info.Mode()&byOthers == 0 {
+		file, err := sealedExecutable()
+		if err != nil {
+			return err
+		}
+		cmd.ExtraFiles = append(cmd.ExtraFiles, file)
+		cmd.Path = "/proc/self/fd/" + strconv.Itoa(firstExtraFD+len(cmd.ExtraFiles)-1)
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Credential: &syscall.Credential{Uid: uint32(user.UID), Gid: uint32(user.GID)}, AmbientCaps: capabilities,
+	}
+	return nil
+}
+
 // isChangeable says whether the current user can write to a file or give themselves the permission to do so.
 func isChangeable(file *os.File) (bool, error) {
 	if seals, err := unix.FcntlInt(file.Fd(), unix.F_GET_SEALS, 0); err == nil && seals&unix.F_SEAL_WRITE != 0 {
