@@ -35,8 +35,12 @@ func Load(path string) (*Profile, error) {
 	if err != nil {
 		return nil, &InvalidError{Path: path, Err: err}
 	}
-	return &Profile{Config: config, Warnings: warnings, path: path, location: "file://" + path}, nil
+	return &Profile{Config: config, Warnings: warnings, path: path, location: FileLocation(path)}, nil
 }
+
+// FileLocation returns the location of the profile in a file, which does not have to exist any more. The path has to be
+// absolute.
+func FileLocation(path string) string { return "file://" + path }
 
 // Parse reads a profile from a JSON document. An invalid profile causes an [*InvalidError].
 func Parse(document []byte) (*Profile, error) {

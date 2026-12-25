@@ -22,6 +22,9 @@ const (
 	IPv6 Version = 6
 )
 
+// String returns the name of the version, such as IPv4.
+func (v Version) String() string { return fmt.Sprintf("IPv%d", int(v)) }
+
 func (v Version) family() int {
 	if v == IPv4 {
 		return netlink.FAMILY_V4

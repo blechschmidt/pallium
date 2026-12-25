@@ -47,10 +47,10 @@ func TestSessionID(t *testing.T) {
 	}
 }
 
-func TestSessions(t *testing.T) {
+func TestIndexes(t *testing.T) {
 	runtimeDir := t.TempDir()
 	profileDir := NewProfileDir(runtimeDir, "file:///tor.json")
-	if indexes, err := profileDir.Sessions(); err != nil || len(indexes) > 0 {
+	if indexes, err := profileDir.indexes(); err != nil || len(indexes) > 0 {
 		t.Errorf("got (%v, %v) without a directory, want no sessions", indexes, err)
 	}
 	for _, name := range []string{"session_10", "session_2", "session_0", "session_", "session_x", "session_-1", "7"} {
@@ -58,7 +58,7 @@ func TestSessions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	indexes, err := profileDir.Sessions()
+	indexes, err := profileDir.indexes()
 	if want := []int{0, 2, 10}; err != nil || !reflect.DeepEqual(indexes, want) {
 		t.Errorf("got (%v, %v), want %v", indexes, err, want)
 	}
@@ -72,7 +72,7 @@ func TestSessions(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ProfileDir(file).Sessions(); err == nil {
+	if _, err := ProfileDir(file).indexes(); err == nil {
 		t.Error("no error for a file in place of the directory")
 	}
 }

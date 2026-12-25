@@ -74,7 +74,7 @@ func (n Network) complete(at jsonconf.Location) (Network, error) {
 
 // Bridge describes a network interface of the host that leads into the chain. It requires root privileges.
 type Bridge struct {
-	// Name is the name of the network interface. The default is derived from the path of the profile.
+	// Name is the name of the network interface. By default, it is generated.
 	Name string
 	// DHCP provides the machines at the bridge with addresses and DNS servers.
 	DHCP bool
@@ -112,7 +112,7 @@ func (b *Bridge) check(at jsonconf.Location) error {
 
 // EthernetBridge describes an Ethernet bridge between network interfaces of the host and a [Bridge].
 type EthernetBridge struct {
-	// Name is the name of the network interface. The default is derived from the path of the profile.
+	// Name is the name of the network interface. By default, it is generated.
 	Name string
 	// Devices contains the network interfaces to connect. It is required.
 	Devices []string

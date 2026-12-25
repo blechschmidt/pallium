@@ -44,13 +44,31 @@ func NewProfileDir(runtimeDir, location string) ProfileDir {
 	return ProfileDir(filepath.Join(runtimeDir, profilePrefix+NewID(location).String()))
 }
 
+// profileDirs returns the directories of all profiles that have sessions. The sessions do not have to be running.
+func profileDirs(runtimeDir string) ([]ProfileDir, error) {
+	entries, err := os.ReadDir(runtimeDir)
+	if err != nil {
+		return nil, fmt.Errorf("cannot list the sessions: %w", err)
+	}
+	var profiles []ProfileDir
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), profilePrefix) {
+			profiles = append(profiles, ProfileDir(filepath.Join(runtimeDir, entry.Name())))
+		}
+	}
+	return profiles, nil
+}
+
+// runtimeDir returns the directory with the state of all sessions.
+func (d ProfileDir) runtimeDir() string { return filepath.Dir(string(d)) }
+
 // Session returns the directory for the state of a session. It does not create the directory.
 func (d ProfileDir) Session(index int) Dir {
 	return Dir(filepath.Join(string(d), sessionPrefix+strconv.Itoa(index)))
 }
 
-// Sessions returns the sorted indexes of all sessions that have a directory.
-func (d ProfileDir) Sessions() ([]int, error) {
+// indexes returns the sorted indexes of all sessions that have a directory, including those that do not run any more.
+func (d ProfileDir) indexes() ([]int, error) {
 	entries, err := os.ReadDir(string(d))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("cannot list the sessions: %w", err)

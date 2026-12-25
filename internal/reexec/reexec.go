@@ -2,6 +2,7 @@
 package reexec
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -86,7 +87,14 @@ func closeOnExec() error {
 // Command returns a command that starts pallium in the given role. Other users can see the arguments. Use a connection
 // from ipc.Pair for everything else.
 func Command(name string, args ...string) *exec.Cmd {
-	return &exec.Cmd{Path: self, Args: append([]string{programName, hiddenCommand, name}, args...)}
+	return CommandContext(context.Background(), name, args...)
+}
+
+// CommandContext is similar to Command. The process is killed when the context is cancelled.
+func CommandContext(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, self)
+	cmd.Args = append([]string{programName, hiddenCommand, name}, args...)
+	return cmd
 }
 
 // SealedCommand is similar to Command, but for processes that untrusted programs can control. Those can write to the

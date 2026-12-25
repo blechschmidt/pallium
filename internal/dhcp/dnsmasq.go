@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/blechschmidt/pallium/internal/dns"
 	"github.com/blechschmidt/pallium/internal/netaddr"
 	"github.com/blechschmidt/pallium/internal/netns"
 	"github.com/blechschmidt/pallium/internal/network"
@@ -51,8 +52,7 @@ func (c Config) String() string {
 	servers := make(map[bool][]string)
 	forward := len(c.DNS) == 0
 	for _, server := range c.DNS {
-		// Other machines cannot use a server that is available only in the set.
-		forward = forward || server.IsLoopback() || server.IsUnspecified() || server.IsLinkLocalUnicast()
+		forward = forward || dns.IsLocal(server) // Other machines cannot use it.
 		text := server.WithZone("").String()
 		if server.Is6() {
 			text = "[" + text + "]"
