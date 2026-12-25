@@ -1,0 +1,266 @@
+package transfer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/blechschmidt/pallium/internal/sysutil"
+)
+
+// chunkSize is the number of bytes that are copied until the context is checked again.
+const chunkSize = 16 << 20
+
+// newDirectoryMode keeps others out of a directory until it is complete.
+const newDirectoryMode fs.FileMode = 0o700
+
+// Copy copies a file, or a directory if recursive is true. If the destination is an existing directory, the copy gets
+// the name of the source in it.
+//
+// Symbolic links are followed, so the copy contains the files that they refer to. New files get the permissions of the
+// original files, apart from those that the umask removes and the bits that change the user of a program. An existing
+// file is overwritten, but an existing directory is not. If parts of a directory cannot be copied, the result is an
+// error, but the remaining parts exist.
+func Copy(ctx context.Context, source, destination Location, recursive bool) error {
+	file, err := source.open(unix.O_RDONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	destination, _, err = destination.inDirectory(source)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return copyFile(ctx, file, info, source, destination)
+	}
+	if !recursive {
+		return fmt.Errorf("%s is a directory, which can only be copied recursively", source)
+	}
+	umask, err := sysutil.Umask()
+	if err != nil {
+		return err
+	}
+	target, err := destination.entry()
+	if err != nil {
+		return err
+	}
+	defer target.close()
+	parent, err := target.openRoot()
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	t := &tree{ctx: ctx, source: source, destination: destination, followLinks: true, umask: fs.FileMode(umask).Perm()}
+	err = t.copyDirectory(file, "", nil, parent, target.name)
+	return errors.Join(append(t.errs, err)...)
+}
+
+// copyFile copies a single file. The destination can be a symbolic link to another file.
+func copyFile(ctx context.Context, file *os.File, info fs.FileInfo, source, destination Location) error {
+	if source.Root != nil && !info.Mode().IsRegular() {
+		return pathError("copy", source, errNotRegular)
+	}
+	// Not even root may open the files of others in directories like /tmp if the flags would permit to create a new one.
+	target, err := destination.open(unix.O_WRONLY, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		target, err = destination.open(unix.O_WRONLY|unix.O_CREAT, info.Mode())
+	}
+	if err != nil {
+		return err
+	}
+	defer target.Close()
+	existing, err := target.Stat()
+	switch {
+	case err != nil:
+		return pathError("examine", destination, err)
+	case os.SameFile(info, existing):
+		return sameFileError(source, destination)
+	case existing.Mode().IsRegular():
+		if err := target.Truncate(0); err != nil {
+			return pathError("truncate", destination, err)
+		}
+	case destination.Root != nil:
+		return pathError("open", destination, errNotRegular)
+	}
+	return copyContent(ctx, target, file, destination, source)
+}
+
+func sameFileError(source, destination Location) error {
+	return fmt.Errorf("%s and %s are the same file", source, destination)
+}
+
+// copyContent copies everything until the end of the source, and closes the target. The locations are for messages.
+func copyContent(ctx context.Context, target, source *os.File, to, from Location) error {
+	for {
+		if err := context.Cause(ctx); err != nil {
+			return err
+		}
+		_, err := io.CopyN(target, source, chunkSize)
+		switch pathErr, _ := errors.AsType[*fs.PathError](err); {
+		case err == nil:
+		case err == io.EOF:
+			if err := target.Close(); err != nil { // This can be the first report of a failed write.
+				return pathError("write", to, err)
+			}
+			return nil
+		case pathErr != nil && pathErr.Op == "read":
+			return pathError("read", from, err)
+		default:
+			return pathError("write", to, err)
+		}
+	}
+}
+
+// tree copies the content of a directory. All new files are created through descriptors of their directories, so that
+// nobody can redirect them with a symbolic link.
+type tree struct {
+	ctx                 context.Context
+	source, destination Location
+	// followLinks replaces symbolic links by the files that they refer to. In this case, an error does not keep the
+	// remaining files from being copied.
+	followLinks bool
+	// umask contains the permissions that the new files do not get.
+	umask fs.FileMode
+
+	// top is the new directory. It can be inside the source.
+	top  fs.FileInfo
+	errs []error
+}
+
+// from returns the location of a file in the source. The path is empty for the source itself, or starts with a slash.
+func (t *tree) from(path string) Location { return below(t.source, path) }
+
+// to returns the location of the copy.
+func (t *tree) to(path string) Location { return below(t.destination, path) }
+
+func below(directory Location, path string) Location {
+	if path == "" {
+		return directory
+	}
+	return Location{Root: directory.Root, Path: strings.TrimRight(directory.Path, "/") + path}
+}
+
+// copyEntry copies an entry of a directory. The ancestors are the directories on the way to it.
+func (t *tree) copyEntry(directory *os.File, name, path string, ancestors []fs.FileInfo, target *os.Root, newName string) error {
+	file, err := openAt(directory, name, unix.O_RDONLY)
+	switch {
+	case err == unix.ELOOP && t.followLinks:
+		// The directory is not enough to resolve the link, because it can lead to any other directory of the source.
+		if file, err = t.from(path).open(unix.O_RDONLY, 0); err != nil {
+			return err
+		}
+	case err == unix.ELOOP:
+		return t.copyLink(directory, name, path, target, newName)
+	case err != nil:
+		return pathError("open", t.from(path), err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	switch {
+	case err != nil:
+		return pathError("examine", t.from(path), err)
+	case info.IsDir():
+		return t.copyDirectory(file, path, ancestors, target, newName)
+	case !info.Mode().IsRegular():
+		return pathError("copy", t.from(path), errNotRegular)
+	}
+	return t.copyRegular(file, info, path, target, newName)
+}
+
+func (t *tree) copyLink(directory *os.File, name, path string, target *os.Root, newName string) error {
+	buffer := make([]byte, unix.PathMax)
+	length, err := unix.Readlinkat(int(directory.Fd()), name, buffer)
+	if err != nil {
+		return pathError("read", t.from(path), err)
+	}
+	if err := target.Symlink(string(buffer[:length]), newName); err != nil {
+		return pathError("create", t.to(path), err)
+	}
+	return nil
+}
+
+func (t *tree) copyRegular(source *os.File, info fs.FileInfo, path string, target *os.Root, name string) error {
+	mode := info.Mode().Perm() &^ t.umask
+	file, err := target.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return pathError("create", t.to(path), err)
+	}
+	defer file.Close()
+	if err := file.Chmod(mode); err != nil { // The kernel has applied the umask of the process.
+		return pathError("change the permissions of", t.to(path), err)
+	}
+	if err := copyContent(t.ctx, file, source, t.to(path), t.from(path)); err != nil {
+		return err
+	}
+	if err := target.Chtimes(name, time.Time{}, info.ModTime()); err != nil {
+		return pathError("change the time of", t.to(path), err)
+	}
+	return nil
+}
+
+func (t *tree) copyDirectory(source *os.File, path string, ancestors []fs.FileInfo, parent *os.Root, name string) error {
+	info, err := source.Stat()
+	if err != nil {
+		return pathError("examine", t.from(path), err)
+	}
+	isSame := func(other fs.FileInfo) bool { return os.SameFile(info, other) }
+	switch {
+	case t.top != nil && isSame(t.top):
+		return intoItselfError(t.from(path))
+	case slices.ContainsFunc(ancestors, isSame):
+		return fmt.Errorf("%s: the link leads to a directory that contains it", t.from(path))
+	}
+	if err := parent.Mkdir(name, newDirectoryMode); err != nil {
+		return pathError("create", t.to(path), err)
+	}
+	target, err := parent.OpenRoot(name)
+	if err != nil {
+		return pathError("open", t.to(path), err)
+	}
+	defer target.Close()
+	if t.top == nil {
+		// The names in the source are read afterwards. Otherwise, a move into the source would delete the copy, too.
+		if t.top, err = target.Stat("."); err != nil {
+			return pathError("examine", t.to(path), err)
+		}
+	}
+	names, err := source.Readdirnames(-1)
+	if err != nil {
+		return pathError("read", t.from(path), err)
+	}
+	slices.Sort(names)
+	ancestors = append(slices.Clip(ancestors), info)
+	for _, name := range names {
+		err := t.copyEntry(source, name, path+"/"+name, ancestors, target, name)
+		if err != nil && (!t.followLinks || t.ctx.Err() != nil) {
+			return err
+		}
+		if err != nil {
+			t.errs = append(t.errs, err)
+		}
+	}
+	if err := target.Chmod(".", info.Mode().Perm()&^t.umask); err != nil {
+		return pathError("change the permissions of", t.to(path), err)
+	}
+	if err := target.Chtimes(".", time.Time{}, info.ModTime()); err != nil {
+		return pathError("change the time of", t.to(path), err)
+	}
+	return nil
+}
+
+func intoItselfError(location Location) error {
+	return fmt.Errorf("%s: a directory cannot be copied or moved into itself", location)
+}

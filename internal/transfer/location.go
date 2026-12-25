@@ -1,0 +1,175 @@
+// Package transfer copies and moves files between the host and the sandboxes of sessions.
+//
+// The programs in a sandbox control its files and can change them at any time. Hence, a path in a sandbox is always
+// resolved by the kernel relative to the root directory of the sandbox, so that no symbolic link in it leads to a file
+// of the host. Only the caller has access to both sides.
+package transfer
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"strings"
+
+	"golang.org/x/sys/unix"
+)
+
+// maxAttempts limits how often a path in a sandbox is resolved again because a program has moved a directory meanwhile.
+const maxAttempts = 100
+
+var (
+	errNoOpenat2 = errors.New("the files of a sandbox are not accessible without the system call openat2: it requires " +
+		"Linux 5.6, and some containers and services block it")
+	errNotRegular = errors.New("not a regular file")
+)
+
+// Location is the path of a file on the host or in a sandbox.
+type Location struct {
+	// Root is the root directory of the sandbox. If it is nil, the file is on the host.
+	Root *os.File
+	// Path is the path as the host or the sandbox sees it. In a sandbox, relative paths start in the root directory.
+	Path string
+}
+
+// String describes the location for messages.
+func (l Location) String() string {
+	if l.Root != nil {
+		return l.Path + " in the sandbox"
+	}
+	return l.Path
+}
+
+// open opens the file with flags of open(2). It never waits, for example for the other end of a named pipe.
+func (l Location) open(flags int, mode fs.FileMode) (*os.File, error) {
+	flags = completeFlags(flags)
+	how := &unix.OpenHow{
+		Flags: uint64(flags), Mode: uint64(mode.Perm()), Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_MAGICLINKS,
+	}
+	for attempt := 1; ; attempt++ {
+		var fd int
+		var err error
+		if l.Root == nil {
+			fd, err = unix.Open(l.Path, flags, uint32(mode.Perm()))
+		} else {
+			fd, err = unix.Openat2(int(l.Root.Fd()), l.Path, how)
+		}
+		switch {
+		case err == nil:
+			return os.NewFile(uintptr(fd), l.Path), nil
+		case err == unix.EINTR, err == unix.EAGAIN && attempt < maxAttempts:
+			continue
+		case err == unix.ENOSYS:
+			return nil, errNoOpenat2
+		}
+		return nil, pathError("open", l, err)
+	}
+}
+
+// openAt opens an entry of a directory. If it is a symbolic link, the error is ELOOP, unless the flags contain O_PATH.
+func openAt(directory *os.File, name string, flags int) (*os.File, error) {
+	for {
+		fd, err := unix.Openat(int(directory.Fd()), name, completeFlags(flags|unix.O_NOFOLLOW), 0)
+		if err == nil {
+			return os.NewFile(uintptr(fd), name), nil
+		}
+		if err != unix.EINTR {
+			return nil, err
+		}
+	}
+}
+
+func completeFlags(flags int) int {
+	if flags&unix.O_PATH == 0 { // openat2 does not permit this combination.
+		flags |= unix.O_NONBLOCK | unix.O_NOCTTY
+	}
+	return flags | unix.O_CLOEXEC
+}
+
+// pathError describes a failed operation. Paths in the error itself are left out, because most of them are only names
+// in a directory.
+func pathError(operation string, location Location, err error) error {
+	if number, ok := errors.AsType[unix.Errno](err); ok {
+		err = number
+	}
+	if err == unix.ENXIO { // The file is a socket, or a named pipe that nobody uses.
+		err = errNotRegular
+	}
+	return &fs.PathError{Op: operation, Path: location.String(), Err: err}
+}
+
+// entry is a name in a directory, which may not exist. The directory remains the same if somebody moves it.
+type entry struct {
+	Location
+	directory *os.File // opened with O_PATH
+	name      string
+}
+
+// entry opens the directory that contains the file. The file itself can be a symbolic link.
+func (l Location) entry() (*entry, error) {
+	path := strings.TrimRight(l.Path, "/")
+	split := strings.LastIndexByte(path, '/') + 1
+	name := path[split:]
+	if !isName(name) {
+		return nil, fmt.Errorf("%s: the path does not end with the name of a file", l)
+	}
+	parent := Location{Root: l.Root, Path: path[:split]}
+	if parent.Path == "" {
+		parent.Path = "."
+	}
+	directory, err := parent.open(unix.O_PATH|unix.O_DIRECTORY, 0)
+	if err != nil {
+		return nil, err
+	}
+	return &entry{Location: l, directory: directory, name: name}, nil
+}
+
+func isName(name string) bool { return name != "" && name != "." && name != ".." }
+
+func (e *entry) close() error { return e.directory.Close() }
+
+// info returns information about the file, or about the link if it is one.
+func (e *entry) info() (fs.FileInfo, error) {
+	file, err := openAt(e.directory, e.name, unix.O_PATH)
+	if err != nil {
+		return nil, pathError("open", e.Location, err)
+	}
+	defer file.Close()
+	return file.Stat()
+}
+
+// openRoot returns the directory of the entry in the form that provides operations on whole directory trees.
+func (e *entry) openRoot() (*os.Root, error) {
+	root, err := os.OpenRoot(fmt.Sprintf("/proc/self/fd/%d", e.directory.Fd()))
+	if err != nil {
+		return nil, pathError("open the directory of", e.Location, err)
+	}
+	return root, nil
+}
+
+// inDirectory returns the location of a file with the same name as the source, if the location is that of an existing
+// directory. Otherwise, it returns the location itself.
+func (l Location) inDirectory(source Location) (_ Location, changed bool, err error) {
+	file, err := l.open(unix.O_PATH, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return l, false, nil
+	}
+	if err != nil {
+		return l, false, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return l, false, err
+	}
+	if !info.IsDir() {
+		return l, false, nil
+	}
+	name := strings.TrimRight(source.Path, "/")
+	name = name[strings.LastIndexByte(name, '/')+1:]
+	if !isName(name) {
+		return l, false, fmt.Errorf("%s is a directory, but the path of the source does not contain a name for the new file", l)
+	}
+	l.Path = strings.TrimRight(l.Path, "/") + "/" + name
+	return l, true, nil
+}
