@@ -8,9 +8,9 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/blechschmidt/pallium/internal/config"
-	"github.com/blechschmidt/pallium/internal/forward"
 	"github.com/blechschmidt/pallium/internal/hops"
 	"github.com/blechschmidt/pallium/internal/ipc"
 	"github.com/blechschmidt/pallium/internal/logging"
@@ -19,6 +19,9 @@ import (
 )
 
 const supervisorRole = "supervisor"
+
+// noticeDelay is the time after which the user gets to know why the end of a session takes so long.
+const noticeDelay = 3 * time.Second
 
 func init() {
 	supervisor.Register(supervisorRole, supervise)
@@ -107,10 +110,6 @@ func runSession(ctx context.Context, end context.CancelCauseFunc, p plan, resour
 	if err := c.connect(ctx); err != nil {
 		return err
 	}
-	last := c.sets[len(c.sets)-1]
-	if err := forward.Start(p.Config.Network.PortForwarding.Local, last, &resources.Cleanup); err != nil {
-		return err
-	}
 	ready.set(c.sets)
 	s := state{PID: os.Getpid(), Profile: string(p.Location), Workdir: p.Config.Sandbox.Workdir}
 	for i, set := range c.sets {
@@ -130,6 +129,9 @@ func runSession(ctx context.Context, end context.CancelCauseFunc, p plan, resour
 		return err
 	}
 	<-ctx.Done()
+	time.AfterFunc(noticeDelay, func() {
+		slog.Info("The session ends as soon as its programs have ended and the last data that they have sent has arrived.")
+	})
 	return nil
 }
 

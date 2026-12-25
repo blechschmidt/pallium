@@ -149,11 +149,14 @@ func (n *Namespace) startInit(userNamespace bool) error {
 	if n.init, err = sysutil.Start(cmd); err != nil {
 		return err
 	}
-	n.cleanup.Add(n.stopInit)
+	n.cleanup.Add(n.EndPrograms)
 	return nil
 }
 
-func (n *Namespace) stopInit() error {
+// EndPrograms ends all programs in the namespaces, including the init process. Programs have a short time to end by
+// themselves. Of the namespaces, only the network remains until Close is called, so that the programs can use it up to
+// their end, and the kernel can deliver what they have sent.
+func (n *Namespace) EndPrograms() error {
 	n.control.CloseWrite() // tells the init process to end, unless it has already ended
 	select {
 	case <-n.init.Done():
@@ -207,7 +210,7 @@ func (n *Namespace) PID() int { return n.init.PID() }
 // Done returns a channel that is closed when the namespaces do not exist any more.
 func (n *Namespace) Done() <-chan struct{} { return n.init.Done() }
 
-// Close ends all programs in the namespaces and removes the namespaces. Programs have a short time to end by themselves.
+// Close removes the namespaces. If there are still programs in them, it calls EndPrograms.
 func (n *Namespace) Close() error { return n.cleanup.Run() }
 
 // ReplaceFiles replaces files in /etc of the namespaces. The files of the host do not change.

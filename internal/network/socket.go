@@ -79,8 +79,17 @@ func selectIncoming(sockets []socket) []nft.Connection {
 	return slices.Compact(connections)
 }
 
-// socket is a socket of any program.
-type socket struct{ local, remote netip.AddrPort }
+// socket is a socket of any program, or of one that has already ended.
+type socket struct {
+	local, remote netip.AddrPort
+	// state is the state of a TCP connection, for example unix.BPF_TCP_ESTABLISHED.
+	state uint8
+	// unconfirmed is the number of bytes whose receipt the other side has not confirmed yet. The end of a stream counts as
+	// one more.
+	unconfirmed uint64
+	// inode is the number by which /proc/<pid>/fd refers to the socket. It is zero if no process uses the socket any more.
+	inode uint64
+}
 
 // listens says whether the socket is not connected with a certain other one.
 func (s socket) listens() bool { return s.remote.Port() == 0 }
@@ -112,22 +121,31 @@ func parseSockets(input io.Reader) ([]socket, error) {
 	lines := bufio.NewScanner(input)
 	lines.Scan() // titles
 	for lines.Scan() {
-		// The first fields are the number of the line, and the local and the remote address.
-		fields := strings.Fields(lines.Text())
-		if len(fields) < 3 {
-			return nil, fmt.Errorf("unexpected line %q", lines.Text())
-		}
-		local, err := parseSocketAddress(fields[1])
+		s, err := parseSocket(lines.Text())
 		if err != nil {
 			return nil, err
 		}
-		remote, err := parseSocketAddress(fields[2])
-		if err != nil {
-			return nil, err
-		}
-		sockets = append(sockets, socket{local, remote})
+		sockets = append(sockets, s)
 	}
 	return sockets, lines.Err()
+}
+
+// parseSocket parses a line. Its first fields are the number of the line, the local and the remote address, the state, and
+// the lengths of the queues for sending and receiving. The tenth one is the inode.
+func parseSocket(line string) (s socket, _ error) {
+	fields := strings.Fields(line)
+	if len(fields) < 10 {
+		return s, fmt.Errorf("unexpected line %q", line)
+	}
+	var errs [5]error
+	s.local, errs[0] = parseSocketAddress(fields[1])
+	s.remote, errs[1] = parseSocketAddress(fields[2])
+	state, err := strconv.ParseUint(fields[3], 16, 8)
+	s.state, errs[2] = uint8(state), err
+	sending, _, _ := strings.Cut(fields[4], ":")
+	s.unconfirmed, errs[3] = strconv.ParseUint(sending, 16, 32)
+	s.inode, errs[4] = strconv.ParseUint(fields[9], 10, 64)
+	return s, errors.Join(errs[:]...)
 }
 
 // parseSocketAddress parses an address such as 0100007F:0016. It consists of numbers with 32 bits, each of which the

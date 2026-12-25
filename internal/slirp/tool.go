@@ -25,6 +25,8 @@ import (
 const (
 	// startTimeout limits how long a program needs to start.
 	startTimeout = 30 * time.Second
+	// finishTimeout limits how long a program still passes on data at the end.
+	finishTimeout = 10 * time.Second
 	// stopGrace is the time that a program has to end.
 	stopGrace = 2 * time.Second
 	// readyFD is the file to which a program writes a byte as soon as it is ready.
@@ -221,8 +223,8 @@ func startTool(ctx context.Context, name string, cmd *exec.Cmd, cleanup *sysutil
 	if err != nil {
 		return nil, err
 	}
-	cleanup.Add(func() error { return started.Stop(stopGrace) })
 	p := &process{started, name, output}
+	cleanup.Add(p.stop)
 	stderr.Close()
 	signal.Close() // Otherwise, the end of the program would go unnoticed.
 
@@ -244,6 +246,20 @@ func startTool(ctx context.Context, name string, cmd *exec.Cmd, cleanup *sysutil
 		return nil, err
 	}
 	return p, nil
+}
+
+// stop ends the program as soon as it has passed on what it has received from others, because it has already confirmed the
+// receipt of it.
+func (p *process) stop() error {
+	ctx, cancel := context.WithTimeout(context.Background(), finishTimeout)
+	defer cancel()
+	if !network.AwaitClosing(ctx, p.PID()) {
+		slog.Warn("Servers have not received everything that the programs have sent.", "program", p.name)
+		if err := network.ResetOnExit(p.PID()); err != nil {
+			slog.Debug("servers can mistake the end of the program for the end of its data", "error", err)
+		}
+	}
+	return p.Stop(stopGrace)
 }
 
 // Wait waits until the program has ended, and returns the reason. It never returns nil.

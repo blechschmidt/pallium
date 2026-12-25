@@ -17,9 +17,28 @@ import (
 	"time"
 )
 
-const echoHelper = "echo"
+const (
+	echoHelper   = "echo"
+	answerHelper = "answer"
+)
 
 func init() {
+	// This function of the test program sends something to its first client and ends at once, without waiting for anything.
+	helpers[answerHelper] = func() error {
+		listener, err := net.Listen("tcp4", os.Args[1])
+		if err != nil {
+			return err
+		}
+		fmt.Println("ready")
+		conn, err := listener.Accept()
+		if err != nil {
+			return err
+		}
+		if _, err := conn.Write(make([]byte, lastTransfer)); err != nil {
+			return err
+		}
+		return conn.Close()
+	}
 	// This function of the test program runs in a session. It returns to its clients what they send over TCP or UDP. A
 	// connection begins with a line that contains the address of the client.
 	helpers[echoHelper] = func() error {
@@ -65,7 +84,13 @@ func startEcho(t *testing.T, network string) *frontEnd {
 // runEcho runs pallium with arguments that start an echo server.
 func runEcho(t *testing.T, args ...string) *frontEnd {
 	t.Helper()
-	f := startProcess(t, palliumCommand(args...), func(cmd *exec.Cmd) { cmd.Env = append(os.Environ(), helperEnv+"="+echoHelper) })
+	return startHelper(t, echoHelper, args...)
+}
+
+// startHelper runs pallium with arguments that start a function of the test program, and waits until it is ready.
+func startHelper(t *testing.T, helper string, args ...string) *frontEnd {
+	t.Helper()
+	f := startProcess(t, palliumCommand(args...), func(cmd *exec.Cmd) { cmd.Env = append(os.Environ(), helperEnv+"="+helper) })
 	t.Cleanup(f.end)
 	f.waitForText("ready\n")
 	return f
@@ -152,14 +177,14 @@ func TestPortForwarding(t *testing.T) {
 		expectTCP(t, "127.0.0.1:1338")
 	})
 
+	modes := map[string]string{"default": "", "two_hops": `"chain": [{"type": "dummy"}, {"type": "dummy"}], `}
+	for _, backend := range slirpBackends {
+		modes[backend.name] = `"force_slirp": true, "slirp_backend": "` + backend.name + `", `
+	}
 	t.Run("modes", func(t *testing.T) {
-		modes := map[string]string{"two_hops": `"chain": [{"type": "dummy"}, {"type": "dummy"}]`}
-		for _, backend := range slirpBackends {
-			modes[backend.name] = `"force_slirp": true, "slirp_backend": "` + backend.name + `"`
-		}
 		for name, properties := range modes {
 			t.Run(name, func(t *testing.T) {
-				startEcho(t, properties+", "+forwardings(forwardTCP, forwardUDP))
+				startEcho(t, properties+forwardings(forwardTCP, forwardUDP))
 				expectTCP(t, "127.0.0.1:1337")
 				thisMachine.expectEcho(t, "127.0.0.1", 1337, 1000)
 			})
@@ -219,6 +244,26 @@ func TestPortForwarding(t *testing.T) {
 				t.Errorf("got the error %v after the end of the session, want that nobody uses the port", err)
 			}
 			check.nothingRemains()
+		}
+	})
+
+	// The last answer arrives even if the session ends together with the server.
+	t.Run("last_answer", func(t *testing.T) {
+		for name, properties := range modes {
+			t.Run(name, func(t *testing.T) {
+				f := startHelper(t, answerHelper, "exec", `{"network": {`+properties+forwardings(forwardTCP)+`}}`, testExecutable(t), "127.0.0.1:8000")
+				conn, err := net.DialTimeout("tcp4", "127.0.0.1:1337", connectTimeout)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+				if size, err := readSlowly(conn.(*net.TCPConn)); size != lastTransfer || err != nil {
+					t.Errorf("the client has got %d of %d bytes and the error %v", size, lastTransfer, err)
+				}
+				if status := f.wait(); status != 0 || f.text() != "ready\n" {
+					t.Errorf("the session has ended with the status %d and the output %q", status, f.text())
+				}
+			})
 		}
 	})
 

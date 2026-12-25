@@ -8,10 +8,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync"
+	"time"
 
 	"github.com/blechschmidt/pallium/internal/config"
 	"github.com/blechschmidt/pallium/internal/dhcp"
 	"github.com/blechschmidt/pallium/internal/dns"
+	"github.com/blechschmidt/pallium/internal/forward"
 	"github.com/blechschmidt/pallium/internal/hops"
 	"github.com/blechschmidt/pallium/internal/netns"
 	"github.com/blechschmidt/pallium/internal/network"
@@ -25,6 +28,9 @@ const (
 	nextName     = "next"     // to the next hop
 	bridgeName   = "bridge"   // from the last hop to the host
 )
+
+// deliveryTimeout limits how long the last data of all programs can take to arrive at the end of a session.
+const deliveryTimeout = 10 * time.Second
 
 // chain builds the namespaces of a session one after another, and connects each with the previous one.
 type chain struct {
@@ -87,10 +93,24 @@ func (c *chain) connect(ctx context.Context) error {
 		}
 		c.cleanup.Add(c.host.Close)
 	}
+	deliveryDeadline := sync.OnceValue(func() time.Time { return time.Now().Add(deliveryTimeout) })
 	for i, hop := range c.hops {
 		if err := c.addHop(ctx, i, hop); err != nil {
 			return fmt.Errorf("cannot set up hop %d (%s): %w", i, hop.Type(), err)
 		}
+		if i == len(c.hops)-1 {
+			if err := forward.Start(c.Config.Network.PortForwarding.Local, c.sets[i], c.cleanup); err != nil {
+				return err
+			}
+		}
+		// The programs can use the network up to their end, and what they have sent arrives before it disappears.
+		c.cleanup.Add(func() error {
+			err := c.sets[i].EndPrograms()
+			ctx, cancel := context.WithDeadline(context.Background(), deliveryDeadline())
+			defer cancel()
+			network.AwaitDelivery(ctx, c.sets[i])
+			return err
+		})
 	}
 	if c.localServer.IsValid() {
 		slog.Warn("Programs may be unable to look up names, because the DNS server of the system only answers the system "+

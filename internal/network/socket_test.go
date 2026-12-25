@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/blechschmidt/pallium/internal/nft"
 )
 
@@ -22,25 +24,31 @@ func TestParseSockets(t *testing.T) {
 	for _, test := range []struct{ name, table, want string }{
 		{"IPv4", `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 16528 1 0000000000000000 100 0 0 10 0
-   1: 0100090A:0016 0200090A:ACA6 01 00000000:00000000 00:00000000 00000000     0        0 16529 2 0000000000000000 20 0 0 10 -1
-`, "0.0.0.0:22 0.0.0.0:0, 10.9.0.1:22 10.9.0.2:44198"},
+   1: 0100090A:0016 0200090A:ACA6 04 000A9B01:00000010 00:00000000 00000000     0        0 16529 2 0000000000000000 20 0 0 10 -1
+`, "0.0.0.0:22 0.0.0.0:0 10 0 16528, 10.9.0.1:22 10.9.0.2:44198 4 695041 16529"},
 		{"IPv6", `  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 00000000000000000000000000000000:0050 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1
    1: 0000000000000000FFFF00000100090A:0050 0000000000000000FFFF00000200090A:0400 01 00000000:00000000 00:00000000 00000000     0        0 2
    2: B80D0120000000000000000001000000:0050 B80D0120000000000000000002000000:FFFF 01 00000000:00000000 00:00000000 00000000     0        0 3
-`, "[::]:80 [::]:0, 10.9.0.1:80 10.9.0.2:1024, [2001:db8::1]:80 [2001:db8::2]:65535"},
+`, "[::]:80 [::]:0 10 0 1, 10.9.0.1:80 10.9.0.2:1024 1 0 2, [2001:db8::1]:80 [2001:db8::2]:65535 1 0 3"},
 		{"no sockets", "titles\n", ""},
 		{"empty", "", ""},
-		{"incomplete line", "titles\n 0: 00000000:0016\n", `unexpected line " 0: 00000000:0016"`},
-		{"no port", "titles\n 0: 00000000 00000000:0000\n", `strconv.ParseUint: parsing "": invalid syntax`},
-		{"no hexadecimal number", "titles\n 0: 0000000g:0016 00000000:0000\n", "encoding/hex: invalid byte: U+0067 'g'"},
-		{"unknown length", "titles\n 0: 0000000000:0016 00000000:0000\n", `invalid address "0000000000:0016"`},
+		{"incomplete line", "titles\n 0: 00000000:0016 00000000:0000 0A\n", `unexpected line " 0: 00000000:0016 00000000:0000 0A"`},
+		{"no port", "titles\n 0: 00000000 00000000:0000 0A 0:0 0 0 0 0 0\n", `strconv.ParseUint: parsing "": invalid syntax`},
+		{
+			"no hexadecimal number", "titles\n 0: 0000000g:0016 00000000:0000 0A 0:0 0 0 0 0 0\n",
+			"encoding/hex: invalid byte: U+0067 'g'",
+		},
+		{"unknown length", "titles\n 0: 0000000000:0016 00000000:0000 0A 0:0 0 0 0 0 0\n", `invalid address "0000000000:0016"`},
+		{"no state", "titles\n 0: 00000000:0016 00000000:0000 x 0:0 0 0 0 0 0\n", `strconv.ParseUint: parsing "x": invalid syntax`},
+		{"no queue", "titles\n 0: 00000000:0016 00000000:0000 0A x 0 0 0 0 0\n", `strconv.ParseUint: parsing "x": invalid syntax`},
+		{"no inode", "titles\n 0: 00000000:0016 00000000:0000 0A 0:0 0 0 0 0 x\n", `strconv.ParseUint: parsing "x": invalid syntax`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			sockets, err := parseSockets(strings.NewReader(test.table))
 			var texts []string
 			for _, s := range sockets {
-				texts = append(texts, fmt.Sprint(s.local, " ", s.remote))
+				texts = append(texts, fmt.Sprint(s.local, " ", s.remote, " ", s.state, s.unconfirmed, s.inode))
 			}
 			got := strings.Join(texts, ", ")
 			if err != nil {
@@ -75,9 +83,14 @@ func TestListSockets(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		for i := range sockets {
+			sockets[i].inode = 0 // See TestSocketsOf.
+		}
 		from := client.LocalAddr().(*net.TCPAddr).AddrPort()
 		for _, want := range []socket{
-			{own, netip.AddrPortFrom(unspecified(own.Addr()), 0)}, {target, from}, {from, target},
+			{local: own, remote: netip.AddrPortFrom(unspecified(own.Addr()), 0), state: unix.BPF_TCP_LISTEN},
+			{local: target, remote: from, state: unix.BPF_TCP_ESTABLISHED},
+			{local: from, remote: target, state: unix.BPF_TCP_ESTABLISHED},
 		} {
 			if !slices.Contains(sockets, want) {
 				t.Errorf("%s: the list does not contain the socket %v", address, want)
@@ -96,7 +109,7 @@ func TestSelectIncoming(t *testing.T) {
 		"127.0.0.1:22 127.0.0.1:50002", "[::1]:80 [::1]:50002", "127.0.0.1:50002 127.0.0.1:22",
 	} {
 		local, remote, _ := strings.Cut(text, " ")
-		sockets = append(sockets, socket{netip.MustParseAddrPort(local), netip.MustParseAddrPort(remote)})
+		sockets = append(sockets, socket{local: netip.MustParseAddrPort(local), remote: netip.MustParseAddrPort(remote)})
 	}
 	want := []nft.Connection{
 		{LocalPort: 22, Remote: netip.MustParseAddrPort("198.51.100.7:50000")},
