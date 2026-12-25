@@ -315,7 +315,7 @@ func TestJoin(t *testing.T) {
 			t.Error("the program of the front end is visible in the other set")
 		}
 		for index, want := range []string{firstAddress, secondAddress} {
-			expectOutput(t, session.join(index), "ip -brief address show "+linkName+" | grep -o '10[.0-9]*'", want)
+			expectOutput(t, session.join(index), "ip -4 -oneline address show "+linkName+" | tr -s ' ' | cut -d ' ' -f 4 | cut -d / -f 1", want)
 			namespace, err := namespaceOf(session.Inits[index], "net")
 			if err != nil {
 				t.Fatal(err)

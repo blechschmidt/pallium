@@ -101,6 +101,25 @@ func TestInsideDelivery(t *testing.T) {
 	waitFor(t, stream.Delivered)
 }
 
+// TestInsideDeliveryLock checks that a stream does not look for missing data while somebody else uses the connection. For
+// this, it changes the limit of the send buffer for a moment, which must not affect others.
+func TestInsideDeliveryLock(t *testing.T) {
+	stream, _, _ := connectInside(t)
+	stream.endpoint.LockUser()
+	answered := make(chan struct{})
+	go func() {
+		defer close(answered)
+		stream.Delivered()
+	}()
+	select {
+	case <-answered:
+		t.Error("The stream has not waited.")
+	case <-time.After(20 * time.Millisecond):
+	}
+	stream.endpoint.UnlockUser()
+	<-answered
+}
+
 // TestInsideBacklog checks how much the stack keeps for a program that does not read anything.
 func TestInsideBacklog(t *testing.T) {
 	// The buffers have space for the last piece, although the program does not read it. It does not fill them completely,
