@@ -286,11 +286,12 @@ func TestDebug(t *testing.T) {
 	addSession(t, dirs, secret, 1)
 
 	report := pallium("debug")
+	rows := regexp.MustCompile(` +\|`).ReplaceAllString(report.stdout, " |") // The width depends on the kernel.
 	for _, want := range []string{
-		"version              | ", "kernel               | Linux ", "profiles             | " + profiles + "\n", "IP versions          | IPv4",
-		"slirp4netns          | ", "session              | secret, index 1, supervisor 11\n",
+		"version | ", "kernel | Linux ", "profiles | " + profiles + "\n", "IP versions | IPv4", "slirp4netns | ",
+		"session | secret, index 1, supervisor 11\n",
 	} {
-		if report.status != 0 || !strings.Contains(report.stdout, want) {
+		if report.status != 0 || !strings.Contains(rows, want) {
 			t.Errorf("got %+v, want %q", report, want)
 		}
 	}

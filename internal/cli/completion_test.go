@@ -92,6 +92,9 @@ func TestCompletion(t *testing.T) {
 	expect(logging.LevelNames(), "--loglevel", "")
 	expect([]string{"WARNING"}, "--loglevel", "=", "WARN")
 
+	if os.Getuid() == 0 {
+		t.Skip("the directory with the profiles of root cannot be replaced")
+	}
 	profiles, files := []string{"tor", `two\ words`, "vpn"}, []string{"file", "directory", "home"}
 	for _, test := range []struct {
 		want  []string
