@@ -25,12 +25,17 @@ const onHost = -1
 // captureGrace is the time that tcpdump has to write the last packets.
 const captureGrace = 2 * time.Second
 
-// captureLink records the packets at both ends of a link. The hops are those at its outer and its inner end.
+// captureLink records the packets at both ends of a link. The hops are those at its outer and its inner end. If the outer
+// end is a network stack in user space, there is nothing to record.
 func (c *chain) captureLink(ctx context.Context, link network.Link, outerHop, innerHop int) error {
 	if c.CaptureDir == "" {
 		return nil
 	}
-	return errors.Join(c.capture(ctx, outerHop, link.Outer.Name), c.capture(ctx, innerHop, link.Inner.Name))
+	var outerErr error
+	if link.Outer.Space != nil {
+		outerErr = c.capture(ctx, outerHop, link.Outer.Name)
+	}
+	return errors.Join(outerErr, c.capture(ctx, innerHop, link.Inner.Name))
 }
 
 // capture records the packets of a network interface in a file with a name such as 0-next.pcap or host-pallium0.pcap.

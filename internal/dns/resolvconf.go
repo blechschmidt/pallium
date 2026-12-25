@@ -37,6 +37,17 @@ func FormatResolvConf(servers []netip.Addr) []byte {
 	return content.Bytes()
 }
 
+// ReplaceServers replaces the name servers in a resolv.conf file. The other settings remain.
+func ReplaceServers(content []byte, servers ...netip.Addr) []byte {
+	var result []byte
+	for line := range bytes.Lines(content) {
+		if fields := bytes.Fields(line); len(fields) == 0 || string(fields[0]) != "nameserver" {
+			result = append(bytes.TrimSuffix(append(result, line...), []byte("\n")), '\n')
+		}
+	}
+	return append(result, FormatResolvConf(servers)...)
+}
+
 // ParseOpenVPNOptions returns the addresses of the name servers that an OpenVPN server has sent. OpenVPN passes its
 // options to scripts as environment variables, for example foreign_option_1=dhcp-option DNS 10.0.0.1.
 func ParseOpenVPNOptions(environment []string) []netip.Addr {

@@ -41,16 +41,31 @@ func TestCheckSupport(t *testing.T) {
 		"empty": {document: `{}`},
 		"supported": {document: `{"network": {"chain": [{"type": "dummy", "dns": ["1.1.1.1"]}], "kill_switch": false},
 			"sandbox": {"hostname": "a", "workdir": "/"}, "run": {"command": "true", "quiet": true}}`},
-		"network with root privileges": {document: network, root: true},
-		"network without root privileges": {document: network, want: []string{
-			"network.bridge: requires root privileges", "network.outbound_interface: requires root privileges",
-		}},
+		"network with root privileges":    {document: network, root: true},
+		"network without root privileges": {document: network, want: []string{"network.bridge: requires root privileges"}},
+		"embedded network stack": {
+			document: `{"network": {"bridge": {}, "outbound_interface": "eth0", "force_slirp": true, "slirp_backend": "embedded"}}`, root: true,
+		},
+		"external network stack": {
+			document: `{"network": {"bridge": {}, "outbound_interface": "eth0", "force_slirp": true, "slirp_backend": "external"}}`, root: true,
+			want: []string{
+				`network.outbound_interface: requires the embedded network stack, not "external"`,
+				`network.bridge: requires the embedded network stack, not "external"`,
+			},
+		},
+		"external network stack without root privileges": {
+			document: `{"network": {"outbound_interface": "eth0", "slirp_backend": "slirp4netns"}}`,
+			want:     []string{`network.outbound_interface: requires the embedded network stack, not "slirp4netns"`},
+		},
+		"unused external network stack": {
+			document: `{"network": {"bridge": {}, "outbound_interface": "eth0", "slirp_backend": "external"}}`, root: true,
+		},
 		"chain": {document: `{"chain": [{"type": "dummy", "dns": ["1.1.1.1", "tcp://1.1.1.1"]}, {"type": "tor"}]}`, root: true, want: []string{
 			"network.chain[0].dns[1]: is not supported yet", `network.chain[1]: the hop type "tor" is not supported yet`,
 		}},
-		"user-mode network": {
-			document: `{"network": {"force_slirp": true, "port_forwarding": {"local": ["tcp://127.0.0.1:1:127.0.0.1:2"]}}}`, root: true,
-			want: []string{"network.force_slirp: is not supported yet", "network.port_forwarding: is not supported yet"},
+		"port forwarding": {
+			document: `{"network": {"port_forwarding": {"local": ["tcp://127.0.0.1:1:127.0.0.1:2"]}}}`,
+			want:     []string{"network.port_forwarding: is not supported yet"},
 		},
 		"sandbox": {
 			document: `{"sandbox": {"virtuser": "a", "paths": {}, "gui": true, "audio": true, "gvisor": true, "unpriv_user_ns": false}}`,
@@ -133,7 +148,8 @@ func TestCompleteChain(t *testing.T) {
 
 func TestRoutes(t *testing.T) {
 	prefix := netip.MustParsePrefix
-	c := &chain{hops: []hops.Hop{&hops.Dummy{}, &hops.Dummy{}}, versions: []network.Version{network.IPv4, network.IPv6}}
+	both := []network.Version{network.IPv4, network.IPv6}
+	c := &chain{hops: []hops.Hop{&hops.Dummy{}, &hops.Dummy{}}, versions: both, available: both}
 	defaults := []netip.Prefix{prefix("0.0.0.0/0"), prefix("::/0")}
 	expect := func(hop int, want ...netip.Prefix) {
 		t.Helper()
@@ -146,7 +162,10 @@ func TestRoutes(t *testing.T) {
 	c.Config.Network.Routes = []netip.Prefix{prefix("10.0.0.0/8"), prefix("2001:db8::/32")}
 	expect(0, defaults...) // Only the programs of the user are restricted.
 	expect(1, c.Config.Network.Routes...)
-	c.versions = c.versions[:1]
+	c.available = both[:1] // The host has no access to the internet with IPv6, but maybe to other networks.
+	expect(0, prefix("0.0.0.0/0"))
+	expect(1, c.Config.Network.Routes...)
+	c.versions = both[:1]
 	expect(0, prefix("0.0.0.0/0"))
 	expect(1, prefix("10.0.0.0/8"))
 	c.Config.Network.Routes = []netip.Prefix{}
@@ -174,13 +193,20 @@ func TestNamespaceList(t *testing.T) {
 
 func TestFindResolvConf(t *testing.T) {
 	const reachable, local = "search example.org\nnameserver 192.0.2.1\n", "nameserver 127.0.0.53\noptions edns0\n"
-	for name, test := range map[string]struct{ first, second, want string }{
-		"reachable":            {reachable, "nameserver 1.1.1.1\n", reachable},
-		"local":                {local, reachable, reachable},
-		"both local":           {local, "nameserver ::1\n", local},
-		"only one is local":    {local + reachable, "nameserver 1.1.1.1\n", local + reachable},
-		"local, no other file": {local, "", local},
-		"no server":            {"# empty\n", reachable, "# empty\n"},
+	for name, test := range map[string]struct {
+		first, second, want string
+		local               string // the server if it only answers the host itself
+	}{
+		"reachable":            {reachable, "nameserver 1.1.1.1\n", reachable, ""},
+		"local":                {local, reachable, reachable, ""},
+		"both local":           {local, "nameserver ::1\n", local, "127.0.0.53"},
+		"only one is local":    {local + reachable, "nameserver 1.1.1.1\n", local + reachable, ""},
+		"local, no other file": {local, "", local, "127.0.0.53"},
+		"several local ones":   {"nameserver ::1\n" + local, "", "nameserver ::1\n" + local, "::1"},
+		"zone":                 {"nameserver fe80::1%eth0\n", "", "nameserver fe80::1%eth0\n", "fe80::1%eth0"},
+		"unspecified":          {"nameserver 0.0.0.0\n", "", "nameserver 0.0.0.0\n", "127.0.0.1"},
+		"unspecified, IPv6":    {"nameserver ::\n", "", "nameserver ::\n", "::1"},
+		"no server":            {"# empty\n", reachable, "# empty\n", ""},
 	} {
 		directory := t.TempDir()
 		first, second := filepath.Join(directory, "first"), filepath.Join(directory, "second")
@@ -192,12 +218,16 @@ func TestFindResolvConf(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if got, err := findResolvConf(first, second); err != nil || string(got) != test.want {
-			t.Errorf("%s: got %q (%v), want %q", name, got, err, test.want)
+		var wantLocal netip.Addr
+		if test.local != "" {
+			wantLocal = netip.MustParseAddr(test.local)
+		}
+		if got, local, err := findResolvConf(first, second); err != nil || string(got) != test.want || local != wantLocal {
+			t.Errorf("%s: got %q, %v (%v), want %q, %v", name, got, local, err, test.want, wantLocal)
 		}
 	}
-	if got, err := findResolvConf(filepath.Join(t.TempDir(), "missing"), "/etc/passwd"); err != nil || got != nil {
-		t.Errorf("got %q (%v) without a file", got, err)
+	if got, local, err := findResolvConf(filepath.Join(t.TempDir(), "missing"), "/etc/passwd"); err != nil || got != nil || local.IsValid() {
+		t.Errorf("got %q, %v (%v) without a file", got, local, err)
 	}
 }
 

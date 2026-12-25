@@ -18,11 +18,6 @@ func checkSupport(c config.Config, root bool) error {
 			errs = append(errs, at.Errorf("is not supported yet"))
 		}
 	}
-	requiresRoot := func(at jsonconf.Location, used bool) {
-		if used && !root {
-			errs = append(errs, at.Errorf("requires root privileges"))
-		}
-	}
 
 	network := at.Property("network")
 	for i, hop := range c.Network.Chain {
@@ -34,9 +29,20 @@ func checkSupport(c config.Config, root bool) error {
 			missing(at.Property("dns").Element(i), server.TCP)
 		}
 	}
-	requiresRoot(network.Property("bridge"), c.Network.Bridge != nil)
-	requiresRoot(network.Property("outbound_interface"), c.Network.OutboundInterface != "")
-	missing(network.Property("force_slirp"), c.Network.ForceSlirp)
+	if c.Network.Bridge != nil && !root {
+		errs = append(errs, network.Property("bridge").Errorf("requires root privileges"))
+	}
+	if usesSlirp(c, root) && c.Network.SlirpBackend != config.SlirpEmbedded {
+		for _, setting := range []struct {
+			name string
+			used bool
+		}{{"outbound_interface", c.Network.OutboundInterface != ""}, {"bridge", c.Network.Bridge != nil}} {
+			if setting.used {
+				errs = append(errs, network.Property(setting.name).Errorf("requires the embedded network stack, not %q",
+					c.Network.SlirpBackend))
+			}
+		}
+	}
 	missing(network.Property("port_forwarding"), len(c.Network.PortForwarding.Local) > 0)
 
 	sandbox := at.Property("sandbox")

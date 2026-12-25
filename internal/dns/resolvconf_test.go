@@ -59,6 +59,20 @@ func TestFormatResolvConf(t *testing.T) {
 	}
 }
 
+func TestReplaceServers(t *testing.T) {
+	server := netip.MustParseAddr("10.0.0.1")
+	for content, want := range map[string]string{
+		"":                        "nameserver 10.0.0.1\n",
+		"nameserver 127.0.0.53\n": "nameserver 10.0.0.1\n",
+		"# comment\n\nnameserver 127.0.0.53\n nameserver ::1\noptions edns0\nsearch example.org": "# comment\n\noptions edns0\n" +
+			"search example.org\nnameserver 10.0.0.1\n",
+	} {
+		if got := string(ReplaceServers([]byte(content), server)); got != want {
+			t.Errorf("got %q for %q, want %q", got, content, want)
+		}
+	}
+}
+
 func TestParseOpenVPNOptions(t *testing.T) {
 	got := ParseOpenVPNOptions([]string{
 		"PATH=/usr/bin",
