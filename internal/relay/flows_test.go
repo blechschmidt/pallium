@@ -3,6 +3,7 @@ package relay
 import (
 	"errors"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -56,21 +57,32 @@ func TestFlowLimit(t *testing.T) {
 	}
 }
 
+// TestFlowTimeout checks that a flow ends after some time without packets, but not if one has arrived in the meantime.
 func TestFlowTimeout(t *testing.T) {
-	const timeout = 100 * time.Millisecond
 	flows := NewFlows[int]()
-	unused, used := getFlow(t, flows, 1), getFlow(t, flows, 2)
-	for _, flow := range []*Flow{unused, used} {
-		flow.use(timeout)
-		flow.Conn.SetReadDeadline(time.Now()) // makes the table notice the timeout
+	var waits atomic.Int64 // how many times the table has started to wait for a packet
+	flow, err := flows.Get(1, listen, func(f *Flow) error {
+		waits.Add(1)
+		_, err := f.Conn.Read(make([]byte, 1))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for start := time.Now(); time.Since(start) < 3*timeout; time.Sleep(timeout / 50) {
-		used.Continue()
+	waitFor(t, func() bool { return waits.Load() == 1 })
+	flow.lastUse.Add(-int64(time.Hour))
+	flow.Continue()
+	flow.Conn.SetReadDeadline(time.Now()) // makes the table look for the last packet
+	waitFor(t, func() bool { return waits.Load() == 2 })
+
+	const timeout = 50 * time.Millisecond
+	start := time.Now()
+	flow.use(timeout)
+	flow.Conn.SetReadDeadline(time.Now())
+	waitFor(t, flow.hasEnded)
+	if passed := time.Since(start); passed < timeout {
+		t.Errorf("The flow has already ended after %v.", passed)
 	}
-	if !unused.hasEnded() || getFlow(t, flows, 2) != used {
-		t.Error("The wrong flow has ended.")
-	}
-	waitFor(t, used.hasEnded)
 	flows.mu.Lock()
 	defer flows.mu.Unlock()
 	if len(flows.active) != 0 {

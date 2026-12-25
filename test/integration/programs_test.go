@@ -530,13 +530,14 @@ func TestTerminal(t *testing.T) {
 			u.enter("until [ \"$(stty size)\" = '50 120' ]; do sleep 0.1; done; echo size-$((1 + 1))\r")
 			u.expect("size-2")
 
-			// Special keys affect only the program in the foreground of the shell.
-			u.enter("(echo waiting-$((1 + 1)); exec sleep 1002)\r")
+			// Special keys affect only the program in the foreground of the shell. The program writes the text itself, because
+			// bash can lose Ctrl+C while it is starting one.
+			u.enter("sh -c 'echo waiting-$((1 + 1)); exec sleep 1002'\r")
 			u.expect("waiting-2")
 			u.enter("\x03")
 			u.enter("echo status-$?\r")
 			u.expect("status-130")
-			u.enter("(echo waiting-$((1 + 2)); exec sleep 1003)\r")
+			u.enter("sh -c 'echo waiting-$((1 + 2)); exec sleep 1003'\r")
 			u.expect("waiting-3")
 			u.enter("\x1a")
 			u.expect("Stopped")

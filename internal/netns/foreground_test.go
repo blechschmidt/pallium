@@ -457,26 +457,37 @@ func waitForState(t *testing.T, pid int, want byte) {
 
 // TestSuspendWithoutShell checks that SIGTSTP does not stop the program forever if nobody could continue it.
 func TestSuspendWithoutShell(t *testing.T) {
-	cmd := reexec.Command("test-front-end", `trap 'exit 6' USR1; echo; while true; do sleep 0.01; done`)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	cmd.Stderr = os.Stderr
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	timer := time.AfterFunc(20*time.Second, func() { cmd.Process.Kill() })
-	defer timer.Stop()
-	readLine(t, stdout.(*os.File))
-	time.Sleep(100 * time.Millisecond) // The front end needs a moment to learn that the program is running.
-	for _, signal := range []syscall.Signal{syscall.SIGTSTP, syscall.SIGUSR1} {
-		if err := cmd.Process.Signal(signal); err != nil {
+	run := func(delay time.Duration) (status int) {
+		cmd := reexec.Command("test-front-end", `trap 'exit 6' USR1; echo; while true; do sleep 0.01; done`)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		cmd.Stderr = os.Stderr
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
 			t.Fatal(err)
 		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		timer := time.AfterFunc(20*time.Second, func() { cmd.Process.Kill() })
+		defer timer.Stop()
+		readLine(t, stdout.(*os.File))
+		time.Sleep(delay)
+		for _, signal := range []syscall.Signal{syscall.SIGTSTP, syscall.SIGUSR1} {
+			if err := cmd.Process.Signal(signal); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return exitStatus(cmd.Wait())
 	}
-	if status := exitStatus(cmd.Wait()); status != 6 {
+	// The front end needs a moment to learn that the program is running. Until then, the second signal cancels the start.
+	const cancelled = signalStatus + int(syscall.SIGUSR1)
+	delay := 100 * time.Millisecond
+	status := run(delay)
+	for status == cancelled && delay < 5*time.Second {
+		delay *= 2
+		status = run(delay)
+	}
+	if status != 6 {
 		t.Errorf("got the status %d, want 6", status)
 	}
 }

@@ -118,30 +118,35 @@ func TestInsideBacklog(t *testing.T) {
 			data := make([]byte, window+test.size*test.count)
 			rand.NewChaCha8([32]byte{}).Read(data)
 			var sent atomic.Int64
-			send := func(piece []byte) {
-				if err := stream.Send(piece); err != nil {
-					t.Error(err)
-				}
-				sent.Add(int64(len(piece)))
-			}
 			go func() {
-				send(data[:window])
-				for piece := range slices.Chunk(data[window:], test.size) {
-					send(piece)
+				pieces := slices.AppendSeq([][]byte{data[:window]}, slices.Chunk(data[window:], test.size))
+				for _, piece := range append(pieces, make([]byte, lastPiece)) {
+					if stream.Send(piece) != nil {
+						return // Data is missing then.
+					}
+					sent.Add(int64(len(piece)))
 				}
-				send(make([]byte, lastPiece))
 			}()
+			waitFor(t, func() bool { return sent.Load() >= window })
 			for last := int64(-1); sent.Load() != last; time.Sleep(50 * time.Millisecond) {
 				last = sent.Load()
 			}
-			if kept := int(sent.Load()) - unread(t, kernel); kept > test.limit {
-				t.Errorf("The stack keeps %d bytes, want at most %d.", kept, test.limit)
+			// Some data can still be on its way to the kernel of the program.
+			kept := func() int { return int(sent.Load()) - unread(t, kernel) }
+			for deadline := time.Now().Add(testTimeout); kept() > test.limit; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Errorf("The stack keeps %d bytes, want at most %d.", kept(), test.limit)
+					break
+				}
 			}
 			got := make([]byte, len(data))
 			if _, err := io.ReadFull(program, got); err != nil || !bytes.Equal(got, data) {
 				t.Errorf("The program has got something else (%v).", err)
 			}
 			waitFor(t, func() bool { return int(sent.Load()) == len(data)+lastPiece })
+			if size := stream.endpoint.SocketOptions().GetSendBufferSize(); size != sendBufferSize {
+				t.Errorf("The stack has changed the size of its buffer to %d.", size)
+			}
 		})
 	}
 }
