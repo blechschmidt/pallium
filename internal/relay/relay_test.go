@@ -3,9 +3,11 @@ package relay
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"slices"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -220,54 +222,83 @@ func TestRunResetAfterEnd(t *testing.T) {
 	expectEnd(t, ended)
 }
 
-// scriptedStream is a connection in which everything happens at a given time.
-type scriptedStream struct {
+// scriptedClient sends data all the time. It confirms every answer two seconds after it has got it.
+type scriptedClient struct {
 	Stream
-	receive func() ([]byte, error)
-	send    func([]byte) error
-	reset   func()
+	start time.Time
+
+	mu         sync.Mutex
+	events     []string
+	lastAnswer time.Time
 }
 
-func (s scriptedStream) Receive() ([]byte, error) { return s.receive() }
-func (s scriptedStream) Send(data []byte) error   { return s.send(data) }
-func (s scriptedStream) Reset()                   { s.reset() }
-func (scriptedStream) CloseWrite() error          { return nil }
-func (scriptedStream) Delivered() bool            { return true }
-func (scriptedStream) Close() error               { return nil }
+func (c *scriptedClient) note(event string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.events = append(c.events, fmt.Sprintf("%s after %v", event, time.Since(c.start)))
+}
+
+func (c *scriptedClient) Receive() ([]byte, error) { return TakeBuffer(), nil }
+func (c *scriptedClient) CloseWrite() error        { return nil }
+func (c *scriptedClient) Reset()                   { c.note("reset") }
+
+func (c *scriptedClient) Close() error {
+	c.note("closed")
+	return nil
+}
+
+func (c *scriptedClient) Send(data []byte) error {
+	c.note(string(data))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lastAnswer = time.Now()
+	return nil
+}
+
+func (c *scriptedClient) Delivered() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Since(c.lastAnswer) >= 2*time.Second
+}
+
+// scriptedServer sends one answer per second, and does not take any data.
+type scriptedServer struct {
+	Stream
+	answers []string
+	end     error // what follows after the last answer
+}
+
+func (s *scriptedServer) Receive() ([]byte, error) {
+	time.Sleep(time.Second)
+	if len(s.answers) == 0 {
+		return nil, s.end
+	}
+	buffer := TakeBuffer()
+	size := copy(buffer, s.answers[0])
+	s.answers = s.answers[1:]
+	return buffer[:size], nil
+}
+
+func (s *scriptedServer) Send([]byte) error { return syscall.EPIPE }
+func (s *scriptedServer) Delivered() bool   { return true }
+func (s *scriptedServer) Close() error      { return nil }
+func (s *scriptedServer) Reset()            {}
 
 // TestRunLastData checks that a client gets everything that has arrived from a server, although it cannot send anything to
-// the server any more.
+// the server any more. Its connection has to exist until it has confirmed the last answer.
 func TestRunLastData(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		answers := []string{"first", "second"}
-		var got []string
-		client := scriptedStream{
-			receive: func() ([]byte, error) { return TakeBuffer(), nil },
-			send: func(data []byte) error {
-				got = append(got, string(data))
-				return nil
-			},
-			reset: func() { got = append(got, "reset") },
-		}
-		server := scriptedStream{
-			receive: func() ([]byte, error) {
-				time.Sleep(time.Second)
-				if len(answers) == 0 {
-					return nil, syscall.ECONNRESET
+	for name, end := range map[string]error{"interruption": syscall.ECONNRESET, "regular end": io.EOF} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := &scriptedClient{start: time.Now()}
+				Run(client, &scriptedServer{answers: []string{"first", "second"}, end: end})
+				got := slices.Compact(client.events) // Both directions can reset the connection.
+				if want := []string{"first after 1s", "second after 2s", "reset after 4s"}; !slices.Equal(got, want) {
+					t.Errorf("The client has noticed %q, want %q.", got, want)
 				}
-				buffer := TakeBuffer()
-				size := copy(buffer, answers[0])
-				answers = answers[1:]
-				return buffer[:size], nil
-			},
-			send:  func([]byte) error { return syscall.EPIPE },
-			reset: func() {},
-		}
-		Run(client, server)
-		if want := []string{"first", "second", "reset"}; !slices.Equal(slices.Compact(got), want) {
-			t.Errorf("The client has got %q, want %q.", got, want)
-		}
-	})
+			})
+		})
+	}
 }
 
 // TestRunUnread makes sure that a client that does not read cannot delay the end of an interrupted connection forever.
