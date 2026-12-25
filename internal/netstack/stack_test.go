@@ -520,7 +520,7 @@ func TestTCPRefused(t *testing.T) {
 			"by server": v.server(), "other port": netip.AddrPortFrom(v.stack.Addr(), dnsPort+1),
 		} {
 			t.Run(name, func(t *testing.T) {
-				server := unusedPort(t, v.loopback)
+				server := unusedPort(t, "tcp", v.loopback)
 				programs := newPrograms(t, server)
 				for range 3 {
 					_, err := v.dialAgain(t, programs, to)
@@ -530,12 +530,12 @@ func TestTCPRefused(t *testing.T) {
 				}
 				// Programs regard some ICMP messages as a refusal as well, but a computer sends a reset.
 				device, program := newTestDevice(t, server), netip.AddrPortFrom(v.program.Addr(), 1234)
-				device.inject(newSegment(program, to, header.TCPFlagSyn, 1), program, to)
+				device.inject(newSegment(program, to, header.TCPFlagSyn, 1, 0), program, to)
 				answer := device.read(t)
 				if answer.TransportProtocolNumber != header.TCPProtocolNumber {
 					t.Fatalf("The answer has the protocol %d.", answer.TransportProtocolNumber)
 				}
-				segment := header.TCP(slices.Concat(answer.TransportHeader().Slice(), answer.Data().AsRange().ToSlice()))
+				segment := segmentOf(answer)
 				if want := header.TCPFlagRst | header.TCPFlagAck; segment.Flags() != want || segment.SourcePort() != to.Port() {
 					t.Errorf("The answer comes from the port %d and has the flags %v, want %d and %v.",
 						segment.SourcePort(), segment.Flags(), to.Port(), want)
@@ -556,9 +556,9 @@ func TestTCPAttempts(t *testing.T) {
 		listener.SetDeadline(time.Now().Add(testTimeout))
 		device := newTestDevice(t, listener.Addr().(*net.TCPAddr).AddrPort())
 		program := netip.AddrPortFrom(v.program.Addr(), 1234)
-		const syn, ack, fin, reset = header.TCPFlagSyn, header.TCPFlagAck, header.TCPFlagFin, header.TCPFlagRst
+		const syn, ack, fin, reset = flagSyn, flagAck, header.TCPFlagFin, flagReset
 		send := func(flags header.TCPFlags, sequence uint32) {
-			device.inject(newSegment(program, v.server(), flags, sequence), program, v.server())
+			device.inject(newSegment(program, v.server(), flags, sequence, 0), program, v.server())
 		}
 		// Only the last two ask for a connection. The program repeats the first one if the server does not answer in time.
 		for _, flags := range []header.TCPFlags{reset, fin, fin | syn, syn, syn} {
@@ -575,7 +575,7 @@ func TestTCPAttempts(t *testing.T) {
 		}
 		var answer header.TCP
 		for _, want := range []header.TCPFlags{reset | ack, reset | ack, syn | ack} { // Nobody answers a reset.
-			answer = header.TCP(device.read(t).TransportHeader().Slice())
+			answer = segmentOf(device.read(t))
 			if answer.Flags() != want {
 				t.Fatalf("The stack has answered with the flags %v, want %v.", answer.Flags(), want)
 			}
@@ -590,8 +590,9 @@ func TestTCPAttempts(t *testing.T) {
 
 func TestTCPAttemptLimit(t *testing.T) {
 	c := newConnections(&netStack{})
-	program := func(port int) stack.TransportEndpointID {
-		return stack.TransportEndpointID{Remote: netip.AddrPortFrom(versions[0].program.Addr(), uint16(port))}
+	program := func(port int) (request connectionRequest) {
+		request.id.Remote = netip.AddrPortFrom(versions[0].program.Addr(), uint16(port))
+		return request
 	}
 	for i := range maxAttempts {
 		if !c.begin(program(i)) {
@@ -601,7 +602,7 @@ func TestTCPAttemptLimit(t *testing.T) {
 	if c.begin(program(maxAttempts)) {
 		t.Error("The number of attempts is not limited.")
 	}
-	c.end(program(0))
+	c.end(program(0).id)
 	if c.begin(program(1)) {
 		t.Error("The same attempt has begun twice.")
 	}
@@ -610,13 +611,19 @@ func TestTCPAttemptLimit(t *testing.T) {
 	}
 }
 
+// segmentOf returns the part of a packet that belongs to TCP.
+func segmentOf(pkt *stack.PacketBuffer) header.TCP {
+	return slices.Concat(pkt.TransportHeader().Slice(), pkt.Data().AsRange().ToSlice())
+}
+
 // newSegment returns a packet of a connection without the header of the Internet Protocol.
-func newSegment(from, to netip.AddrPort, flags header.TCPFlags, sequence uint32) *stack.PacketBuffer {
+func newSegment(from, to netip.AddrPort, flags header.TCPFlags, sequence, acknowledgment uint32) *stack.PacketBuffer {
 	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{ReserveHeaderBytes: header.IPv6MinimumSize + header.TCPMinimumSize})
 	pkt.TransportProtocolNumber = header.TCPProtocolNumber
 	segment := header.TCP(pkt.TransportHeader().Push(header.TCPMinimumSize))
 	segment.Encode(&header.TCPFields{
-		SrcPort: from.Port(), DstPort: to.Port(), SeqNum: sequence, DataOffset: header.TCPMinimumSize, Flags: flags, WindowSize: 1 << 15,
+		SrcPort: from.Port(), DstPort: to.Port(), SeqNum: sequence, AckNum: acknowledgment,
+		DataOffset: header.TCPMinimumSize, Flags: flags, WindowSize: 1 << 15,
 	})
 	sum := header.PseudoHeaderChecksum(header.TCPProtocolNumber, from.Addr(), to.Addr(), header.TCPMinimumSize)
 	segment.SetChecksum(^segment.CalculateChecksum(sum))
@@ -640,9 +647,13 @@ func newTestDevice(t *testing.T, server netip.AddrPort) testDevice {
 
 // inject sends a packet of a program after adding the header of the Internet Protocol.
 func (d testDevice) inject(pkt *stack.PacketBuffer, from, to netip.AddrPort) {
+	d.InjectInbound(protocolOf(from.Addr()), fromProgram(pkt, from, to))
+}
+
+// fromProgram adds the header of the Internet Protocol to a packet, which then looks like that of a device.
+func fromProgram(pkt *stack.PacketBuffer, from, to netip.AddrPort) *stack.PacketBuffer {
 	addNetworkHeader(pkt, from.Addr(), to.Addr())
-	sent := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: pkt.ToBuffer()})
-	d.InjectInbound(protocolOf(from.Addr()), sent)
+	return stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: pkt.ToBuffer()})
 }
 
 // read returns the next packet to a program.
@@ -670,49 +681,81 @@ func (v version) dialAgain(t *testing.T, programs *stack.Stack, server netip.Add
 	return conn, err
 }
 
-// unusedPort returns an address at which no server listens.
-func unusedPort(t *testing.T, address netip.Addr) netip.AddrPort {
+// unusedPort returns an address at which no server listens. Nobody else can use the port during the test, because it is
+// that of a connected socket, which only accepts packets from the other end.
+func unusedPort(t *testing.T, network string, address netip.Addr) netip.AddrPort {
 	t.Helper()
-	conn, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.AddrPortFrom(address, 0)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	return conn.LocalAddr().(*net.UDPAddr).AddrPort()
-}
-
-// TestTCPSamePort makes sure that a program can use the port of an ended connection again.
-func TestTCPSamePort(t *testing.T) {
-	forEachVersion(t, func(t *testing.T, v version) {
-		listener, err := net.Listen("tcp", net.JoinHostPort(v.loopback.String(), "0"))
+	other := netip.AddrPortFrom(address, 1).String()
+	if network == "tcp" {
+		listener, err := net.Listen(network, net.JoinHostPort(address.String(), "0"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer listener.Close()
-		go func() {
-			for {
-				conn, err := listener.Accept()
-				if err != nil {
-					return
-				}
-				conn.Write([]byte("response")) // The server is the first one to end the connection.
-				conn.Close()
-			}
-		}()
-		programs := newPrograms(t, listener.Addr().(*net.TCPAddr).AddrPort())
-		for range 3 {
-			conn, err := v.dialAgain(t, programs, v.server())
-			if err != nil {
-				t.Fatal(err)
-			}
-			conn.SetDeadline(time.Now().Add(testTimeout))
-			response, err := io.ReadAll(conn)
-			if err != nil || string(response) != "response" {
-				t.Errorf("got %q: %v", response, err)
+		t.Cleanup(func() { listener.Close() })
+		other = listener.Addr().String()
+	}
+	conn, err := net.Dial(network, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return netip.MustParseAddrPort(conn.LocalAddr().String())
+}
+
+// TestTCPSamePort makes sure that a program can use the port of its last connection again immediately.
+func TestTCPSamePort(t *testing.T) {
+	const want = "response"
+	for name, test := range map[string]struct {
+		serve func(net.Conn)
+		end   func(*testing.T, *stack.Stack, *gonet.TCPConn)
+	}{
+		"ended by server": {func(net.Conn) {}, func(t *testing.T, _ *stack.Stack, conn *gonet.TCPConn) {
+			if rest, err := io.ReadAll(conn); err != nil || len(rest) != 0 {
+				t.Errorf("The response continues with %q (%v).", rest, err)
 			}
 			conn.Close()
-		}
-	})
+		}},
+		"interrupted by program": {
+			func(conn net.Conn) { io.Copy(io.Discard, conn) },
+			func(t *testing.T, programs *stack.Stack, _ *gonet.TCPConn) { onlyEndpoint(t, programs).Abort() },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			forEachVersion(t, func(t *testing.T, v version) {
+				listener, err := net.Listen("tcp", net.JoinHostPort(v.loopback.String(), "0"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer listener.Close()
+				go func() {
+					for {
+						conn, err := listener.Accept()
+						if err != nil {
+							return
+						}
+						go func() {
+							defer conn.Close()
+							io.WriteString(conn, want)
+							test.serve(conn)
+						}()
+					}
+				}()
+				programs := newPrograms(t, listener.Addr().(*net.TCPAddr).AddrPort())
+				for i := range 20 {
+					conn, err := v.dialAgain(t, programs, v.server())
+					if err != nil {
+						t.Fatalf("The connection %d is not possible: %v", i+1, err)
+					}
+					conn.SetDeadline(time.Now().Add(testTimeout))
+					response := make([]byte, len(want))
+					if _, err := io.ReadFull(conn, response); err != nil || string(response) != want {
+						t.Errorf("got %q: %v", response, err)
+					}
+					test.end(t, programs, conn)
+				}
+			})
+		})
+	}
 }
 
 func dialUDP(t *testing.T, programs *stack.Stack, server netip.AddrPort) *gonet.UDPConn {
@@ -838,7 +881,7 @@ func TestUDPRefused(t *testing.T) {
 			"unavailable": {netip.AddrPortFrom(v.unavailable, dnsPort), host},
 		} {
 			t.Run(name, func(t *testing.T) {
-				device := newTestDevice(t, unusedPort(t, v.loopback))
+				device := newTestDevice(t, unusedPort(t, "udp", v.loopback))
 				for range 3 { // An error must not prevent further packets.
 					request := newPacket(header.UDPProtocolNumber, program, test.to, []byte("request"))
 					device.inject(request, program, test.to)

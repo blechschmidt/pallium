@@ -69,6 +69,7 @@ func TestSlirp(t *testing.T) {
 		t.Run("privileges", func(t *testing.T) { testSlirpPrivileges(t, root) })
 	})
 	t.Run("errors", func(t *testing.T) { testSlirpErrors(t, c) })
+	t.Run("same_port", func(t *testing.T) { testSlirpSamePort(t, c, second) })
 	t.Run("ping", func(t *testing.T) { testSlirpPing(t, c) })
 	t.Run("tunnel", func(t *testing.T) { testSlirpTunnel(t, c) })
 	t.Run("local_dns", func(t *testing.T) { testLocalDNS(t, c, second) })
@@ -198,6 +199,29 @@ func testSlirpErrors(t *testing.T, c palliumClient) {
 			t.Errorf("a connection to %s is possible", server)
 		} else if !errors.Is(err, syscall.EHOSTUNREACH) {
 			t.Errorf("got the error %v for an address that does not exist", err)
+		}
+	}
+}
+
+// testSlirpSamePort interrupts connections, and always uses the same port for the next one immediately. The network stack
+// must accept it although it may still deal with the previous one.
+func testSlirpSamePort(t *testing.T, c palliumClient, server host) {
+	const port, connections = 8080, 100
+	server.listen(t, port)
+	s := c.start(t, "{}")
+	guest := s.host(t, 0)
+	for _, address := range []string{echo4, echo6} {
+		start := time.Now()
+		for i := range connections {
+			conn, err := guest.connect(netip.AddrPortFrom(netip.MustParseAddr(address), port), connectTimeout, fromPort(1234))
+			if err != nil {
+				t.Fatalf("the connection %d to %s is not possible: %v", i+1, address, err)
+			}
+			conn.Close()
+		}
+		// If the network stack ignores a request, the kernel repeats it after a second.
+		if elapsed := time.Since(start); elapsed > 10*time.Second {
+			t.Errorf("%d connections to %s have taken %v", connections, address, elapsed)
 		}
 	}
 }

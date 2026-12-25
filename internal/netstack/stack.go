@@ -48,7 +48,7 @@ func newStack(link stack.LinkEndpoint, config Config) (*netStack, error) {
 	s.stack.SetTransportProtocolHandler(header.UDPProtocolNumber, flows.handleUDP)
 	s.stack.SetTransportProtocolHandler(header.ICMPv4ProtocolNumber, flows.handleEcho)
 	s.stack.SetTransportProtocolHandler(header.ICMPv6ProtocolNumber, flows.handleEcho)
-	if err := s.connect(link); err != nil {
+	if err := s.connect(newGate(link, connections)); err != nil {
 		return nil, fmt.Errorf("cannot connect the network stack: %w", err)
 	}
 	return s, nil

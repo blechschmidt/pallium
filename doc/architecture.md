@@ -434,7 +434,8 @@ program ── kernel ── previous ═══ TUN ═══ TCP/IP stack ─�
 - **TCP:** The process connects to the server before it answers the program. The program therefore sees the same as
   without pallium, for example that the server refuses the connection. The directions of a connection can end
   independently of each other. A reset on one side is a reset on the other one, but the data that has arrived before it
-  is passed on first.
+  is passed on first. A program can interrupt a connection and use the same port for the next one immediately. The
+  request then waits until gVisor has removed the previous connection, because gVisor could refuse it otherwise.
 - **End of the session:** The stack confirms the receipt of data before the server has got it. If a program sends
   something and ends immediately, the stack therefore continues until the server has received everything. If the server
   does not read it, the connection is reset. A regular end would tell the server that its data is complete.
@@ -499,7 +500,7 @@ between the values are meaningful):
 
 - [gvisor-tap-vsock](https://github.com/containers/gvisor-tap-vsock) 0.9.1 is a Go package on the basis of the same
   stack. It does not forward IPv6 connections, and requires many other modules.
-- Using the stack of gVisor directly requires about 1,100 lines of code in `internal/netstack`, and a part of
+- Using the stack of gVisor directly requires about 1,200 lines of code in `internal/netstack`, and a part of
   `internal/relay`, which port forwarding needs as well. In return, pallium decides what programs can reach, how errors
   look to them, which privileges the process has, and what happens to connections at the end of the session.
 - gVisor has no releases for Go programs. `go.mod` refers to a commit of its branch `go`, which contains generated code

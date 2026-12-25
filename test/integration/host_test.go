@@ -242,6 +242,20 @@ func fromAddress(address netip.Addr) option {
 	}
 }
 
+// fromPort sets the port of the sender.
+func fromPort(port int) option {
+	return func(socket int) error {
+		address, err := unix.Getsockname(socket) // It is empty, but has the right type.
+		switch address := address.(type) {
+		case *unix.SockaddrInet4:
+			address.Port = port
+		case *unix.SockaddrInet6:
+			address.Port = port
+		}
+		return errors.Join(err, unix.Bind(socket, address))
+	}
+}
+
 // connect opens a connection from the host. It ends with a reset. Otherwise, its last packets could be repeated during the
 // next test. Besides, there are servers that never close their end, such as the beacon outside of the virtual machine.
 // QEMU would keep such a connection, and could ignore a later one with the same port.
