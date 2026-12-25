@@ -42,6 +42,7 @@ func setTable(name string, networks []netip.Prefix, filter Filter) nft.Table {
 		rules = append(rules, append(rule, nft.From(network), nft.Accept()))
 	}
 	return nft.Table{Name: tablePrefix + name, Chains: []nft.Chain{
+		protection(name),
 		{Name: "forward", Hook: nft.Forward, Drop: true, Rules: rules},
 		masquerading(networks),
 	}}
@@ -56,6 +57,7 @@ func hostTable(name string, networks []netip.Prefix) nft.Table {
 	}
 	forward = append(forward, nft.Rule{nft.In(name), nft.Drop()}, nft.Rule{nft.Out(name), nft.Drop()})
 	return nft.Table{Name: tablePrefix + name, Chains: []nft.Chain{
+		protection(name),
 		{Name: "forward", Hook: nft.Forward, Rules: forward},
 		// Programs of the host must not connect to the services of a hop, such as the proxy of Tor. Untracked packets include
 		// the neighbor discovery of IPv6.
@@ -65,6 +67,13 @@ func hostTable(name string, networks []netip.Prefix) nft.Table {
 		}},
 		masquerading(networks),
 	}}
+}
+
+// protection returns a chain that keeps the services on the loopback interface out of reach of everybody behind the given
+// interface. The kernel always does this for IPv6. For IPv4, a system can switch it off with the parameter
+// route_localnet, which new network namespaces inherit.
+func protection(name string) nft.Chain {
+	return nft.Chain{Name: "arrival", Hook: nft.Raw, Rules: []nft.Rule{{nft.In(name), nft.To(loopbackIPv4), nft.Drop()}}}
 }
 
 // masquerading returns a chain that hides the addresses of the inner namespace.
@@ -129,7 +138,7 @@ func (b Bridge) table(device string, networks []netip.Prefix, incoming []nft.Con
 		postrouting.Rules = append(postrouting.Rules, nft.Rule{nft.Out(device), nft.From(network), nft.Return()})
 	}
 	postrouting.Rules = append(postrouting.Rules, nft.Rule{nft.Out(device), nft.Masquerade()})
-	table.Chains = append(table.Chains,
+	table.Chains = append(table.Chains, protection(device),
 		// The chain must not use the host as a gateway, because its traffic would bypass all hops. Filtered traffic of an
 		// Ethernet bridge has the same interface in both directions.
 		nft.Chain{Name: "forward", Hook: nft.Forward, Rules: []nft.Rule{
@@ -144,7 +153,7 @@ func (b Bridge) table(device string, networks []netip.Prefix, incoming []nft.Con
 func filterVersion(networks []netip.Prefix, version Version) []netip.Prefix {
 	var result []netip.Prefix
 	for _, network := range networks {
-		if versionOf(network.Addr()) == version {
+		if VersionOf(network.Addr()) == version {
 			result = append(result, network)
 		}
 	}
@@ -154,12 +163,14 @@ func filterVersion(networks []netip.Prefix, version Version) []netip.Prefix {
 func filterConnections(connections []nft.Connection, version Version) []nft.Connection {
 	var result []nft.Connection
 	for _, connection := range connections {
-		if versionOf(connection.Remote.Addr()) == version {
+		if VersionOf(connection.Remote.Addr()) == version {
 			result = append(result, connection)
 		}
 	}
 	return result
 }
+
+var loopbackIPv4 = netip.MustParsePrefix("127.0.0.0/8")
 
 // Networks that are not part of the internet. By default, traffic for them does not use the bridge, because the local
 // network would be cut off otherwise.

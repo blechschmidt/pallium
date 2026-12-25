@@ -295,6 +295,11 @@ table inet pallium-vpn {
 		iifname "vpn" fib daddr type local meta mark set 0x00706c6d
 	}
 
+	chain arrival {
+		type filter hook prerouting priority raw; policy accept;
+		iifname "vpn" ip daddr 127.0.0.0/8 drop
+	}
+
 	chain forward {
 		type filter hook forward priority filter; policy accept;
 		iifname "vpn" ct state established,related accept

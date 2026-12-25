@@ -136,11 +136,11 @@ func (b Bridge) add(handle *netlink.Handle, link Link) error {
 			}
 		}
 	}
-	if err := link.Outer.configure(link.Networks, OuterAddress); err != nil {
+	if err := link.Outer.configure(link.OuterAddresses()); err != nil {
 		return err
 	}
 	// The addresses belong to the Ethernet bridge, because the kernel does not receive packets on its ports.
-	if err := (End{link.Inner.Space, device}).configure(link.Networks, InnerAddress); err != nil {
+	if err := (End{link.Inner.Space, device}).configure(link.InnerAddresses()); err != nil {
 		return err
 	}
 	return b.route(handle, link, device, table)

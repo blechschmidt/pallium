@@ -43,6 +43,8 @@ type Link struct {
 	Outer, Inner End
 	// Networks contains at most one network for each IP version.
 	Networks []netip.Prefix
+	// MTU is the size of the largest packet. If it is zero, the kernel uses that of Ethernet.
+	MTU int
 }
 
 // OuterAddress returns the address of the outer end in a network of a link.
@@ -70,7 +72,7 @@ func (l Link) outerRules(filter Filter) error {
 			return err
 		}
 		for _, network := range l.Networks {
-			if err := sysutil.WriteSysctl(forwardingParameter(versionOf(network.Addr())), "1"); err != nil {
+			if err := sysutil.WriteSysctl(forwardingParameter(VersionOf(network.Addr())), "1"); err != nil {
 				return err
 			}
 		}
@@ -92,9 +94,9 @@ func (l Link) create() error {
 	return l.Inner.Space.Do(func() error {
 		return withNetlink(func(handle *netlink.Handle) error {
 			attributes := netlink.NewLinkAttrs()
-			attributes.Name, attributes.HardwareAddr = l.Inner.Name, newHardwareAddr()
+			attributes.Name, attributes.HardwareAddr, attributes.MTU = l.Inner.Name, newHardwareAddr(), l.MTU
 			err := handle.LinkAdd(&netlink.Veth{
-				LinkAttrs: attributes, PeerName: l.Outer.Name, PeerHardwareAddr: newHardwareAddr(),
+				LinkAttrs: attributes, PeerName: l.Outer.Name, PeerHardwareAddr: newHardwareAddr(), PeerMTU: uint32(l.MTU),
 				PeerNamespace: netlink.NsFd(int(namespace.Fd())),
 			})
 			switch {
@@ -146,25 +148,37 @@ func errDuplicate(name string) error {
 
 // configure assigns the addresses and activates both interfaces.
 func (l Link) configure() error {
-	return errors.Join(
-		l.Outer.configure(l.Networks, OuterAddress),
-		l.Inner.configure(l.Networks, InnerAddress))
+	return errors.Join(l.Outer.configure(l.OuterAddresses()), l.Inner.configure(l.InnerAddresses()))
 }
 
-// configure assigns an address of each network to the interface and activates it.
-func (e End) configure(networks []netip.Prefix, address func(netip.Prefix) netip.Addr) error {
+// OuterAddresses returns the addresses of the outer end. The lengths of the prefixes are those of the networks.
+func (l Link) OuterAddresses() []netip.Prefix { return l.addresses(OuterAddress) }
+
+// InnerAddresses returns the addresses of the inner end. The lengths of the prefixes are those of the networks.
+func (l Link) InnerAddresses() []netip.Prefix { return l.addresses(InnerAddress) }
+
+func (l Link) addresses(ofEnd func(netip.Prefix) netip.Addr) []netip.Prefix {
+	addresses := make([]netip.Prefix, len(l.Networks))
+	for i, network := range l.Networks {
+		addresses[i] = netip.PrefixFrom(ofEnd(network), network.Bits())
+	}
+	return addresses
+}
+
+// configure assigns the addresses to the interface and activates it.
+func (e End) configure(addresses []netip.Prefix) error {
 	return e.Space.Do(func() error {
 		return withNetlink(func(handle *netlink.Handle) error {
 			link, err := getLink(handle, e.Name)
 			if err != nil {
 				return err
 			}
-			if err := configureIPv6(e.Name, len(filterVersion(networks, IPv6)) > 0); err != nil {
+			if err := configureIPv6(e.Name, len(filterVersion(addresses, IPv6)) > 0); err != nil {
 				return err
 			}
-			for _, network := range networks {
-				own := &netlink.Addr{IPNet: ipNet(netip.PrefixFrom(address(network), network.Bits()))}
-				if network.Addr().Is6() {
+			for _, address := range addresses {
+				own := &netlink.Addr{IPNet: ipNet(address)}
+				if address.Addr().Is6() {
 					own.Flags = unix.IFA_F_NODAD
 				}
 				if err := handle.AddrAdd(link, own); err != nil {
@@ -211,7 +225,7 @@ func (l Link) addRoutes(handle *netlink.Handle, name string, destinations []neti
 		return err
 	}
 	for _, destination := range netaddr.Minimize(destinations) {
-		network, ok := l.network(versionOf(destination.Addr()))
+		network, ok := l.Network(VersionOf(destination.Addr()))
 		if !ok {
 			return fmt.Errorf("cannot add a route to %s, because the link does not support this IP version", destination)
 		}
@@ -226,10 +240,10 @@ func (l Link) addRoutes(handle *netlink.Handle, name string, destinations []neti
 	return nil
 }
 
-// network returns the network of the given IP version.
-func (l Link) network(version Version) (netip.Prefix, bool) {
+// Network returns the network of the given IP version.
+func (l Link) Network(version Version) (netip.Prefix, bool) {
 	for _, network := range l.Networks {
-		if versionOf(network.Addr()) == version {
+		if VersionOf(network.Addr()) == version {
 			return network, true
 		}
 	}

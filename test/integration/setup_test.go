@@ -78,6 +78,11 @@ default via fd70:616c:6c69::1 dev first proto 112 metric 1024 pref medium
 32766: from all lookup main`},
 		{"rules of the host", client, rules, `
 table inet pallium-pallium0 {
+	chain arrival {
+		type filter hook prerouting priority raw; policy accept;
+		iifname "pallium0" ip daddr 127.0.0.0/8 drop
+	}
+
 	chain forward {
 		type filter hook forward priority filter; policy accept;
 		oifname "pallium0" ct state established,related accept
@@ -123,6 +128,11 @@ table ip6 filter {
 }`},
 		{"rules of the first set", inSet(c.sets[0]), rules, `
 table inet pallium-next {
+	chain arrival {
+		type filter hook prerouting priority raw; policy accept;
+		iifname "next" ip daddr 127.0.0.0/8 drop
+	}
+
 	chain forward {
 		type filter hook forward priority filter; policy drop;
 		oifname "next" ct state established,related accept
@@ -573,4 +583,73 @@ func TestConnect(t *testing.T) {
 			t.Errorf("got the error %v, want %s", err, test.want)
 		}
 	}
+}
+
+// TestHasDefaultRoute looks for routes to the internet on hosts with different configurations.
+func TestHasDefaultRoute(t *testing.T) {
+	if !asSupervisor(t) {
+		return
+	}
+	expect := func(t *testing.T, h host, name string, want4, want6 bool) {
+		t.Helper()
+		for version, want := range map[network.Version]bool{network.IPv4: want4, network.IPv6: want6} {
+			var got bool
+			err := h.Do(func() (err error) {
+				got, err = network.HasDefaultRoute(version, name)
+				return err
+			})
+			if err != nil || got != want {
+				t.Errorf("IPv%d and the interface %q: got %t (%v), want %t", version, name, got, err, want)
+			}
+		}
+	}
+	run := func(name string, test func(*testing.T, host)) {
+		t.Run(name, func(t *testing.T) { test(t, newHost(t)) })
+	}
+
+	run("without_network", func(t *testing.T, h host) { expect(t, h, "", false, false) })
+	run("interfaces", func(t *testing.T, h host) {
+		uplink(t, h, "eth0", 100, "203.0.113.", "2001:db8:203::")
+		expect(t, h, "", true, true)
+		uplink(t, h, "eth1", 200, "198.51.100.", "2001:db8:198::")
+		expect(t, h, "eth0", true, true)
+		expect(t, h, "eth1", true, true)
+		h.shell(t, "ip -6 route delete default dev eth1")
+		expect(t, h, "", true, true)
+		expect(t, h, "eth1", true, false)
+		if err := h.Do(func() error { _, err := network.HasDefaultRoute(network.IPv4, "missing"); return err }); err == nil {
+			t.Error("there is no error for an interface that does not exist")
+		}
+		h.shell(t, "ip -6 route delete default; ip -4 route delete default; ip -4 route delete default")
+		expect(t, h, "", false, false) // The networks of the interfaces are still available.
+	})
+	run("rejected", func(t *testing.T, h host) {
+		// Some systems and VPNs reject the packets of an IP version in this way.
+		uplink(t, h, "eth0", 100, "203.0.113.", "2001:db8:203::")
+		h.shell(t, "ip -4 route add blackhole default metric 1; ip -6 route add unreachable default metric 1")
+		expect(t, h, "", false, false)
+		// The system can also keep all packets for itself.
+		h.shell(t, `for version in 4 6; do
+				ip -$version route delete default metric 1
+				ip -$version route add local default dev lo metric 1
+			done`)
+		expect(t, h, "", false, false)
+		h.shell(t, "ip -4 route delete local default; ip -6 route delete local default")
+		expect(t, h, "", true, true)
+	})
+	run("policy_routing", func(t *testing.T, h host) {
+		// The main table of a VPN client does not necessarily contain its routes.
+		uplink(t, h, "eth0", 100, "203.0.113.", "2001:db8:203::")
+		h.shell(t, `for version in 4 6; do
+				ip -$version route delete default
+				ip -$version route add default dev eth0 table 100
+				ip -$version rule add pref 10 lookup 100
+			done`)
+		expect(t, h, "", true, true)
+		// A pair of more specific routes is usual as well. It covers everything, but leaves the original route alone.
+		h.shell(t, `ip -4 rule delete pref 10; ip -6 rule delete pref 10
+			ip -4 route add 0.0.0.0/1 dev eth0; ip -4 route add 128.0.0.0/1 dev eth0
+			ip -6 route add ::/1 dev eth0; ip -6 route add 8000::/1 dev eth0`)
+		expect(t, h, "", true, true)
+	})
 }

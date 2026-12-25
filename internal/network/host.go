@@ -277,8 +277,8 @@ func chooseNetworks(handle *netlink.Handle, pool *Pool, versions []Version) ([]n
 	if err != nil {
 		return nil, err
 	}
-	pool.used = append(pool.used, used...)
-	return pool.takeAll(versions)
+	pool.Avoid(used...)
+	return pool.TakeAll(versions)
 }
 
 // removeLink removes a link and everything that belongs to it. There is nothing to do if it has not got a name.

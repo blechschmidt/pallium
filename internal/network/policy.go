@@ -16,6 +16,10 @@ const (
 
 	// firstTable is the preferred number for a routing table. It consists of the letters "plm".
 	firstTable = 0x706c6d
+
+	// BypassMark marks the packets of a program that must not use a [Bridge]. Any mark has this effect. This one differs
+	// from that for packets that have to use it.
+	BypassMark = firstTable - 1
 )
 
 // unusedTable returns the number of a routing table that does not exist in any IP version. It is also suitable as a mark,

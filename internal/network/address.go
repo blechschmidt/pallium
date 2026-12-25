@@ -40,7 +40,8 @@ func DefaultRoute(version Version) netip.Prefix {
 	return netip.PrefixFrom(netip.IPv6Unspecified(), 0)
 }
 
-func versionOf(address netip.Addr) Version {
+// VersionOf returns the version to which an address belongs.
+func VersionOf(address netip.Addr) Version {
 	if address.Is4() {
 		return IPv4
 	}
@@ -53,6 +54,33 @@ func Versions() []Version {
 		return []Version{IPv4}
 	}
 	return []Version{IPv4, IPv6}
+}
+
+// distant contains an address in the internet for each version, namely that of a root server of the DNS. Nothing is sent
+// to it.
+var distant = map[Version]netip.Addr{
+	IPv4: netip.MustParseAddr("198.41.0.4"), IPv6: netip.MustParseAddr("2001:503:ba3e::2:30"),
+}
+
+// HasDefaultRoute says whether the network namespace of the calling thread has a route to the internet for an IP version. If
+// the name of an interface is not empty, the route has to lead through it. The result does not say whether the internet
+// is reachable.
+func HasDefaultRoute(version Version, name string) (bool, error) {
+	found := false
+	err := withNetlink(func(handle *netlink.Handle) error {
+		// In contrast to a search in the main table, this considers all rules, for example those of a VPN.
+		routes, err := handle.RouteGetWithOptions(distant[version].AsSlice(), &netlink.RouteGetOptions{Oif: name})
+		found = err == nil && len(routes) > 0 && routes[0].Type == unix.RTN_UNICAST
+		var errno unix.Errno
+		if errors.As(err, &errno) { // There is no route, or the route rejects packets.
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("cannot determine the route to the internet: %w", err)
+	}
+	return found, nil
 }
 
 // spaces contains the networks from which the links get theirs, in the order of preference.
@@ -81,6 +109,18 @@ type Pool struct {
 // those of proxies and DNS servers. A [Host] adds the networks of the host.
 func NewPool(used ...netip.Prefix) *Pool { return &Pool{used} }
 
+// Avoid makes the pool avoid further networks.
+func (p *Pool) Avoid(networks ...netip.Prefix) { p.used = append(p.used, networks...) }
+
+// AvoidUsed makes the pool avoid the networks that are in use in the network namespace of the calling thread.
+func (p *Pool) AvoidUsed() error {
+	return withNetlink(func(handle *netlink.Handle) error {
+		used, err := usedNetworks(handle)
+		p.Avoid(used...)
+		return err
+	})
+}
+
 // Take returns a network that does not overlap with any other one, and never returns it again.
 func (p *Pool) Take(version Version) (netip.Prefix, error) {
 	space := spaces[version]
@@ -102,8 +142,8 @@ func (p *Pool) Take(version Version) (netip.Prefix, error) {
 	return netip.Prefix{}, fmt.Errorf("all private IPv%d networks are already in use", version)
 }
 
-// takeAll returns a network for each of the given IP versions.
-func (p *Pool) takeAll(versions []Version) ([]netip.Prefix, error) {
+// TakeAll returns a network for each of the given IP versions.
+func (p *Pool) TakeAll(versions []Version) ([]netip.Prefix, error) {
 	var networks []netip.Prefix
 	for _, version := range versions {
 		network, err := p.Take(version)

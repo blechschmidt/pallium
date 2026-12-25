@@ -62,13 +62,13 @@
   {
     "name": "network-root",
     "description": "Firewall rules, links between namespaces, and what a session changes on the host, as root",
-    "tests": "^(TestNftRules|TestConnect|TestNetworkSetup|TestHostConfigurations)$",
+    "tests": "^(TestNftRules|TestConnect|TestHasDefaultRoute|TestNetworkSetup|TestHostConfigurations)$",
     "user": "root"
   },
   {
     "name": "network-user",
     "description": "Firewall rules and links between namespaces, without root privileges",
-    "tests": "^(TestNftRules|TestConnect)$",
+    "tests": "^(TestNftRules|TestConnect|TestHasDefaultRoute)$",
     "user": "tester"
   },
   {
