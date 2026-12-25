@@ -131,13 +131,18 @@ func unusedPort(t *testing.T, address netip.Addr) netip.AddrPort {
 // relayTo starts a relay and returns its address.
 func relayTo(t *testing.T, servers ...netip.AddrPort) (address netip.AddrPort, end func() error) {
 	t.Helper()
-	address = unusedPort(t, servers[0].Addr())
 	cleanup := &sysutil.Cleanup{}
 	t.Cleanup(func() { cleanup.Run() })
-	if err := startRelay(loopback, []netip.AddrPort{address}, servers, cleanup); err != nil {
-		t.Fatal(err)
+	for {
+		address = unusedPort(t, servers[0].Addr())
+		err := startRelay(loopback, []netip.AddrPort{address}, servers, cleanup)
+		if err == nil {
+			return address, cleanup.Run
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) { // Otherwise, another program has taken the port in the meantime.
+			t.Fatal(err)
+		}
 	}
-	return address, cleanup.Run
 }
 
 func newQuery(t *testing.T, id uint16) []byte {

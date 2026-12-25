@@ -37,10 +37,13 @@ func TestTransfers(t *testing.T) {
 	received := make([]byte, 0, len(data)+1)
 	for buffer := make([]byte, 64<<10); !from.Ended(); {
 		n, err := receiver.Read(buffer)
+		received = append(received, buffer[:n]...)
+		if err == io.EOF { // The sender has not ended the stream before the receiver had everything.
+			break
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		received = append(received, buffer[:n]...)
 	}
 	go func() {
 		result <- transfers.Complete(t.Context())

@@ -202,12 +202,12 @@ func sendUntilFull(program *gonet.TCPConn) (data []byte) {
 	for {
 		part := make([]byte, 64<<10)
 		rand.Read(part)
-		program.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
-		n, err := program.Write(part)
-		data = append(data, part[:n]...)
-		if err != nil {
+		program.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
+		n, _ := program.Write(part)
+		if n == 0 {
 			return data
 		}
+		data = append(data, part[:n]...)
 	}
 }
 

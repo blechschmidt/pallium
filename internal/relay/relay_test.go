@@ -275,9 +275,9 @@ func TestRunUnread(t *testing.T) {
 	defer func(original time.Duration) { deliveryTimeout = original }(deliveryTimeout)
 	deliveryTimeout = 200 * time.Millisecond
 	client, server, ended := startRun(t)
-	server.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
 	for data := make([]byte, 1<<20); ; {
-		if _, err := server.Write(data); err != nil {
+		server.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+		if n, _ := server.Write(data); n == 0 {
 			break
 		}
 	}

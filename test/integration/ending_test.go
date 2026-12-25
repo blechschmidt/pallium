@@ -77,12 +77,12 @@ func sendUntilFull(conn net.Conn) error {
 		conn.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
 		n, err := conn.Write(data)
 		size += n
-		if errors.Is(err, os.ErrDeadlineExceeded) {
+		switch {
+		case err != nil && !errors.Is(err, os.ErrDeadlineExceeded):
+			return err
+		case n == 0:
 			fmt.Println(size)
 			return nil
-		}
-		if err != nil {
-			return err
 		}
 	}
 }

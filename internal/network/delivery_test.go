@@ -71,15 +71,20 @@ func TestAwait(t *testing.T) {
 	}
 }
 
-// findSocket returns the socket at the other end of a connection. If it does not exist any more, the result is false.
+// isEnd says whether the socket is that of a connection. The local address alone is not enough, because connections of
+// other processes with another remote address can have the same one.
+func isEnd(s socket, conn *net.TCPConn) bool {
+	return s.local == conn.LocalAddr().(*net.TCPAddr).AddrPort() && s.remote == conn.RemoteAddr().(*net.TCPAddr).AddrPort()
+}
+
+// findSocket returns the socket of a connection. If it does not exist any more, the result is false.
 func findSocket(t *testing.T, conn *net.TCPConn) (socket, bool) {
 	t.Helper()
 	sockets, err := listSockets(nft.TCP)
 	if err != nil {
 		t.Fatal(err)
 	}
-	address := conn.RemoteAddr().(*net.TCPAddr).AddrPort()
-	if i := slices.IndexFunc(sockets, func(s socket) bool { return s.local == address }); i >= 0 {
+	if i := slices.IndexFunc(sockets, func(s socket) bool { return isEnd(s, conn) }); i >= 0 {
 		return sockets[i], true
 	}
 	return socket{}, false
@@ -87,13 +92,13 @@ func findSocket(t *testing.T, conn *net.TCPConn) (socket, bool) {
 
 // fill sends data until the receiver has no space for more, and returns its size.
 func fill(sender *net.TCPConn) (size int) {
-	sender.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
 	for data := make([]byte, 1<<20); ; {
-		n, err := sender.Write(data)
-		size += n
-		if err != nil {
+		sender.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+		n, _ := sender.Write(data)
+		if n == 0 {
 			return size
 		}
+		size += n
 	}
 }
 
@@ -105,7 +110,7 @@ func TestSocketStates(t *testing.T) {
 		t.Helper()
 		var s socket
 		for start := time.Now(); s.state != wantState && time.Since(start) < 5*time.Second; time.Sleep(time.Millisecond) {
-			s, _ = findSocket(t, server)
+			s, _ = findSocket(t, client)
 		}
 		if s.state != wantState || s.isOpen() != wantOpen || s.isClosing() != wantClosing {
 			t.Errorf("%s: got the state %d (open: %v, closing: %v), want %d", step, s.state, s.isOpen(), s.isClosing(), wantState)
@@ -138,7 +143,6 @@ func TestSelectClosing(t *testing.T) {
 			if multipath, err := client.MultipathTCP(); err != nil || multipath != (test.client && test.server) {
 				t.Skipf("This system behaves differently: %v (%v)", multipath, err)
 			}
-			address := client.LocalAddr().(*net.TCPAddr).AddrPort()
 			find := func() (backlog, error) {
 				own, err := socketsOf(os.Getpid())
 				if err != nil {
@@ -146,7 +150,7 @@ func TestSelectClosing(t *testing.T) {
 				}
 				sockets, err := listSockets(nft.TCP)
 				closing := selectClosing(sockets, own)
-				return sumBacklog(slices.DeleteFunc(closing, func(s socket) bool { return s.local != address })), err
+				return sumBacklog(slices.DeleteFunc(closing, func(s socket) bool { return !isEnd(s, client) })), err
 			}
 			expect := func(step string, want int) {
 				t.Helper()
@@ -193,8 +197,8 @@ func TestSelectClosing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		address := listener.Addr().(*net.TCPAddr).AddrPort()
-		sockets = slices.DeleteFunc(sockets, func(s socket) bool { return s.local != address })
+		server, remote := listener.Addr().(*net.TCPAddr).AddrPort(), client.LocalAddr().(*net.TCPAddr).AddrPort()
+		sockets = slices.DeleteFunc(sockets, func(s socket) bool { return s.local != server || !s.listens() && s.remote != remote })
 		if len(sockets) != 2 { // the listener and the connection
 			t.Errorf("got %+v", sockets)
 		}
@@ -292,7 +296,7 @@ func TestSocketsOf(t *testing.T) {
 		t.Fatal(err)
 	}
 	address := listener.Addr().(*net.TCPAddr).AddrPort()
-	i := slices.IndexFunc(sockets, func(s socket) bool { return s.local == address })
+	i := slices.IndexFunc(sockets, func(s socket) bool { return s.local == address && s.listens() })
 	if i < 0 {
 		t.Fatal("The socket is missing.")
 	}
