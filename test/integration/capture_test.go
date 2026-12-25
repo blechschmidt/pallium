@@ -148,14 +148,24 @@ func testCaptureStream(t *testing.T, a, b host) {
 	if n := <-received; n != size {
 		t.Fatalf("got only %d bytes", n)
 	}
-	total, longest := 0, 0
-	for _, line := range packets("dst port 80") {
-		length := regexp.MustCompile(` length (\d+)`).FindStringSubmatch(line)
-		if length == nil {
-			t.Fatalf("got the line %q", line)
+	// If the computer is busy, the kernel sends some data twice. The sequence numbers show how much there really is.
+	var first, total, longest uint32
+	for _, line := range packets("-S", "dst port 80") {
+		match := regexp.MustCompile(` seq (\d+).* length (\d+)`).FindStringSubmatch(line)
+		if match == nil {
+			continue // The packet does not contain data.
 		}
-		n, _ := strconv.Atoi(length[1])
-		total, longest = total+n, max(longest, n)
+		number, _ := strconv.ParseUint(match[1], 10, 32)
+		length, _ := strconv.ParseUint(match[2], 10, 32)
+		if strings.Contains(line, "Flags [S]") {
+			first = uint32(number) + 1
+			continue
+		}
+		position := uint32(number) - first
+		if position > total {
+			t.Fatalf("after %d bytes, got the packet %q", total, line)
+		}
+		total, longest = max(total, position+uint32(length)), max(longest, uint32(length))
 	}
 	if total != size || longest <= 1500 {
 		t.Errorf("the packets contain %d of %d bytes, and the longest one %d", total, size, longest)
