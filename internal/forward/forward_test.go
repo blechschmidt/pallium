@@ -209,13 +209,14 @@ func startAnswer(t *testing.T) (client net.Conn, answer []byte, end func() error
 	forward := newForward("tcp")
 	end = start(t, forward)
 	listener := listenTCP(t, forward.Guest)
-	// The kernel only keeps little data for a client with small packets that has not received anything yet.
+	// The size of the send buffer for a client depends on the number of packets that its receive buffer can take. For this
+	// one, the kernel keeps about 32 KiB, no matter how fast it reads.
 	dialer := net.Dialer{Timeout: testTimeout, Control: func(_, _ string, conn syscall.RawConn) error {
 		var optionErr error
 		err := conn.Control(func(fd uintptr) {
 			optionErr = errors.Join(
 				unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_MAXSEG, 1400),
-				unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF, 16<<10),
+				unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF, 4<<10),
 			)
 		})
 		return errors.Join(err, optionErr)
@@ -231,7 +232,7 @@ func startAnswer(t *testing.T) (client net.Conn, answer []byte, end func() error
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { server.Close() })
-	answer = make([]byte, 128<<10)
+	answer = make([]byte, 80<<10) // The current process and its connection with the server have space for the rest.
 	rand.NewChaCha8([32]byte{}).Read(answer)
 	if _, err := server.Write(answer); err != nil {
 		t.Fatal(err)

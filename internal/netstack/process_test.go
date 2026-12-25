@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 
@@ -121,8 +123,6 @@ func TestProcess(t *testing.T) {
 
 // TestProcessUpload checks what a server gets if the stack ends while it still has data of a program.
 func TestProcessUpload(t *testing.T) {
-	data := make([]byte, 4<<20) // more than what fits into all buffers
-	rand.Read(data)
 	stop := func(_ *Process, _ *os.File, cleanup *sysutil.Cleanup) { cleanup.Run() }
 	for _, test := range []struct {
 		name string
@@ -146,6 +146,10 @@ func TestProcessUpload(t *testing.T) {
 				t.Fatal(err)
 			}
 			programs := newProgramsAt(t, device)
+			small := tcpip.TCPSendBufferSizeRangeOption{Min: 4 << 10, Default: 64 << 10, Max: 64 << 10} // The stack keeps the rest.
+			if err := programs.SetTransportProtocolOption(tcp.ProtocolNumber, &small); err != nil {
+				t.Fatal(err)
+			}
 			program, err := dialTCP(t, programs, versions[0].server())
 			if err != nil {
 				t.Fatal(err)
@@ -156,18 +160,18 @@ func TestProcessUpload(t *testing.T) {
 			}
 			defer server.Close()
 			server.SetDeadline(time.Now().Add(testTimeout))
-			go func() {
-				program.Write(data)
+			data := sendUntilFull(program)
+			if test.ended {
 				program.CloseWrite()
-			}()
+			}
+			// As soon as the server reads a little, there is space for the last part.
 			var got []byte
-			for buffer := make([]byte, 64<<10); len(got) == 0 || test.ended && !isConfirmed(programs); {
+			for buffer := make([]byte, 4<<10); len(got) == 0 || test.ended && !isConfirmed(programs); time.Sleep(time.Millisecond) {
 				n, err := server.Read(buffer)
 				if err != nil {
 					t.Fatal(err)
 				}
 				got = append(got, buffer[:n]...)
-				time.Sleep(5 * time.Millisecond) // The stack is much faster, so its buffers are full.
 			}
 			ended := make(chan struct{})
 			go func() {
@@ -190,6 +194,20 @@ func TestProcessUpload(t *testing.T) {
 			}
 			<-ended
 		})
+	}
+}
+
+// sendUntilFull lets a program send data until no buffer on the way to the server has space for more, and returns it.
+func sendUntilFull(program *gonet.TCPConn) (data []byte) {
+	for {
+		part := make([]byte, 64<<10)
+		rand.Read(part)
+		program.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
+		n, err := program.Write(part)
+		data = append(data, part[:n]...)
+		if err != nil {
+			return data
+		}
 	}
 }
 

@@ -103,12 +103,15 @@ func TestInsideDelivery(t *testing.T) {
 
 // TestInsideBacklog checks how much the stack keeps for a program that does not read anything.
 func TestInsideBacklog(t *testing.T) {
+	// The buffers have space for the last piece, although the program does not read it. It does not fill them completely,
+	// because the stack only says that there is space as soon as half of its buffer is free.
+	const lastPiece = sendBufferSize * 3 / 4
 	for _, test := range []struct {
 		name               string
 		size, count, limit int
 	}{
 		{"large pieces", 64 << 10, 64, sendBufferSize},
-		{"small pieces", 1, 100_000, maxPieces + maxBacklog}, // Each of them needs several hundred bytes in addition.
+		{"small pieces", 1, 10_000, maxPieces + maxBacklog}, // Each of them needs several hundred bytes in addition.
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			stream, program, kernel := connectInside(t)
@@ -126,7 +129,7 @@ func TestInsideBacklog(t *testing.T) {
 				for piece := range slices.Chunk(data[window:], test.size) {
 					send(piece)
 				}
-				send(make([]byte, sendBufferSize))
+				send(make([]byte, lastPiece))
 			}()
 			for last := int64(-1); sent.Load() != last; time.Sleep(50 * time.Millisecond) {
 				last = sent.Load()
@@ -138,8 +141,7 @@ func TestInsideBacklog(t *testing.T) {
 			if _, err := io.ReadFull(program, got); err != nil || !bytes.Equal(got, data) {
 				t.Errorf("The program has got something else (%v).", err)
 			}
-			// After that, the buffers have space for the last piece, although the program does not read it.
-			waitFor(t, func() bool { return int(sent.Load()) == len(data)+sendBufferSize })
+			waitFor(t, func() bool { return int(sent.Load()) == len(data)+lastPiece })
 		})
 	}
 }

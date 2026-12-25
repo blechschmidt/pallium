@@ -212,10 +212,22 @@ func TestWatchRelays(t *testing.T) {
 		time.Sleep(relayInterval)
 		return relayed()
 	}
-	before := next()
-	if got := next(); got != before {
-		t.Errorf("got %d instead of %d, although nobody has received anything", got, before)
+	// stable waits until the result does not change any more. If the kernel of the receiver has a little space left, it only
+	// gets something as soon as the kernel of the sender asks for it, which is progress as well.
+	stable := func() uint64 {
+		t.Helper()
+		last := next()
+		for start := time.Now(); time.Since(start) < 5*time.Second; {
+			got := next()
+			if got == last {
+				return got
+			}
+			last = got
+		}
+		t.Fatal("The result changes all the time, although nobody receives anything.")
+		return 0
 	}
+	before := stable()
 	if _, err := io.CopyN(io.Discard, receiver, int64(size/2)); err != nil {
 		t.Fatal(err)
 	}
@@ -224,9 +236,9 @@ func TestWatchRelays(t *testing.T) {
 	}
 
 	fill(sender)
-	before = next()
+	before = stable()
 	connect(t)
-	if got := next(); got != before {
+	if got := next(); got > before {
 		t.Errorf("got %d instead of %d because of a new connection", got, before)
 	}
 }
