@@ -203,7 +203,8 @@ func TestFindResolvConf(t *testing.T) {
 		"zone":                 {"nameserver fe80::1%eth0\n", "", "nameserver fe80::1%eth0\n", "fe80::1%eth0"},
 		"unspecified":          {"nameserver 0.0.0.0\n", "", "nameserver 0.0.0.0\n", "127.0.0.1"},
 		"unspecified, IPv6":    {"nameserver ::\n", "", "nameserver ::\n", "::1"},
-		"no server":            {"# empty\n", reachable, "# empty\n", ""},
+		"no server":            {"# empty\n", "", "# empty\n", "127.0.0.1"},
+		"no server, two files": {"# empty\n", reachable, reachable, ""},
 	} {
 		directory := t.TempDir()
 		first, second := filepath.Join(directory, "first"), filepath.Join(directory, "second")
@@ -223,8 +224,11 @@ func TestFindResolvConf(t *testing.T) {
 			t.Errorf("%s: got %q, %v (%v), want %q, %v", name, got, local, err, test.want, wantLocal)
 		}
 	}
-	if got, local, err := findResolvConf(filepath.Join(t.TempDir(), "missing"), "/etc/passwd"); err != nil || got != nil || local.IsValid() {
+	if got, local, err := findResolvConf(filepath.Join(t.TempDir(), "missing"), "/etc/passwd"); err != nil || got != nil || local != loopbackIPv4 {
 		t.Errorf("got %q, %v (%v) without a file", got, local, err)
+	}
+	if _, _, err := findResolvConf(t.TempDir(), "/etc/passwd"); err == nil {
+		t.Error("no error for a directory")
 	}
 }
 

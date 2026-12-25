@@ -241,8 +241,9 @@ func testSlirpTunnel(t *testing.T, c palliumClient) {
 	}
 }
 
-// testLocalDNS uses DNS servers that only answer the host itself. Many systems have one on the loopback interface. The
-// router of a small network, which is the second one in this case, can have a link-local address.
+// testLocalDNS uses DNS servers that the programs of a session cannot reach directly. Many systems have one on the
+// loopback interface, which only answers the host itself. The router of a small network, which is the second one in this
+// case, can have a link-local address.
 func testLocalDNS(t *testing.T, c palliumClient, router host) {
 	c.logLevel = "WARNING"
 	const path = "/etc/resolv.conf"
@@ -253,37 +254,67 @@ func testLocalDNS(t *testing.T, c palliumClient, router host) {
 		h.shell(t, "dnsmasq --conf-file=/dev/null --user=root --no-resolv --no-hosts --bind-interfaces --pid-file="+pidFile+" "+options)
 		t.Cleanup(func() { h.shell(t, "kill $(cat "+pidFile+")") })
 	}
-	server(c.host, "--listen-address=127.0.0.53 --server="+c.lab.DNS.Provider.IPv4.String())
-	server(router, "--interface=eth0 --address=/web.test/"+c.lab.Web.IPv4.String())
+	server(c.host, "--listen-address=127.0.0.1,127.0.0.53 --server="+c.lab.DNS.Provider.IPv4.String())
+	// In a virtual machine, the DNS server of the host often has the same address as that of the external programs.
+	const ofTool = "10.0.2.3"
+	router.shell(t, "ip address add "+ofTool+"/32 dev lo")
+	c.shell(t, "ip route add "+ofTool+" via "+echo4)
+	server(router, "--interface=eth0 --listen-address="+ofTool+" --address=/web.test/"+c.lab.Web.IPv4.String())
 	linkLocal := router.shell(t, "ip -6 -oneline address show dev eth0 scope link | tr -s ' ' | cut -d ' ' -f 4 | cut -d / -f 1") + "%eth1"
 	const lookup = "getent ahostsv4 web.test | cut -d ' ' -f 1 | sort -u; dig +tcp +short web.test"
+	const options = "options attempts:3\n"
+	setServer := func(content string) {
+		t.Helper()
+		c.shell(t, "rm -f "+path)
+		if content != "" {
+			c.shell(t, "printf %s '"+content+"' > "+path)
+		}
+	}
 
-	for _, test := range []struct{ server, version, toolServer, chain string }{
-		{"127.0.0.53", "4", "10.0.2.3", `{"type": "dummy"}, {"type": "dummy"}`}, {linkLocal, "6", "fd00::3", ""},
+	const embedded, slirp4netns, slirpnetstack = "embedded", "slirp4netns", "slirpnetstack"
+	for name, test := range map[string]struct {
+		content             string // of resolv.conf on the host; if it is empty, there is no such file
+		version, toolServer string
+		chain               string
+		backends            []string
+	}{
+		"loopback": {
+			options + "nameserver 127.0.0.53\n", "4", ofTool, `{"type": "dummy"}, {"type": "dummy"}`,
+			[]string{embedded, slirp4netns, slirpnetstack},
+		},
+		// The external program slirpnetstack does not support such addresses.
+		"link-local":      {options + "nameserver " + linkLocal + "\n", "6", "fd00::3", "", []string{embedded, slirp4netns}},
+		"address of tool": {options + "nameserver " + ofTool + "\n", "4", ofTool, "", []string{embedded, slirp4netns, slirpnetstack}},
+		// In these cases, the C library uses the server of the host itself, but slirp4netns does not.
+		"no server": {options, "4", ofTool, "", []string{embedded, slirpnetstack}},
+		"no file":   {"", "4", ofTool, "", []string{embedded}},
 	} {
-		c.shell(t, "echo 'nameserver "+test.server+"\noptions attempts:3' > "+path)
-		for _, backend := range slirpBackends {
-			if test.server == linkLocal && backend.name == "slirpnetstack" {
-				continue // It does not support such addresses.
-			}
-			// The server is reachable although it is not in one of the networks.
-			s := c.start(t, `{"chain": [`+test.chain+`], "slirp_backend": "`+backend.name+`", "routes": ["198.51.100.0/24"]}`)
-			c.pallium(t, "exec", s.profile, "sh", "-ec", lookup).expect(t, 0, strings.Repeat(c.lab.Web.IPv4.String()+"\n", 2), "")
-			server := test.toolServer // The program has its own network.
-			if backend.name == "embedded" {
-				// The stack has the address before that of the session.
-				server = s.exec(t, 0, `ip "-$1" -oneline address show dev previous scope global |
-					tr -s ' ' | cut -d ' ' -f 4 | sed 's,2/.*,1,'`, test.version)
-			}
-			for index := range s.state(t).Chain {
-				if got, want := s.exec(t, index, "cat "+path), "options attempts:3\nnameserver "+server; got != want {
-					t.Errorf("%s: the file resolv.conf of hop %d contains %q, want %q", backend.name, index, got, want)
+		setServer(test.content)
+		for _, backend := range test.backends {
+			t.Run(strings.ReplaceAll(name, " ", "_")+"/"+backend, func(t *testing.T) {
+				// The server is reachable although it is not in one of the networks.
+				s := c.start(t, `{"chain": [`+test.chain+`], "slirp_backend": "`+backend+`", "routes": ["198.51.100.0/24", "`+ofTool+`/32"]}`)
+				c.pallium(t, "exec", s.profile, "sh", "-ec", lookup).expect(t, 0, strings.Repeat(c.lab.Web.IPv4.String()+"\n", 2), "")
+				server := test.toolServer // The program has its own network.
+				if backend == embedded && !strings.Contains(test.content, server) {
+					// The stack has the address before that of the session.
+					server = s.exec(t, 0, `ip "-$1" -oneline address show dev previous scope global |
+						tr -s ' ' | cut -d ' ' -f 4 | sed 's,2/.*,1,'`, test.version)
 				}
-			}
-			s.end()
-			if text := s.text(); text != "ready\n" {
-				t.Errorf("%s: the session has written %q", backend.name, text)
-			}
+				want := "nameserver " + server
+				if test.content != "" {
+					want = options + want
+				}
+				for index := range s.state(t).Chain {
+					if got := s.exec(t, index, "cat "+path); got != want {
+						t.Errorf("the file resolv.conf of hop %d contains %q, want %q", index, got, want)
+					}
+				}
+				s.end()
+				if text := s.text(); text != "ready\n" {
+					t.Errorf("the session has written %q", text)
+				}
+			})
 		}
 	}
 
@@ -293,22 +324,23 @@ func testLocalDNS(t *testing.T, c palliumClient, router host) {
 	root := c
 	root.account = nil
 	for _, test := range []struct {
-		client          palliumClient
-		network, server string
+		client           palliumClient
+		network, content string
 	}{
-		{root, "{}", "127.0.0.53"},
-		{c, `{"slirp_backend": "slirpnetstack"}`, linkLocal},
+		{root, "{}", "nameserver 127.0.0.53\n" + options},
+		{root, "{}", options},
+		{c, `{"slirp_backend": "slirpnetstack"}`, "nameserver " + linkLocal + "\n" + options},
+		{c, `{"slirp_backend": "slirp4netns"}`, options},
 		// The queries would leave the host through another interface than the session.
-		{c, `{"outbound_interface": "eth1"}`, "127.0.0.53"},
+		{c, `{"outbound_interface": "eth1"}`, "nameserver 127.0.0.53\n" + options},
 	} {
-		content := "nameserver " + test.server + "\noptions attempts:3\n"
-		c.shell(t, "printf %s '"+content+"' > "+path)
+		setServer(test.content)
 		run := func(network string) outcome {
 			return test.client.pallium(t, "exec", "--one-shot", `{"network": `+network+`}`, "sh", "-ec", script)
 		}
 		got := run(test.network)
-		if got.status != 0 || got.stdout != content || !strings.Contains(got.stderr, "Programs may be unable to look up names") {
-			t.Errorf("%s: got %+v, want the content %q and a warning", test.network, got, content)
+		if got.status != 0 || got.stdout != test.content || !strings.Contains(got.stderr, "Programs may be unable to look up names") {
+			t.Errorf("%s: got %+v, want the content %q and a warning", test.network, got, test.content)
 		}
 		run(`{"chain": [{"type": "dummy", "dns": ["`+public4+`"]}, {"type": "dummy"}]}`).expect(t, 0, "nameserver "+public4+"\n", "")
 	}

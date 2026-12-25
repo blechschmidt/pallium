@@ -26,18 +26,18 @@ func hostResolvConf() (content []byte, local netip.Addr, err error) {
 // case, it prefers the second one.
 func findResolvConf(path, alternative string) (content []byte, local netip.Addr, err error) {
 	content, err = os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, netip.Addr{}, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, netip.Addr{}, err
 	}
 	servers := dns.ParseResolvConf(content)
-	if len(servers) == 0 || slices.ContainsFunc(servers, isReachable) {
+	if slices.ContainsFunc(servers, isReachable) {
 		return content, netip.Addr{}, nil
 	}
 	if other, err := os.ReadFile(alternative); err == nil && slices.ContainsFunc(dns.ParseResolvConf(other), isReachable) {
 		return other, netip.Addr{}, nil
+	}
+	if len(servers) == 0 {
+		return content, loopbackIPv4, nil // The C library uses this one, even if there is no file.
 	}
 	local = servers[0]
 	if local.IsUnspecified() { // This is another notation for the loopback address.

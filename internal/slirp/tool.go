@@ -50,8 +50,9 @@ var toolNetworks = map[network.Version]struct {
 // tool describes an external network stack.
 type tool struct {
 	name string
-	// linkLocalDNS says whether the program can forward queries to a DNS server with a link-local address.
-	linkLocalDNS bool
+	// readsResolvConf says whether the program finds the DNS server itself, so it has to be in the file resolv.conf of the
+	// host. Other programs get its address as an argument, but they do not support link-local ones.
+	readsResolvConf bool
 	// arguments returns the arguments for a TAP device in the given network namespace. If the DNS server is valid, the
 	// program forwards queries to it.
 	arguments func(namespace string, server netip.Addr) []string
@@ -153,7 +154,10 @@ func (c Config) connectTool(ctx context.Context, tool *tool, program string, poo
 		pool.Avoid(own.device.Masked())
 		device.Addresses, gateways = append(device.Addresses, own.device), append(gateways, own.gateway)
 	}
-	if c.DNS.IsLinkLocalUnicast() && !tool.linkLocalDNS {
+	if !c.DNS.IsValid() && len(c.Servers) > 0 && !slices.ContainsFunc(c.Servers, isOutsideTool) {
+		c.DNS = c.Servers[0]
+	}
+	if tool.readsResolvConf && len(c.Servers) == 0 || !tool.readsResolvConf && c.DNS.IsLinkLocalUnicast() {
 		c.DNS = netip.Addr{}
 	}
 	if c.DNS.IsValid() {
@@ -180,6 +184,16 @@ func (c Config) connectTool(ctx context.Context, tool *tool, program string, poo
 		return nil, fmt.Errorf("cannot start %s: %w", tool.name, err)
 	}
 	return connection, nil
+}
+
+// isOutsideTool says whether an address does not belong to the networks that the programs use themselves.
+func isOutsideTool(address netip.Addr) bool {
+	for _, own := range toolNetworks {
+		if own.device.Contains(address) {
+			return false
+		}
+	}
+	return true
 }
 
 // filter returns the rules for packets to a program. The session can only use the DNS server of the program itself.

@@ -25,6 +25,9 @@ type Config struct {
 	// DNS is a DNS server that only answers the host itself. If it is valid, the set gets access to it, see
 	// [Connection].
 	DNS netip.Addr
+	// Servers contains the DNS servers in the file resolv.conf. If the set cannot reach any of them because an external
+	// program uses their addresses itself, it gets access to the first one in the same way.
+	Servers []netip.Addr
 	// OutboundInterface is the interface through which the traffic leaves the host. By default, the routes of the host
 	// apply. External programs do not support it.
 	OutboundInterface string
@@ -38,8 +41,8 @@ type Config struct {
 type Connection struct {
 	// Link is the link to the set. Its outer end is not accessible.
 	Link network.Link
-	// DNS is the address at which the set reaches the DNS server from the configuration. It is invalid if there is none, or
-	// if the program does not support it.
+	// DNS is the address at which the set reaches the DNS server from the configuration. It is invalid if the set can use its
+	// servers directly, or if the program does not support this.
 	DNS netip.Addr
 
 	stack stack

@@ -210,7 +210,7 @@ func (c *chain) createLink(ctx context.Context, index int) (network.Link, error)
 func (c *chain) connectSlirp(ctx context.Context, set network.End) (network.Link, error) {
 	settings := slirp.Config{
 		Backend: c.Config.Network.SlirpBackend, Programs: c.Programs, Set: set, Versions: c.versions,
-		OutboundInterface: c.Config.Network.OutboundInterface, Root: c.Root,
+		OutboundInterface: c.Config.Network.OutboundInterface, Root: c.Root, Servers: dns.ParseResolvConf(c.resolvConf),
 	}
 	if settings.OutboundInterface == "" {
 		settings.DNS = c.localServer // Otherwise, the queries would leave the host through another interface.
