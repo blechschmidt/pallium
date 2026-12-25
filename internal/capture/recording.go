@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -27,6 +28,7 @@ type Recording struct {
 	ring    *ring
 	output  writer
 	count   uint32 // of the packets, like that of the kernel
+	ending  atomic.Bool
 	reading sync.WaitGroup
 	err     error // valid after reading
 }
@@ -66,7 +68,7 @@ func start(space network.Space, name string, output io.Writer) (*Recording, erro
 	return r, nil
 }
 
-// read writes packets until the deadline of the socket expires.
+// read writes packets until the recording ends, for which the deadline of the socket expires as well.
 func (r *Recording) read() error {
 	conn, err := r.socket.SyscallConn()
 	if err != nil {
@@ -74,7 +76,8 @@ func (r *Recording) read() error {
 	}
 	var writeErr error
 	err = conn.Read(func(uintptr) bool {
-		writeErr = r.write()
+		// If there are more packets than the program can write, it would never have to wait for the next one.
+		writeErr = r.write(func() bool { return !r.ending.Load() })
 		return writeErr != nil
 	})
 	if errors.Is(err, os.ErrDeadlineExceeded) {
@@ -83,9 +86,10 @@ func (r *Recording) read() error {
 	return errors.Join(err, writeErr)
 }
 
-// write writes all packets that are available, so that they are in the file even if the program is killed.
-func (r *Recording) write() error {
-	for r.ring.read(func(f frame) {
+// write writes the packets that are available, as long as the function returns true. They are in the file even if the
+// program is killed.
+func (r *Recording) write(more func() bool) error {
+	for more() && r.ring.read(func(f frame) {
 		r.output.write(f)
 		r.count++
 	}) {
@@ -95,6 +99,7 @@ func (r *Recording) write() error {
 
 // end implements Stop.
 func (r *Recording) end() error {
+	r.ending.Store(true)
 	r.socket.SetReadDeadline(time.Now())
 	r.reading.Wait()
 	err := r.err
@@ -117,19 +122,17 @@ func (r *Recording) writeRest() error {
 		slog.Warn("a recording is not complete, because there were too many packets at once", "interface", r.name,
 			"missing", statistics.Drops, "recorded", statistics.Packets-statistics.Drops)
 	}
-	want := statistics.Packets - statistics.Drops
-	for deadline := time.Now().Add(endTimeout); ; time.Sleep(blockTimeout / 20) {
-		if err := r.write(); err != nil {
-			return err
-		}
-		missing := int32(want - r.count) // More packets can have arrived in the meantime.
-		if missing <= 0 {
-			return nil
-		}
+	// More packets can arrive in the meantime, and the last block may contain some of them.
+	missing := func() int32 { return int32(statistics.Packets - statistics.Drops - r.count) }
+	more := func() bool { return missing() > 0 }
+	err = r.write(more) // This can take a while if there are many of them.
+	for deadline := time.Now().Add(endTimeout); err == nil && more(); err = r.write(more) {
 		if time.Now().After(deadline) {
-			return fmt.Errorf("the kernel has not provided the last %d packets", missing)
+			return fmt.Errorf("the kernel has not provided the last %d packets", missing())
 		}
+		time.Sleep(blockTimeout / 20)
 	}
+	return err
 }
 
 // statistics returns the numbers of packets since the beginning, and resets them. The first one includes the second one.

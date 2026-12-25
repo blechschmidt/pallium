@@ -12,7 +12,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/blechschmidt/pallium/internal/capture"
 )
@@ -35,6 +37,7 @@ func TestCapture(t *testing.T) {
 		{"stream", testCaptureStream},
 		{"virtual LAN", testCaptureVLAN},
 		{"interruption", testCaptureInterruption},
+		{"overload", testCaptureOverload},
 		{"errors", testCaptureErrors},
 	} {
 		t.Run(test.name, func(t *testing.T) { test.run(t, a, b) })
@@ -117,18 +120,18 @@ func testCaptureBurst(t *testing.T, a, b host) {
 	}
 }
 
-// testCaptureStream transfers data. The kernel combines the packets of a connection to larger ones.
-func testCaptureStream(t *testing.T, a, b host) {
-	const size = 8 << 20 // The kernel can store all of it if the computer is busy.
+// receive accepts a connection to an address of the host, and returns how much data it has transferred until its end.
+func (h host) receive(t *testing.T, address string) <-chan int64 {
+	t.Helper()
 	var listener net.Listener
-	err := b.Do(func() (err error) {
-		listener, err = net.Listen("tcp", "[2001:db8::2]:80")
+	err := h.Do(func() (err error) {
+		listener, err = net.Listen("tcp", address)
 		return err
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
+	t.Cleanup(func() { listener.Close() })
 	received := make(chan int64, 1)
 	go func() {
 		conn, err := listener.Accept()
@@ -139,6 +142,13 @@ func testCaptureStream(t *testing.T, a, b host) {
 		conn.Close()
 		received <- n
 	}()
+	return received
+}
+
+// testCaptureStream transfers data. The kernel combines the packets of a connection to larger ones.
+func testCaptureStream(t *testing.T, a, b host) {
+	const size = 8 << 20 // The kernel can store all of it if the computer is busy.
+	received := b.receive(t, "[2001:db8::2]:80")
 	packets := a.record(t)
 	conn := a.dial(t, "tcp", "[2001:db8::2]:80")
 	if _, err := conn.Write(make([]byte, size)); err != nil {
@@ -208,6 +218,46 @@ func testCaptureInterruption(t *testing.T, a, b host) {
 	if len(lines) != len(want) {
 		t.Errorf("got %d packets", len(lines))
 	}
+}
+
+// slowWriter needs as much time as a disk that stores 8 MiB per second.
+type slowWriter struct{}
+
+func (slowWriter) Write(data []byte) (int, error) {
+	time.Sleep(time.Duration(len(data)) * time.Second / (8 << 20))
+	return len(data), nil
+}
+
+// testCaptureOverload ends a recording while more packets arrive than the disk can store. This must not take until the
+// other side has nothing to send any more.
+func testCaptureOverload(t *testing.T, a, b host) {
+	b.receive(t, "192.0.2.2:80")
+	conn := a.dial(t, "tcp", "192.0.2.2:80")
+	recording, err := capture.Start(b, "eth0", slowWriter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sending sync.WaitGroup
+	sending.Go(func() {
+		for data := make([]byte, 1<<20); ; {
+			if _, err := conn.Write(data); err != nil {
+				return
+			}
+		}
+	})
+	time.Sleep(time.Second)
+	end := make(chan error, 1)
+	go func() { end <- recording.Stop() }()
+	select {
+	case err := <-end:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(waitTime):
+		t.Error("The recording does not end.")
+	}
+	conn.Close()
+	sending.Wait()
 }
 
 // limitedWriter fails as soon as it has to store more than the given number of bytes.

@@ -2,10 +2,15 @@ package capture
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"os"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -74,6 +79,53 @@ func TestRing(t *testing.T) {
 			t.Fatalf("got the packets %v in block %d", got, i)
 		}
 	}
+}
+
+// TestEndlessPackets checks that a recording ends even if there are more packets than the program can write.
+func TestEndlessPackets(t *testing.T) {
+	socket, other, err := os.Pipe() // It never becomes readable, but the program does not have to wait for packets anyway.
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	memory, disk := make([]byte, blockSize*blockCount), make(slowWriter, 1)
+	r := &Recording{socket: socket, ring: &ring{memory: memory}, output: newWriter(disk, linkTypeEthernet)}
+	for i := range blockCount {
+		r.ring.store(i, unix.Tpacket3Hdr{Snaplen: blockSize / 2, Len: blockSize / 2})
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	var kernel sync.WaitGroup
+	kernel.Go(func() { // It fills each block again long before the program needs it.
+		for ctx.Err() == nil {
+			for i := range blockCount {
+				header := (*unix.TpacketHdrV1)(unsafe.Pointer(&memory[i*blockSize+8]))
+				atomic.StoreUint32(&header.Block_status, unix.TP_STATUS_USER)
+			}
+		}
+	})
+	defer kernel.Wait()
+	defer stop()
+	r.reading.Go(func() { r.err = r.read() })
+	<-disk
+	end := make(chan error)
+	go func() { end <- r.end() }()
+	select {
+	case <-end: // A pipe has no statistics, so there is an error.
+	case <-time.After(10 * time.Second):
+		t.Error("The recording does not end.")
+	}
+}
+
+// slowWriter stands for a busy disk. The channel gets a value when it is in use.
+type slowWriter chan struct{}
+
+func (w slowWriter) Write(data []byte) (int, error) {
+	select {
+	case w <- struct{}{}:
+	default:
+	}
+	time.Sleep(time.Millisecond)
+	return len(data), nil
 }
 
 func (f frame) equal(other frame) bool {
