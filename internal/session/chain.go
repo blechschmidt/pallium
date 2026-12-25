@@ -283,17 +283,5 @@ func (c *chain) addBridge(ctx context.Context) error {
 	if !bridge.DHCP {
 		return nil
 	}
-	program, err := sysutil.LookupTool("dnsmasq", c.Programs)
-	if err != nil {
-		return err
-	}
-	server, err := dhcp.Start(ctx, last, dhcp.Config{Program: program, Link: link, DNS: dns.ParseResolvConf(c.resolvConf)}, c.cleanup)
-	if err != nil {
-		return err
-	}
-	go func() {
-		<-server.Done()
-		c.end(fmt.Errorf("the DHCP server is necessary for the bridge: %w", server.Wait()))
-	}()
-	return nil
+	return dhcp.Start(dhcp.Config{Link: link, DNS: dns.ParseResolvConf(c.resolvConf)}, c.cleanup)
 }

@@ -3,9 +3,8 @@ package forward
 import (
 	"context"
 	"fmt"
-	"io"
+	"log/slog"
 	"net"
-	"sync"
 	"time"
 
 	"github.com/blechschmidt/pallium/internal/config"
@@ -14,15 +13,8 @@ import (
 	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
-const (
-	// connectTimeout limits how long a server in the session has to accept a connection.
-	connectTimeout = time.Minute
-	// maxAttempts limits the number of connections that are being established at the same time, because each needs a
-	// thread. Further ones have to wait.
-	maxAttempts = 128
-	// retryInterval is the pause after an unexpected error.
-	retryInterval = time.Second
-)
+// connectTimeout limits how long a server in the session has to accept a connection.
+const connectTimeout = time.Minute
 
 // port is a port of the host that leads to one of the session.
 type port struct {
@@ -41,33 +33,23 @@ func Start(ports []config.LocalForward, guest network.Space, cleanup *sysutil.Cl
 }
 
 func (p port) start(cleanup *sysutil.Cleanup) error {
-	var socket io.Closer
-	var serve func(ctx context.Context)
 	switch p.Protocol {
 	case "tcp":
 		listener, err := p.listenTCP()
 		if err != nil {
 			return err
 		}
-		socket, serve = listener, func(ctx context.Context) { p.serveTCP(ctx, listener) }
+		proxy := relay.Proxy{Listener: listener, Dial: p.dialTCP, Log: slog.With("port", p.LocalForward)}
+		relay.Serve(listener, proxy.Serve, cleanup)
 	case "udp":
 		conn, err := p.listenUDP()
 		if err != nil {
 			return err
 		}
-		socket, serve = conn, func(ctx context.Context) { p.serveUDP(ctx, conn) }
+		relay.Serve(conn, func(ctx context.Context) { p.serveUDP(ctx, conn) }, cleanup)
 	default:
 		return fmt.Errorf("the protocol %q is not supported", p.Protocol)
 	}
-	ctx, end := context.WithCancel(context.Background())
-	var serving sync.WaitGroup
-	serving.Go(func() { serve(ctx) })
-	cleanup.Add(func() error {
-		end()
-		err := socket.Close()
-		serving.Wait() // The sockets in the session would keep its network alive.
-		return err
-	})
 	return nil
 }
 
@@ -80,12 +62,4 @@ func (p port) dial(ctx context.Context) (conn net.Conn, err error) {
 		return err
 	})
 	return conn, err
-}
-
-// pause waits a moment after an unexpected error.
-func pause(ctx context.Context) {
-	select {
-	case <-time.After(retryInterval):
-	case <-ctx.Done():
-	}
 }

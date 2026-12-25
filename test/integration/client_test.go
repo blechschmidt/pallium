@@ -405,7 +405,7 @@ func TestProfileBridge(t *testing.T) {
 		c.expectSeenAs(t, public6, tunnel.IPv6)
 	})
 	run("dhcp", func(t *testing.T) {
-		s := start(t, `"name": "vpn", "dhcp": true`)
+		start(t, `"name": "vpn", "dhcp": true`)
 		m := newMachine(t)
 		c.shell(t, fmt.Sprintf("ip link add link vpn name vm0 type macvlan mode bridge; ip link set vm0 netns %d name eth0", m.set.PID()))
 		if dns := m.configure(t); dns != public4 {
@@ -415,12 +415,6 @@ func TestProfileBridge(t *testing.T) {
 		m.waitForIPv6(t)
 		m.expectSeenAs(t, public6, tunnel.IPv6)
 		c.expectSeenAs(t, public4, client.IPv4)
-
-		// Without the server, the session does not fulfill its purpose.
-		s.exec(t, -1, "pkill dnsmasq")
-		if status := s.wait(); status != 1 || !strings.HasPrefix(s.text(), "ready\nError: the DHCP server is necessary for the bridge: dnsmasq has ended with") {
-			t.Errorf("got the status %d and the output %q", status, s.text())
-		}
 	})
 	run("eth_bridge", func(t *testing.T) {
 		m := newMachine(t)

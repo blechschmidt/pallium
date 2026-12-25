@@ -288,7 +288,7 @@ func TestDebug(t *testing.T) {
 	report := pallium("debug")
 	for _, want := range []string{
 		"version              | ", "kernel               | Linux ", "profiles             | " + profiles + "\n", "IP versions          | IPv4",
-		"dnsmasq              | ", "session              | secret, index 1, supervisor 11\n",
+		"slirp4netns          | ", "session              | secret, index 1, supervisor 11\n",
 	} {
 		if report.status != 0 || !strings.Contains(report.stdout, want) {
 			t.Errorf("got %+v, want %q", report, want)

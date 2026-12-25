@@ -55,6 +55,7 @@ of the row:
 | T13 | End-to-end tests of every row in this matrix |
 | T14 | Packaging, installation and CI |
 | T15 | Documentation, removal of the Python code and final review |
+| T16 | Own code in place of external helper programs |
 
 ## Installation and distribution
 
@@ -465,8 +466,8 @@ the whole system run in a virtual machine and under the reboot timer of step 2.
 | BRG-01 | A bridge requires root | `doc/overview.md:128` | `pallium/profiles.py` | `internal/network` | `integration.TestBridge/requires_root`, `integration.TestProfileBridge/requires_root` | pass |
 | BRG-02 | Route the traffic of the whole system through a chain with `0.0.0.0/0` and `::/0` ([F65](#findings)) | `doc/overview.md:129`, `doc/overview.md:137` | `pallium/profiles.py` | `internal/network` | `integration.TestBridge/route_all_ipv4`, `integration.TestBridge/route_all_ipv6`, `integration.TestProfileBridge/reserved_bypass` | pass |
 | BRG-03 | Local traffic is marked and uses a second routing table, while forwarded traffic keeps using the default one ([F66](#findings), [F67](#findings), [F69](#findings)) | `doc/overview.md:139` | `pallium/profiles.py`, `pallium/util.py` | `internal/network`, `internal/nft` | `integration.TestBridge/policy_routing`, `integration.TestBridge/reverse_path` | pass |
-| BRG-04 | A virtual machine on the bridge gets an address over DHCP and uses the chain | `doc/overview.md:136`, `doc/examples.md:152` | `pallium/dhcp.py`, `pallium/profiles.py` | `internal/dhcp`, `internal/network` | `integration.TestBridge/dhcp`, `integration.TestProfileBridge/dhcp` | pass |
-| BRG-05 | The DHCP server announces the DNS servers of the chain ([F60](#findings)) | `pallium/profiles.py:1020`, `pallium/dhcp.py:53` | `pallium/dhcp.py`, `pallium/profiles.py`, `pallium/resolvconf.py` | `internal/dhcp` | `TestDnsmasqConfig`, `integration.TestBridge/dhcp_dns`, `integration.TestProfileBridge/dhcp` | pass |
+| BRG-04 | A virtual machine on the bridge gets an address over DHCP and uses the chain | `doc/overview.md:136`, `doc/examples.md:152` | `pallium/dhcp.py`, `pallium/profiles.py` | `internal/dhcp`, `internal/network` | `TestExchange`, `integration.TestDHCP`, `integration.TestBridge/dhcp`, `integration.TestProfileBridge/dhcp` | pass |
+| BRG-05 | The DHCP server announces the DNS servers of the chain ([F60](#findings)) | `pallium/profiles.py:1020`, `pallium/dhcp.py:53` | `pallium/dhcp.py`, `pallium/profiles.py`, `pallium/resolvconf.py` | `internal/dhcp`, `internal/dns` | `TestRelay`, `integration.TestDHCP/clients`, `integration.TestBridge/dhcp_dns`, `integration.TestProfileBridge/dhcp` | pass |
 | BRG-06 | A bridge name that is in use and a missing `eth_bridge` device cause clear errors | `pallium/profiles.py:457`, `pallium/profiles.py:1132` | `pallium/profiles.py`, `pallium/exceptions.py` | `internal/network` | `integration.TestBridge/errors`, `integration.TestProfileBridge/errors` | pass |
 | BRG-07 | Ending the session removes the bridge and its routes and rules ([F46](#findings)) | `pallium/profiles.py:1065` | `pallium/profiles.py` | `internal/network` | `integration.TestBridge/restore`, `integration.TestProfileBridge/restore` | pass |
 
@@ -612,7 +613,7 @@ Where the code of each file goes, and in which step.
 | `pallium/cmd.py` | `internal/cli`, `internal/transfer`, `cmd/pallium` | T06 | `internal/transfer` copies and moves files |
 | `pallium/config.py` | `internal/config`, `internal/jsonconf` | T03 | `internal/jsonconf` replaces the decorator `json_deserializable` |
 | `pallium/debugging.py` | `internal/session`, `internal/capture` | T06, T16 | The recordings of `tcpdump` |
-| `pallium/dhcp.py` | `internal/dhcp` | T05 |  |
+| `pallium/dhcp.py` | `internal/dhcp` | T05, T16 | pallium assigns the addresses itself, without `dnsmasq` |
 | `pallium/dnsproxy.py` | `internal/dns` | T08 |  |
 | `pallium/exceptions.py` | `internal/config` | T03 | Go errors need no common class. Each package defines its own ones |
 | `pallium/filesystem.py` | `internal/netns` | T04 | The overlay on `/etc` |
@@ -729,7 +730,7 @@ Python tests that need namespaces have not been run.
 | F57 | If a property appears twice in the same object of a profile, the last one silently wins. | run | Report an error. |
 | F58 | With a current version of pyroute2, such as 0.9.8, no session starts as root: adding a firewall rule fails with an `AttributeError`. `setup.py` accepts all versions. Version 0.7.12 works. | run | Not affected, because the Go version does not use pyroute2. |
 | F59 | `install.sh` installs the latest version of tun2socks. Version 2.7.0 reads the options `-device` and `-proxy` as `-d` and `-p`. It starts without an error, but all connections through SOCKS, HTTP, SSH and Tor hops hang. | run | Use `--device` and `--proxy`, which older versions accept as well. |
-| F60 | If a VPN server announces an IPv6 DNS server, a bridge with `dhcp` has no DHCP server. pallium writes all DNS servers into the option for IPv4, so dnsmasq rejects its configuration and ends. The session continues without an error. | run | Announce IPv6 servers over DHCPv6. Report an error if dnsmasq ends. |
+| F60 | If a VPN server announces an IPv6 DNS server, a bridge with `dhcp` has no DHCP server. pallium writes all DNS servers into the option for IPv4, so dnsmasq rejects its configuration and ends. The session continues without an error. | run | Announce IPv6 servers in router advertisements and over DHCPv6. pallium does not need dnsmasq any more, so it cannot end unnoticed. |
 | F61 | Without root privileges, an SSH hop fails with "Bad owner or permissions" if there is a file in `/etc/ssh/ssh_config.d`. Current versions of systemd create one. `ssh` accepts these files only from root, who does not exist in the user namespace. | run | Give `ssh` files that belong to the user, for example as copies in the overlay on `/etc`. |
 | F62 | The PPP hop does not wait for the connection. Programs start before the route and the DNS servers exist, so their first requests fail. | run | Wait until the connection is established. |
 | F63 | As root, IPv6 does not work on the first link: the rule that keeps programs of the host away from the first namespace also drops the neighbor discovery. | run | Let packets pass that do not belong to a connection, such as those of the neighbor discovery. |

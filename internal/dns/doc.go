@@ -1,2 +1,2 @@
-// Package dns reads and writes resolv.conf files and proxies DNS queries from UDP to TCP.
+// Package dns reads and writes resolv.conf files, and passes DNS queries on to servers that the client cannot reach.
 package dns

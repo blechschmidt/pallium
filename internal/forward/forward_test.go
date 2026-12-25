@@ -124,7 +124,7 @@ func expectReset(t *testing.T, conn net.Conn) {
 func TestTCPRefused(t *testing.T) {
 	forward := newForward("tcp")
 	start(t, forward)
-	for range maxAttempts + 1 {
+	for range 200 { // more than can be established at the same time
 		// The reset can arrive before the client knows that the connection exists.
 		if conn, err := net.Dial("tcp4", forward.Host.String()); err == nil {
 			conn.SetDeadline(time.Now().Add(testTimeout))

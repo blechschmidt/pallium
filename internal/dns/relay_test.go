@@ -1,0 +1,349 @@
+package dns
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"net/netip"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/blechschmidt/pallium/internal/network"
+	"github.com/blechschmidt/pallium/internal/sysutil"
+)
+
+const testTimeout = 20 * time.Second
+
+var loopback = network.End{Space: network.Current, Name: "lo"}
+
+// server is a DNS server that counts the queries.
+type server struct {
+	address netip.AddrPort
+	asked   atomic.Int32
+}
+
+// startServer starts a server that answers with the result of a function, or not at all if it is nil.
+func startServer(t *testing.T, address string, answer func(query []byte) []byte) *server {
+	t.Helper()
+	conn, err := net.ListenPacket("udp", net.JoinHostPort(address, "0"))
+	if err != nil {
+		t.Skipf("cannot use the address %s: %v", address, err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	s := &server{address: conn.LocalAddr().(*net.UDPAddr).AddrPort()}
+	listener, err := net.Listen("tcp", s.address.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	go func() {
+		buffer := make([]byte, 64<<10)
+		for {
+			size, client, err := conn.ReadFrom(buffer)
+			if err != nil {
+				return
+			}
+			s.asked.Add(1)
+			if data := answer(slices.Clone(buffer[:size])); data != nil {
+				conn.WriteTo(data, client)
+			}
+		}
+	}()
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			s.asked.Add(1)
+			go func() {
+				defer client.Close()
+				for {
+					query, err := readMessage(client)
+					if err != nil {
+						return
+					}
+					if data := answer(query); data != nil {
+						writeMessage(client, data)
+					}
+				}
+			}()
+		}
+	}()
+	return s
+}
+
+// readMessage reads a message from a TCP connection, where its length precedes it.
+func readMessage(conn net.Conn) ([]byte, error) {
+	var length [2]byte
+	if _, err := io.ReadFull(conn, length[:]); err != nil {
+		return nil, err
+	}
+	message := make([]byte, binary.BigEndian.Uint16(length[:]))
+	_, err := io.ReadFull(conn, message)
+	return message, err
+}
+
+func writeMessage(conn net.Conn, message []byte) {
+	conn.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(message))), message...))
+}
+
+// unusedPort returns an address at which nobody listens.
+func unusedPort(t *testing.T) netip.AddrPort {
+	t.Helper()
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	return conn.LocalAddr().(*net.UDPAddr).AddrPort()
+}
+
+// relayTo starts a relay and returns its address.
+func relayTo(t *testing.T, servers ...netip.AddrPort) (address netip.AddrPort, end func() error) {
+	t.Helper()
+	address = unusedPort(t)
+	if servers[0].Addr().Is6() {
+		address = netip.AddrPortFrom(netip.IPv6Loopback(), address.Port())
+	}
+	cleanup := &sysutil.Cleanup{}
+	t.Cleanup(func() { cleanup.Run() })
+	if err := startRelay(loopback, []netip.AddrPort{address}, servers, cleanup); err != nil {
+		t.Fatal(err)
+	}
+	return address, cleanup.Run
+}
+
+func newQuery(t *testing.T, id uint16) []byte {
+	t.Helper()
+	query := dnsmessage.Message{
+		Header: dnsmessage.Header{ID: id, RecursionDesired: true},
+		Questions: []dnsmessage.Question{{
+			Name: dnsmessage.MustNewName("example.com."), Type: dnsmessage.TypeAAAA, Class: dnsmessage.ClassINET,
+		}},
+	}
+	data, err := query.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// answerOf returns the answer of the servers in the tests to a query. The relay must not depend on its content.
+func answerOf(query []byte) []byte {
+	answer := append(slices.Clone(query), bytes.Repeat([]byte("data"), 1000)...)
+	answer[2] |= 0x80
+	return answer
+}
+
+func dial(t *testing.T, protocol string, address netip.AddrPort) net.Conn {
+	t.Helper()
+	conn, err := net.Dial(protocol, address.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	conn.SetDeadline(time.Now().Add(testTimeout))
+	return conn
+}
+
+func receive(t *testing.T, conn net.Conn) []byte {
+	t.Helper()
+	buffer := make([]byte, 64<<10)
+	size, err := conn.Read(buffer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return buffer[:size]
+}
+
+func TestRelay(t *testing.T) {
+	for _, address := range []string{"127.0.0.1", "::1"} {
+		t.Run(address, func(t *testing.T) {
+			relay, _ := relayTo(t, startServer(t, address, answerOf).address)
+			udp, tcp := dial(t, "udp", relay), dial(t, "tcp", relay)
+			for id := range uint16(3) {
+				query := newQuery(t, id)
+				udp.Write(query)
+				if got := receive(t, udp); !bytes.Equal(got, answerOf(query)) {
+					t.Errorf("got another answer than that of the server: %q", got)
+				}
+				writeMessage(tcp, query)
+				if got, err := readMessage(tcp); err != nil || !bytes.Equal(got, answerOf(query)) {
+					t.Errorf("got another answer than that of the server over TCP: %q, %v", got, err)
+				}
+			}
+		})
+	}
+}
+
+// TestRelayOrder checks which servers the relay asks if some of them do not work.
+func TestRelayOrder(t *testing.T) {
+	for _, protocol := range []string{"udp", "tcp"} {
+		t.Run(protocol, func(t *testing.T) {
+			working, other := startServer(t, "127.0.0.1", answerOf), startServer(t, "127.0.0.1", answerOf)
+			relay, _ := relayTo(t, unusedPort(t), working.address, other.address)
+			for id := range uint16(3) {
+				conn, query := dial(t, protocol, relay), newQuery(t, id)
+				if protocol == "udp" {
+					conn.Write(query)
+					receive(t, conn)
+				} else {
+					writeMessage(conn, query)
+					if _, err := readMessage(conn); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			if a, b := working.asked.Load(), other.asked.Load(); a != 3 || b != 0 {
+				t.Errorf("The servers got %d and %d queries.", a, b)
+			}
+		})
+	}
+}
+
+// TestRelaySilentServer checks that the relay asks the next server if one does not answer. After that, it prefers the
+// one that works.
+func TestRelaySilentServer(t *testing.T) {
+	t.Parallel()
+	silent := startServer(t, "127.0.0.1", func([]byte) []byte { return nil })
+	working := startServer(t, "127.0.0.1", answerOf)
+	relay, _ := relayTo(t, silent.address, working.address)
+	conn := dial(t, "udp", relay)
+	for id := range uint16(3) {
+		start := time.Now()
+		conn.Write(newQuery(t, id))
+		receive(t, conn)
+		if duration := time.Since(start); (duration > patience) != (id == 0) {
+			t.Errorf("The answer %d has taken %v.", id, duration)
+		}
+	}
+	if asked := silent.asked.Load(); asked != 1 {
+		t.Errorf("The silent server got %d queries.", asked)
+	}
+}
+
+// TestRelaySlowServer checks that the answer of a slow server is not lost.
+func TestRelaySlowServer(t *testing.T) {
+	t.Parallel()
+	slow := startServer(t, "127.0.0.1", func(query []byte) []byte {
+		time.Sleep(patience + time.Second)
+		return answerOf(query)
+	})
+	relay, _ := relayTo(t, slow.address, unusedPort(t))
+	conn, query := dial(t, "udp", relay), newQuery(t, 1)
+	conn.Write(query)
+	if got := receive(t, conn); !bytes.Equal(got, answerOf(query)) {
+		t.Errorf("got the answer %q", got)
+	}
+}
+
+func TestRelayFailure(t *testing.T) {
+	relay, _ := relayTo(t, unusedPort(t), unusedPort(t))
+	conn := dial(t, "udp", relay)
+	conn.Write(newQuery(t, 0x1234))
+	var answer dnsmessage.Message
+	if err := answer.Unpack(receive(t, conn)); err != nil {
+		t.Fatal(err)
+	}
+	if h := answer.Header; h.ID != 0x1234 || !h.Response || !h.RecursionDesired || h.RCode != dnsmessage.RCodeServerFailure {
+		t.Errorf("got the header %v", h.GoString())
+	}
+	if len(answer.Questions) != 1 || answer.Questions[0].Name.String() != "example.com." {
+		t.Errorf("got the questions %v", answer.Questions)
+	}
+	// Without a server, a connection must not look as if it had ended normally.
+	if _, err := dial(t, "tcp", relay).Read(make([]byte, 1)); err == nil || errors.Is(err, io.EOF) {
+		t.Errorf("got the error %v over TCP, want a reset", err)
+	}
+}
+
+// TestRelayInvalidMessages checks that nobody can confuse the relay with messages that are not queries or answers.
+func TestRelayInvalidMessages(t *testing.T) {
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	relay, _ := relayTo(t, conn.LocalAddr().(*net.UDPAddr).AddrPort())
+	client, query := dial(t, "udp", relay), newQuery(t, 0x1234)
+	client.Write(nil)
+	client.Write(query[:headerLength-1])
+	client.Write(answerOf(query))
+	client.Write(query)
+	buffer := make([]byte, 64<<10)
+	conn.SetDeadline(time.Now().Add(testTimeout))
+	size, forwarder, err := conn.ReadFrom(buffer)
+	if err != nil || !bytes.Equal(buffer[:size], query) {
+		t.Fatalf("The server got %q (%v).", buffer[:size], err)
+	}
+	for _, message := range [][]byte{nil, query[:3], query, answerOf(newQuery(t, 0x1235)), answerOf(newQuery(t, 0x1134)), answerOf(query)} {
+		conn.WriteTo(message, forwarder)
+	}
+	if got := receive(t, client); !bytes.Equal(got, answerOf(query)) {
+		t.Errorf("got the answer %q", got)
+	}
+}
+
+// TestRelayManyQueries checks that all queries get an answer, even if there are more than the relay handles at once.
+func TestRelayManyQueries(t *testing.T) {
+	const count = 3 * maxActive
+	relay, _ := relayTo(t, startServer(t, "127.0.0.1", answerOf).address)
+	conn := dial(t, "udp", relay)
+	received := make(map[uint16]bool)
+	for id := range uint16(count) {
+		conn.Write(newQuery(t, id))
+		if id%16 == 15 { // The buffers of the sockets are not large enough for all of them.
+			for range 16 {
+				received[binary.BigEndian.Uint16(receive(t, conn))] = true
+			}
+		}
+	}
+	if len(received) != count {
+		t.Errorf("There are answers to %d of %d queries.", len(received), count)
+	}
+}
+
+// TestRelayEnd checks that nothing delays the end of the relay, and that nothing remains.
+func TestRelayEnd(t *testing.T) {
+	silent := startServer(t, "127.0.0.1", func([]byte) []byte { return nil })
+	relay, end := relayTo(t, silent.address)
+	udp, tcp := dial(t, "udp", relay), dial(t, "tcp", relay)
+	udp.Write(newQuery(t, 1))
+	writeMessage(tcp, newQuery(t, 2))
+	for deadline := time.Now().Add(testTimeout); silent.asked.Load() < 2; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("The server has not got the queries.")
+		}
+	}
+	start := time.Now()
+	if err := end(); err != nil {
+		t.Error(err)
+	}
+	if duration := time.Since(start); duration > time.Second {
+		t.Errorf("The end has taken %v.", duration)
+	}
+	if _, err := tcp.Read(make([]byte, 1)); err == nil || errors.Is(err, io.EOF) {
+		t.Errorf("got the error %v over TCP, want a reset", err)
+	}
+	again := &sysutil.Cleanup{}
+	defer again.Run()
+	if err := startRelay(loopback, []netip.AddrPort{relay}, nil, again); err != nil {
+		t.Errorf("The address is still in use: %v", err)
+	}
+}
+
+func TestStartRelayError(t *testing.T) {
+	address := startServer(t, "127.0.0.1", answerOf).address
+	cleanup := &sysutil.Cleanup{}
+	defer cleanup.Run()
+	if err := startRelay(loopback, []netip.AddrPort{address}, nil, cleanup); err == nil {
+		t.Error("The relay has started although its address is in use.")
+	}
+}

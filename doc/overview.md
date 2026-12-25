@@ -201,11 +201,11 @@ to route the traffic of your entire system or single virtual machines through pa
 To enable a bridge, add a `bridge` property to the `network` object of a profile. The following name/value pairs are
 supported:
 
-| Name   | Value                                                                                                                                                         |
-|--------|---------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| name   | The name of the bridge, which is exposed in the default network namespace.                                                                                    |
-| dhcp   | If set to `true`, `dnsmasq` will be used as a DHP server for the bridge. This should be enabled if you wish to route virtual machine traffic through pallium. |
-| routes | A string array of CIDR notations. If the array is not empty, the specified networks are added as routes via the bridge to the default network namespace.      |
+| Name   | Value                                                                                                                                                                                                                                                                |
+|--------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| name   | The name of the bridge, which is exposed in the default network namespace.                                                                                                                                                                                           |
+| dhcp   | If set to `true`, machines that are connected to the bridge learn their addresses, their gateway and their DNS servers automatically, over DHCP and IPv6 router advertisements. This should be enabled if you wish to route virtual machine traffic through pallium. |
+| routes | A string array of CIDR notations. If the array is not empty, the specified networks are added as routes via the bridge to the default network namespace.                                                                                                             |
 
 To route traffic from the default network namespace through the bridge, pallium makes use of a trick. As the IP
 addresses of entry nodes are not tracked by pallium (because that would require tracking Tor circuits, parsing VPN

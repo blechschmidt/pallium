@@ -1,7 +1,6 @@
 package integration
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,8 +33,6 @@ type chainConfig struct {
 	// traffic leaves the host with its own address.
 	Tunnel *tunnelConfig
 	Bridge *bridgeConfig
-	// ResolvConf is the content of /etc/resolv.conf for the programs of the session. By default, it is that of the host.
-	ResolvConf string
 }
 
 type tunnelConfig struct {
@@ -51,11 +48,7 @@ type bridgeConfig struct {
 	Ethernet       *network.EthernetBridge
 	DHCP           bool
 	DNS            []netip.Addr
-	// Dnsmasq is the program that serves as the DHCP server. By default, it is the installed one.
-	Dnsmasq string
 }
-
-const dnsmasq = "/usr/sbin/dnsmasq"
 
 // The names of the interfaces in the sets.
 const (
@@ -75,7 +68,6 @@ type chain struct {
 	first  network.Link
 	second network.Link
 	bridge network.Link
-	dhcp   *dhcp.Server
 }
 
 // setUpChain creates the network of a session with the steps that a supervisor has to carry out.
@@ -87,14 +79,7 @@ func setUpChain(ctx context.Context, space network.Space, config chainConfig, cl
 	}
 	cleanup.Add(c.host.Close)
 	for i := range c.sets {
-		var set netns.Config
-		if i == 1 && config.ResolvConf != "" {
-			if set.EtcDir, err = sysutil.TempDir(config.Directory, cleanup); err != nil {
-				return nil, err
-			}
-			set.Files = map[string][]byte{"/etc/resolv.conf": []byte(config.ResolvConf)}
-		}
-		if c.sets[i], err = netns.Create(ctx, set); err != nil {
+		if c.sets[i], err = netns.Create(ctx, netns.Config{}); err != nil {
 			return nil, err
 		}
 		cleanup.Add(c.sets[i].Close)
@@ -144,10 +129,7 @@ func setUpChain(ctx context.Context, space network.Space, config chainConfig, cl
 	if err != nil || !config.Bridge.DHCP {
 		return c, err
 	}
-	c.dhcp, err = dhcp.Start(ctx, c.sets[1], dhcp.Config{
-		Program: cmp.Or(config.Bridge.Dnsmasq, dnsmasq), Link: c.bridge, DNS: config.Bridge.DNS,
-	}, cleanup)
-	return c, err
+	return c, dhcp.Start(dhcp.Config{Link: c.bridge, DNS: config.Bridge.DNS}, cleanup)
 }
 
 func defaultRoutes(versions []network.Version) []netip.Prefix {

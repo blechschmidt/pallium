@@ -478,7 +478,7 @@ table ip filter`; out != want {
 		h.waitForLink(t, "eth0")
 		cleanup := &sysutil.Cleanup{}
 		t.Cleanup(func() { cleanup.Run() })
-		_, err := dhcp.Start(t.Context(), set, dhcp.Config{Program: dnsmasq, Link: network.Link{
+		err := dhcp.Start(dhcp.Config{Link: network.Link{
 			Outer: network.End{Space: set, Name: "eth0"}, Networks: prefixes("2a00:5::/64"),
 		}}, cleanup)
 		if err != nil {

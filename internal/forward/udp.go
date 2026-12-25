@@ -52,7 +52,7 @@ func (p port) serveUDP(ctx context.Context, conn *net.UDPConn) {
 		}
 		if err != nil {
 			slog.Warn("cannot receive a datagram", "port", p.LocalForward, "error", err)
-			pause(ctx)
+			relay.Pause(ctx)
 			continue
 		}
 		from := client{address, destination(control[:controlSize])}

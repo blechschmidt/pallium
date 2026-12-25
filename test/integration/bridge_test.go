@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"os"
 	"os/user"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -563,17 +561,6 @@ func testBridgeDHCP(t *testing.T, lab *services.Lab, h host, config chainConfig)
 			t.Errorf("%s: %s", end.name, out)
 		}
 	}
-	// If the server ends, the session has to notice it.
-	select {
-	case <-c.dhcp.Done():
-		t.Fatalf("the DHCP server has ended: %v", c.dhcp.Wait())
-	default:
-	}
-	inSet(c.sets[1]).shell(t, "pkill dnsmasq")
-	if err := c.dhcp.Wait(); err == nil || !strings.HasPrefix(err.Error(), "dnsmasq has ended with the signal terminated") &&
-		!strings.HasPrefix(err.Error(), "dnsmasq has ended with the status") {
-		t.Errorf("got the error %v", err)
-	}
 }
 
 // testBridgeDNS checks which DNS servers other computers get.
@@ -582,7 +569,7 @@ func testBridgeDNS(t *testing.T, lab *services.Lab, h host, config chainConfig) 
 	config.Bridge.DNS = []netip.Addr{
 		netip.MustParseAddr(public4), netip.MustParseAddr(public6), lab.WireGuard.DNS.IPv4,
 	}
-	c, end := startChain(t, h, config)
+	_, end := startChain(t, h, config)
 	m := newMachine(t)
 	const move = "ip link add link torbr name vm0 type macvlan mode bridge; ip link set vm0 netns %d name eth0"
 	h.shell(t, fmt.Sprintf(move, m.set.PID()))
@@ -590,13 +577,8 @@ func testBridgeDNS(t *testing.T, lab *services.Lab, h host, config chainConfig) 
 		t.Errorf("the DHCP server announces %q instead of %q", got, want)
 	}
 	m.waitForIPv6(t)
-	// The options of a DHCPv6 client that asks only for further information
-	out := m.shell(t, `cd `+t.TempDir()+`; cp "$(command -v dhclient)" client; touch leases
-		printf '#!/bin/sh\necho "$new_dhcp6_name_servers" >> dns' > script; chmod +x script
-		./client -6 -S -1 -q -sf $PWD/script -lf $PWD/leases -pf $PWD/pid eth0 2> log || { cat log; exit 1; }
-		tail -1 dns; kill $(cat pid) 2> /dev/null || true`)
-	if out != public6 {
-		t.Errorf("the DHCPv6 server announces %q instead of %s", out, public6)
+	if got := m.askForDNS(t); got != public6 {
+		t.Errorf("the DHCPv6 server announces %q instead of %s", got, public6)
 	}
 	// All of them can be used.
 	for _, server := range config.Bridge.DNS {
@@ -606,21 +588,58 @@ func testBridgeDNS(t *testing.T, lab *services.Lab, h host, config chainConfig) 
 	}
 	end()
 
-	// A server that is only available in the last set, such as a DNS proxy. dnsmasq passes the queries on.
-	config.Bridge.DNS = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
-	config.ResolvConf = "nameserver 127.0.0.1\n"
-	c, _ = startChain(t, h, config)
-	last := inSet(c.sets[1])
-	serveDNS(t, last, "127.0.0.1:53", lab.Web.IPv4)
+	// A server that is only available in the last set, such as a DNS proxy: pallium passes the queries on.
+	config.Bridge.DNS = []netip.Addr{netip.MustParseAddr("127.0.0.1"), lab.WireGuard.DNS.IPv4}
+	c, end := startChain(t, h, config)
 	m = newMachine(t)
 	h.shell(t, fmt.Sprintf(move, m.set.PID()))
-	server := m.configure(t)
-	if want := network.OuterAddress(c.bridge.Networks[0]).String(); server != want {
-		t.Errorf("the DHCP server announces the DNS server %q instead of %s", server, want)
+	server4, server6 := network.OuterAddress(c.bridge.Networks[0]).String(), network.OuterAddress(c.bridge.Networks[1]).String()
+	if got := m.configure(t); got != server4 {
+		t.Errorf("the DHCP server announces the DNS server %q instead of %s", got, server4)
 	}
-	if out := m.shell(t, "dig +short +tries=1 +timeout=20 @"+server+" proxy.test"); out != lab.Web.IPv4.String() {
+	m.waitForIPv6(t)
+	if got := m.askForDNS(t); got != server6 {
+		t.Errorf("the DHCPv6 server announces %q instead of %s", got, server6)
+	}
+	// Even with a route, the previous set cannot use this server, because it only serves the machines at the bridge.
+	previous := inSet(c.sets[0])
+	previous.shell(t, fmt.Sprintf("ip route add %s via %s; ip route add %s via %s", server4, network.InnerAddress(c.second.Networks[0]),
+		server6, network.InnerAddress(c.second.Networks[1])))
+	query := func(h host, options string) string {
+		t.Helper()
+		return h.shell(t, "dig +short +tries=1 +timeout=20 "+options+" || true")
+	}
+	for _, server := range []string{server4, server6} {
+		previous.shell(t, "ping -q -c 1 -W 20 "+server)
+		for _, protocol := range []string{"+notcp", "+tcp"} {
+			// The first server does not exist yet.
+			if out := query(m.host, protocol+" web.test @"+server); out != lab.Web.IPv4.String() {
+				t.Errorf("the DNS server %s has answered %q (%s)", server, out, protocol)
+			}
+			if out := query(previous, protocol+" web.test @"+server); !strings.Contains(out, "connection refused") {
+				t.Errorf("another network gets the answer %q from the DNS server %s (%s)", out, server, protocol)
+			}
+		}
+	}
+	end()
+	config.Bridge.DNS = nil // The local server is the default.
+	c, _ = startChain(t, h, config)
+	serveDNS(t, inSet(c.sets[1]), "127.0.0.1:53", lab.Web.IPv4)
+	m = newMachine(t)
+	h.shell(t, fmt.Sprintf(move, m.set.PID()))
+	if out := query(m.host, "proxy.test @"+m.configure(t)); out != lab.Web.IPv4.String() {
 		t.Errorf("the DNS server has answered %q", out)
 	}
+}
+
+// askForDNS uses a DHCPv6 client that has an address and asks only for further information. It returns the last DNS
+// server.
+func (m machine) askForDNS(t *testing.T) string {
+	t.Helper()
+	return m.shell(t, `cd `+t.TempDir()+`; cp "$(command -v dhclient)" client; touch leases
+		printf '#!/bin/sh\necho "$new_dhcp6_name_servers" >> dns' > script; chmod +x script
+		./client -6 -S -1 -q -sf $PWD/script -lf $PWD/leases -pf $PWD/pid eth0 2> log || { cat log; exit 1; }
+		tail -1 dns; kill $(cat pid) 2> /dev/null || true`)
 }
 
 // serveDNS starts a server in a set that answers all queries with the same address.
@@ -729,10 +748,6 @@ func testEthernetBridgeName(t *testing.T, lab *services.Lab, h host, config chai
 func testBridgeErrors(t *testing.T, _ *services.Lab, h host, config chainConfig) {
 	h.shell(t, "ip link add other type bridge; ip link add member type dummy; ip link set member master other")
 	t.Cleanup(func() { h.shell(t, "ip link delete member; ip link delete other") })
-	failing := filepath.Join(t.TempDir(), "dnsmasq")
-	if err := os.WriteFile(failing, []byte("#!/bin/sh\necho 'dnsmasq: the reason' >&2; exit 3\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	for _, test := range []struct {
 		name   string
 		change func(*chainConfig)
@@ -751,10 +766,6 @@ func testBridgeErrors(t *testing.T, _ *services.Lab, h host, config chainConfig)
 		{"route without IPv6", func(c *chainConfig) {
 			c.Versions, c.Tunnel, c.Bridge.Routes = []network.Version{network.IPv4}, nil, prefixes("::/0")
 		}, "cannot create the bridge: cannot add a route to ::/0, because the link does not support this IP version"},
-		{"missing DHCP server", func(c *chainConfig) { c.Bridge.DHCP, c.Bridge.Dnsmasq = true, "/missing/dnsmasq" },
-			"cannot start the DHCP server: cannot start /missing/dnsmasq: stat /missing/dnsmasq: no such file or directory"},
-		{"failing DHCP server", func(c *chainConfig) { c.Bridge.DHCP, c.Bridge.Dnsmasq = true, failing },
-			"cannot start the DHCP server: dnsmasq has ended with the status 3:\ndnsmasq: the reason"},
 		{"duplicate name of the first link", func(c *chainConfig) { c.Name = "eth0" },
 			`cannot connect the first namespace with the host: there is already a network interface with the name "eth0"`},
 		{"missing outbound interface", func(c *chainConfig) { c.OutboundInterface = "missing" },

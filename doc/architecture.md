@@ -144,8 +144,8 @@ a warning in all other cases.
 The function `checkSupport` rejects every property that the session cannot fulfill. Ignoring one with only a warning
 would be dangerous, because the user relies on it.
 
-The supervisor ends the session as soon as one of its sets or an indispensable helper, such as the DHCP server of a
-bridge, ends unexpectedly.
+The supervisor ends the session as soon as one of its sets or an indispensable helper, such as the network stack in user
+space, ends unexpectedly.
 
 If the front end asks for it, the supervisor records the packets of every link, at both ends, in files for tcpdump and
 Wireshark. `internal/capture` receives them through a packet socket in the namespace of the interface. A network stack
@@ -386,10 +386,23 @@ Some more settings are necessary:
 - An Ethernet bridge (`eth_bridge`) contains the interface of the bridge and other interfaces of the host, for example
   that of a virtual machine. It has the addresses of the host, because the kernel does not receive packets on the
   interfaces that it contains. If one of them had addresses before, they do not work during the session.
-- The DHCP server is dnsmasq. It runs in the last set. It announces the DNS servers of the last hop, or itself if they
-  can only be reached in the set.
 
-Limits:
+With the property `dhcp`, the machines at the bridge get their configuration from pallium. `internal/dhcp` runs in the
+supervisor, but its sockets belong to the last set and only receive packets from the bridge.
+
+- **IPv4:** The DHCP server ([RFC 2131](https://www.rfc-editor.org/rfc/rfc2131)) assigns addresses for 12 hours. It does
+  not store them. A machine usually gets the same address in the next session nevertheless, because the server derives
+  it from the identity of the machine. If the server does not know that a machine has an address, it first asks all
+  machines with ARP whether another one uses it, for example since the last session.
+- **IPv6:** Router advertisements ([RFC 4861](https://www.rfc-editor.org/rfc/rfc4861)) announce the network, the gateway
+  and the DNS servers. The machines choose their addresses themselves. Those that ignore the DNS servers in these
+  messages can ask for them over DHCPv6. At the end of the session, the last advertisement says that there is no gateway
+  any more.
+- **DNS:** The machines get the servers of the last hop. If some of them can only be reached in the set, or if there are
+  none, the gateway is the server. `internal/dns` passes the queries on from there. If a server does not answer within
+  two seconds, it asks the next one as well.
+
+Limits of the bridge:
 
 - Connections that programs of the host have opened before the session are interrupted if the bridge has a route for
   them. If they continued, they would bypass the hops.
@@ -665,9 +678,9 @@ The isolation of the file system and restrictions of system calls are the task o
 | `internal/relay` | Passing on data between two connections, and sockets for protocols without connections |
 | `internal/nft` | Firewall rules, address translation and packet marks |
 | `internal/capture` | Recording the packets of network interfaces |
-| `internal/dhcp` | DHCP server of the bridge |
+| `internal/dhcp` | Configuration of the machines at a bridge: DHCP and router advertisements |
 | `internal/terminal` | Pseudoterminals, raw mode, copying between two terminals |
-| `internal/dns` | Reading and writing `resolv.conf` |
+| `internal/dns` | Reading and writing `resolv.conf`, and passing DNS queries on |
 
 ## Rules for new code
 

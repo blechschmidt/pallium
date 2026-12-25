@@ -202,7 +202,8 @@ func configureIPv6(name string, enable bool) error {
 		sysutil.WriteSysctl(directory+"disable_ipv6", "0"),
 		// The detection of duplicate addresses would delay their use, also that of the link-local ones.
 		sysutil.WriteSysctl(directory+"accept_dad", "0"),
-		// Dnsmasq sends router advertisements on the bridge. The host must not use it as its default route because of them.
+		// There are router advertisements for other machines at a bridge. The host itself must not get its default route from
+		// them.
 		sysutil.WriteSysctl(directory+"accept_ra", "0"),
 	)
 }

@@ -29,7 +29,7 @@ import (
 )
 
 // externalPrograms contains the programs that pallium needs for some of its features.
-var externalPrograms = append([]string{"dnsmasq"}, slirp.Tools()...)
+var externalPrograms = slirp.Tools()
 
 // namespaceSettings are files that limit the use of user namespaces. Most systems have only some of them.
 var namespaceSettings = []string{
