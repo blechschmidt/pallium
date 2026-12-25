@@ -96,7 +96,7 @@ func (d *device) idle() bool {
 	idle := d.removed
 	d.file.Control(func(fd uintptr) {
 		files := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-		_, err := unix.Poll(files, 0)
+		_, err := sysutil.Retry(func() (int, error) { return unix.Poll(files, 0) })
 		idle = idle || err == nil && files[0].Revents&unix.POLLIN == 0
 	})
 	return idle
