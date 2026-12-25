@@ -5,31 +5,193 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
 
+	"github.com/blechschmidt/pallium/internal/config"
+	"github.com/blechschmidt/pallium/internal/logging"
 	"github.com/blechschmidt/pallium/internal/security"
 )
 
-// exitFailure is the exit status for errors that occur after the arguments have been parsed.
-const exitFailure = 1
+// The exit statuses of pallium itself. The commands that run a program return its status.
+const (
+	exitFailure     = 1
+	exitUsage       = 2
+	exitInterrupted = 130 // as in a shell
+)
 
-// Main runs pallium with the given arguments, which do not include the program name, and returns the exit status of
-// the process. Diagnostics are written to stderr.
-func Main(args []string, stderr io.Writer) int {
-	if err := run(args); err != nil {
-		fmt.Fprintln(stderr, "Error:", err)
-		return exitFailure
-	}
-	return 0
+// command is one of the commands of pallium.
+type command struct {
+	name      string
+	help      string
+	options   []option
+	arguments []argument
+	rest      *rest
+	// handlesSignals says that the command handles Ctrl+C itself. All others end immediately.
+	handlesSignals bool
+	// run returns the exit status. If there is an error, it is always exitFailure.
+	run func(p *process) (status int, err error)
 }
 
-func run(args []string) error {
+// syntax describes the arguments of the command.
+func (c command) syntax() *syntax {
+	return &syntax{name: "pallium " + c.name, description: c.help, options: c.options, arguments: c.arguments, rest: c.rest}
+}
+
+// process is what all commands need.
+type process struct {
+	stdout, stderr io.Writer
+	dirs           config.Dirs
+}
+
+// commands returns all commands. Their arguments are stored in new variables with every call.
+func commands() []command {
+	return []command{
+		runCommand(), shellCommand(), stopCommand(), execCommand(), copyCommand(), moveCommand(), listCommand(), debugCommand(),
+		licensesCommand(),
+	}
+}
+
+// Main runs pallium with the given arguments, which do not include the program name, and returns the exit status of
+// the process.
+func Main(args []string, stdout, stderr io.Writer) int {
+	status, err := (&process{stdout: stdout, stderr: stderr}).main(args)
+	if err == nil {
+		return status
+	}
+	if help, ok := errors.AsType[*helpRequest](err); ok {
+		fmt.Fprint(stdout, help.syntax.help())
+		return 0
+	}
+	if _, ok := errors.AsType[*usageError](err); ok {
+		fmt.Fprintln(stderr, err)
+		return exitUsage
+	}
+	fmt.Fprintln(stderr, "Error:", err)
+	return exitFailure
+}
+
+func (p *process) main(args []string) (int, error) {
 	setuid, err := security.IsSetuid()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if setuid {
-		return errors.New("pallium must not have the set-user-ID bit, because it would give root privileges to every user")
+		return 0, errors.New("pallium must not have the set-user-ID bit, because it would give root privileges to every user")
 	}
-	// TODO: Implement the commands listed in doc/porting-matrix.md.
-	return errors.New("the Go version of pallium does not implement any commands yet")
+	selected, level, err := parseCommandLine(args)
+	if err != nil {
+		return 0, err
+	}
+	if selected == nil {
+		fmt.Fprint(p.stdout, mainSyntax(nil, nil, nil).help())
+		return exitFailure, nil
+	}
+	logging.SetUp(level)
+	if p.dirs, err = config.FindDirs(); err != nil {
+		return 0, err
+	}
+	if !selected.handlesSignals {
+		defer p.endOnInterrupt()()
+	}
+	return selected.run(p)
+}
+
+// mainSyntax describes the arguments of pallium in front of those of a command.
+func mainSyntax(level, selected *string, remaining *[]string) *syntax {
+	var choices []choice
+	for _, c := range commands() {
+		choices = append(choices, choice{c.name, c.help})
+	}
+	return &syntax{
+		name: "pallium", description: "Network and Security Sandbox.",
+		options: []option{{
+			long: "loglevel", value: "LEVEL", choices: logging.LevelNames(), help: "Level of logging. The default is INFO.",
+			set: func(value string) error { *level = value; return nil },
+		}},
+		arguments: []argument{{
+			placeholder: "<command>", help: "\"pallium <command> --help\" explains the arguments of a command.", choices: choices,
+			optional: true, target: selected,
+		}},
+		rest: &rest{placeholder: "...", raw: true, target: remaining},
+	}
+}
+
+// parseCommandLine returns the selected command, whose arguments have been stored, or nil if there is none.
+func parseCommandLine(args []string) (*command, slog.Level, error) {
+	levelName, name := "INFO", ""
+	var arguments []string
+	if err := mainSyntax(&levelName, &name, &arguments).parse(args); err != nil {
+		return nil, 0, err
+	}
+	level, _ := logging.ParseLevel(levelName)
+	for _, c := range commands() {
+		if c.name == name {
+			return &c, level, c.syntax().parse(arguments)
+		}
+	}
+	return nil, level, nil
+}
+
+// endOnInterrupt makes Ctrl+C end the process immediately, until the returned function is called.
+func (p *process) endOnInterrupt() (stop func()) {
+	if signal.Ignored(syscall.SIGINT) {
+		return func() {}
+	}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGINT)
+	stopped := make(chan struct{})
+	go func() {
+		select {
+		case <-signals:
+			os.Exit(p.interrupted())
+		case <-stopped:
+		}
+	}()
+	return func() {
+		signal.Stop(signals)
+		close(stopped)
+	}
+}
+
+// interrupted tells the user that something has not been completed because of Ctrl+C or a similar event.
+func (p *process) interrupted() int {
+	fmt.Fprintln(p.stderr, "Interrupted.")
+	return exitInterrupted
+}
+
+// profileArgument is the argument that selects a profile.
+func profileArgument(target *string) argument {
+	return argument{placeholder: "<config>", help: "Profile name or path.", target: target}
+}
+
+// sessionOption selects one of the sessions of a profile.
+func sessionOption(target *int) option {
+	return number("s", "session", "INDEX", "The session index starting at 0.", target)
+}
+
+// loadProfile reads the profile with the given name or path and tells the user about parts of it that have no effect.
+func (p *process) loadProfile(nameOrPath string) (*config.Profile, error) {
+	path, err := p.dirs.ProfilePath(nameOrPath)
+	if err != nil {
+		return nil, err
+	}
+	profile, err := config.Load(path)
+	if err != nil {
+		return nil, err
+	}
+	warn(profile)
+	return profile, nil
+}
+
+func warn(profile *config.Profile) {
+	prefix := ""
+	if path := profile.Path(); path != "" {
+		prefix = path + ": "
+	}
+	for _, warning := range profile.Warnings {
+		slog.Warn(prefix + warning)
+	}
 }

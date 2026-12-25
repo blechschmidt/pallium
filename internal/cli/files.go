@@ -1,0 +1,105 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"os/signal"
+	"syscall"
+
+	"github.com/blechschmidt/pallium/internal/config"
+	"github.com/blechschmidt/pallium/internal/session"
+	"github.com/blechschmidt/pallium/internal/transfer"
+)
+
+// fileArguments are the arguments that "pallium cp" and "pallium mv" have in common.
+type fileArguments struct {
+	source, destination string
+	from, to            string // names or paths of profiles, or nothing for the host
+	index               int
+}
+
+func (a *fileArguments) options() []option {
+	return []option{
+		text("from", "CONFIG", "Source sandbox. By default, the source is on the host.", &a.from),
+		text("to", "CONFIG", "Destination sandbox. By default, the destination is on the host.", &a.to),
+		sessionOption(&a.index),
+	}
+}
+
+func (a *fileArguments) arguments() []argument {
+	return []argument{
+		{placeholder: "<src>", help: "Source path.", target: &a.source},
+		{placeholder: "<dst>", help: "Destination path.", target: &a.destination},
+	}
+}
+
+func copyCommand() command {
+	a := new(fileArguments)
+	var recursive bool
+	return command{
+		name: "cp", help: "Copy a file or directory from or to a sandbox.",
+		options:        append([]option{flag("r", "recursive", "Copy directories recursively.", &recursive)}, a.options()...),
+		arguments:      a.arguments(),
+		handlesSignals: true,
+		run: func(p *process) (int, error) {
+			return p.transfer(a, func(ctx context.Context, source, destination transfer.Location) error {
+				return transfer.Copy(ctx, source, destination, recursive)
+			})
+		},
+	}
+}
+
+func moveCommand() command {
+	a := new(fileArguments)
+	return command{
+		name: "mv", help: "Move a file or directory from or to a sandbox.",
+		options: a.options(), arguments: a.arguments(),
+		handlesSignals: true,
+		run:            func(p *process) (int, error) { return p.transfer(a, transfer.Move) },
+	}
+}
+
+// transfer copies or moves files. After Ctrl+C, it ends as soon as nothing incomplete is left of a move.
+func (p *process) transfer(a *fileArguments, run func(context.Context, transfer.Location, transfer.Location) error) (int, error) {
+	ctx := context.Background()
+	if !signal.Ignored(syscall.SIGINT) {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, syscall.SIGINT)
+		defer stop()
+		context.AfterFunc(ctx, stop) // Pressing Ctrl+C again ends the process immediately.
+	}
+	source, closeSource, err := p.locate(ctx, a.from, a.index, a.source)
+	if err == nil {
+		defer closeSource()
+		var destination transfer.Location
+		var closeDestination func()
+		if destination, closeDestination, err = p.locate(ctx, a.to, a.index, a.destination); err == nil {
+			defer closeDestination()
+			err = run(ctx, source, destination)
+		}
+	}
+	if err != nil && ctx.Err() != nil {
+		return p.interrupted(), nil
+	}
+	return 0, err
+}
+
+// locate returns a location in a session of the profile, or on the host if the name of the profile is empty.
+func (p *process) locate(ctx context.Context, profile string, index int, path string) (_ transfer.Location, closeRoot func(), _ error) {
+	location := transfer.Location{Path: path}
+	if profile == "" {
+		return location, func() {}, nil
+	}
+	profilePath, err := p.dirs.ProfilePath(profile)
+	if err != nil {
+		return location, nil, err
+	}
+	s, err := session.Find(ctx, p.dirs, config.FileLocation(profilePath), index)
+	if err != nil {
+		return location, nil, fmt.Errorf("%s: %w", profile, explainMissing(err, profilePath))
+	}
+	if location.Root, err = s.OpenRoot(ctx); err != nil {
+		return location, nil, fmt.Errorf("%s: %w", profile, err)
+	}
+	return location, func() { location.Root.Close() }, nil
+}
