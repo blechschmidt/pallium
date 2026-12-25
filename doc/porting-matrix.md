@@ -243,8 +243,8 @@ of the row:
 | CFG-18 | `network.kill_switch` (default `true`): if a hop fails, traffic is blocked instead of bypassing it | `pallium/config.py:218`, `pallium/hops/hop.py:269` | `pallium/config.py`, `pallium/profiles.py` | `internal/network` | `integration.TestNetworkSetup/kill_switch`, `integration.TestKillSwitch/enabled`, `integration.TestKillSwitch/disabled` | ported T08 |
 | CFG-19 | `network.outbound_interface`: use the routes of this interface ([F45](#findings)) | `pallium/config.py:219` | `pallium/config.py`, `pallium/profiles.py` | `internal/network`, `internal/netstack` | `integration.TestHostConfigurations/outbound_interface`, `integration.TestSlirp/outbound_interface`, `integration.TestProfileBridge/errors` | pass |
 | CFG-20 | `network.force_slirp` (default `false`): use slirp as root, too | `pallium/config.py:220` | `pallium/config.py`, `pallium/profiles.py` | `internal/slirp` | `integration.TestSlirp/forced_as_root` | pass |
-| CFG-21 | `network.port_forwarding.local` with `tcp://<host_ip>:<host_port>:<guest_ip>:<guest_port>` | `pallium/config.py:185`, `tests/test_cli.py:161` | `pallium/config.py`, `pallium/profiles.py`, `pallium/slirp.py` | `internal/forward` | `integration.TestPortForwarding/tcp` | pass |
-| CFG-22 | `network.port_forwarding.local` with `udp://` | `pallium/config.py:153` | `pallium/config.py`, `pallium/profiles.py`, `pallium/slirp.py` | `internal/forward` | `integration.TestPortForwarding/udp` | pass |
+| CFG-21 | `network.port_forwarding.local` with `tcp://<host_ip>:<host_port>:<guest_ip>:<guest_port>` | `pallium/config.py:185`, `tests/test_cli.py:161` | `pallium/config.py`, `pallium/profiles.py`, `pallium/slirp.py` | `internal/forward` | `integration.TestPortForwarding/tcp`, `integration.TestPortForwarding/last_answer` | pass |
+| CFG-22 | `network.port_forwarding.local` with `udp://` | `pallium/config.py:153` | `pallium/config.py`, `pallium/profiles.py`, `pallium/slirp.py` | `internal/forward` | `integration.TestPortForwarding/udp`, `integration.TestSilentClients` | pass |
 | CFG-23 | Port forwarding to a loopback address in the sandbox | `pallium/profiles.py:889` | `pallium/profiles.py` | `internal/forward` | `integration.TestPortForwarding/loopback_guest` | pass |
 | CFG-24 | Port forwarding in every network mode ([F44](#findings)) | `pallium/slirp.py:49` | `pallium/slirp.py`, `pallium/profiles.py` | `internal/forward` | `integration.TestPortForwarding/modes` | pass |
 | CFG-25 | Invalid port forwardings are rejected ([F10](#findings)) | `pallium/config.py:156` | `pallium/config.py` | `internal/config` | `TestParsePortForwarding/invalid` | pass |
@@ -456,6 +456,8 @@ of the row:
 | NET-15 | slirp4netns as the backend | `pallium/slirp.py:47` | `pallium/slirp.py` | `internal/slirp` | `TestStartTool`, `integration.TestSlirp/slirp4netns` | pass |
 | NET-16 | Applications cannot reach services on the loopback interface of the host | `pallium/slirp.py:63` | `pallium/slirp.py` | `internal/netstack`, `internal/slirp`, `internal/network` | `integration.TestHostLoopback` | pass |
 | NET-17 | A separate routing table sends the traffic of the next namespace into the tunnel of a proxy hop | `pallium/hops/socks.py:52`, `pallium/hops/hop.py:18` | `pallium/hops/socks.py`, `pallium/hops/hop.py` | `internal/hops` | `integration.TestSOCKS/policy_routing` | todo T08 |
+| NET-18 | The first namespace uses the DNS servers of the host. In Go, this works without root even if they only answer the host itself | `pallium/profiles.py:1270` | `pallium/profiles.py` | `internal/session`, `internal/netstack`, `internal/slirp` | `integration.TestSlirp/local_dns` | pass |
+| NET-19 | A session ends together with its command. In Go, everything that the programs have sent before still arrives | `pallium/profiles.py:1277` | `pallium/profiles.py`, `pallium/slirp.py` | `internal/session`, `internal/network`, `internal/netstack`, `internal/slirp` | `integration.TestSessionEnd` | pass |
 
 ## Bridge behavior
 

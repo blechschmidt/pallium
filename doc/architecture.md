@@ -129,8 +129,8 @@ created.
 2. For each hop of the chain, it creates a set of namespaces and connects it with the previous one. The first one is
    connected with the host: with root privileges [by the kernel](#network-of-the-host), and otherwise by a
    [network stack in user space](#network-stack-in-user-space).
-3. It connects the last set with the host in the opposite direction if the profile contains a [bridge](#bridge).
-4. It opens the [forwarded ports](#port-forwarding).
+3. It opens the [forwarded ports](#port-forwarding).
+4. It connects the last set with the host in the opposite direction if the profile contains a [bridge](#bridge).
 5. It writes the file `state` and answers `ready`. From then on, other processes can use the session.
 
 The programs of the user run in the last set. If they shared it with a hop, they could interfere with it, for example
@@ -140,7 +140,8 @@ necessary if the chain already ends with one, unless that one has the property `
 The property `dns` of a hop is for whoever uses the hop, that is, for the next set. The first set gets the servers of
 the host. If they can only be reached on the host, as is the case with systemd-resolved, it gets those that
 systemd-resolved uses itself. If those are not known, a network stack in user space passes the queries on, and there is
-a warning in all other cases.
+a warning in all other cases. If the file `resolv.conf` of the host does not exist or does not contain any server,
+programs on the host use the one at `127.0.0.1`. For a session, this is the same as if the file contained it.
 
 The function `checkSupport` rejects every property that the session cannot fulfill. Ignoring one with only a warning
 would be dangerous, because the user relies on it.
@@ -400,8 +401,8 @@ supervisor, but its sockets belong to the last set and only receive packets from
   messages can ask for them over DHCPv6. At the end of the session, the last advertisement says that there is no gateway
   any more.
 - **DNS:** The machines get the servers of the last hop. If some of them can only be reached in the set, or if there are
-  none, the gateway is the server. `internal/dns` passes the queries on from there. If a server refuses a query, reports a
-  failure or does not answer within two seconds, it asks the next one as well.
+  none, the gateway is the server. `internal/dns` passes the queries on from there. If a server refuses a query, reports
+  a failure or does not answer within two seconds, it asks the next one as well.
 
 Limits of the bridge:
 
@@ -432,7 +433,11 @@ program ── kernel ── previous ═══ TUN ═══ TCP/IP stack ─�
 
 - **TCP:** The process connects to the server before it answers the program. The program therefore sees the same as
   without pallium, for example that the server refuses the connection. The directions of a connection can end
-  independently of each other, and a reset on one side is a reset on the other one.
+  independently of each other. A reset on one side is a reset on the other one, but the data that has arrived before it
+  is passed on first.
+- **End of the session:** The stack confirms the receipt of data before the server has got it. If a program sends
+  something and ends immediately, the stack therefore continues until the server has received everything. If the server
+  does not read it, the connection is reset. A regular end would tell the server that its data is complete.
 - **UDP:** Every socket of a program gets one on the host, which it uses for all destinations. Other computers thus see
   the same address, and can answer from another one if the firewall of the host permits it. Video calls and games need
   this. A socket of the host is closed after five minutes without packets, or 20 seconds after a DNS query.
@@ -461,8 +466,17 @@ first set ── previous ── next ── hidden set ── tap0 ═══ sl
 ```
 
 No program runs in the hidden set. Its firewall drops the packets that must not reach the program. For the first set,
-the link is the same as every other one. The program tells pallium through a pipe that it is ready. If it ends before
-that, its output becomes the error message. If it ends later, the session ends as well.
+the link is the same as every other one.
+
+- **Start:** The program tells pallium through a pipe that it is ready. If it ends before that, its output becomes the
+  error message. If it ends later, the session ends as well.
+- **End:** The programs would lose data that they have received but not passed on. pallium therefore waits until the
+  program has ended its direction of all connections to servers. This includes those that a server has not accepted yet,
+  if the program already receives data for them, as slirpnetstack does. If this takes too long, pallium changes the
+  sockets of the program so that the kernel resets the connections.
+- **DNS:** Each program passes queries on to a server of the host. pallium uses this if the session cannot reach the
+  servers of the host, which is also the case if they are in the networks of the program, `10.0.2.0/24` and `fd00::/64`.
+  slirp4netns reads the file `resolv.conf` of the host itself, so it needs a server there.
 
 ### Decision: an own network stack
 
@@ -485,8 +499,9 @@ between the values are meaningful):
 
 - [gvisor-tap-vsock](https://github.com/containers/gvisor-tap-vsock) 0.9.1 is a Go package on the basis of the same
   stack. It does not forward IPv6 connections, and requires many other modules.
-- Using the stack of gVisor directly requires about 1,200 lines of code. In return, pallium decides what programs can
-  reach, how errors look to them, and which privileges the process has.
+- Using the stack of gVisor directly requires about 1,100 lines of code in `internal/netstack`, and a part of
+  `internal/relay`, which port forwarding needs as well. In return, pallium decides what programs can reach, how errors
+  look to them, which privileges the process has, and what happens to connections at the end of the session.
 - gVisor has no releases for Go programs. `go.mod` refers to a commit of its branch `go`, which contains generated code
   only. After an update, run `TestSlirp` and `TestHostLoopback`.
 - The external programs are still supported. They help to find out whether a problem is caused by the stack, and may be
@@ -505,8 +520,9 @@ on in both directions. This works with every kind of hop, and with and without r
 - The server does not get to know the address of the client. It sees a connection from the last set.
 - The ports exist as soon as the session is ready. If the server does not accept a connection, the client gets a reset.
 - For UDP, the server sees a separate socket for each client. The answers come from the address that the client has
-  used.
-- At the end of the session, all connections are reset.
+  used. If a client does not read them, they get lost, so that the other clients do not have to wait.
+- If a server has sent an answer and ended, its client still receives everything at the end of the session. All other
+  connections are reset.
 - The host decides who can use a port. Without root privileges, ports below 1024 are not permitted by default, and a
   port at the address `0.0.0.0` can be reached by other computers.
 
@@ -515,10 +531,16 @@ on in both directions. This works with every kind of hop, and with and without r
 Many services only accept connections from the loopback interface, and require no password for that reason. Programs in
 a session must not reach them. If they could, the network namespaces would be of little use.
 
-| Destination | Reachable from a session? |
-|---|---|
-| Loopback addresses of the host | never, except for a DNS server in the case described below |
-| Other addresses of the host | like from every other computer, if the routes of the session contain them |
+| Destination | Kernel of the host | Network stack in user space |
+|---|---|---|
+| Loopback addresses of the host | never reachable | never reachable, except for a DNS server in the case described below |
+| Other addresses of the host | like from every other computer | like from the host itself |
+
+A network stack in user space is a program on the host. If it connects to an address of the host, the packets use the
+loopback interface, and the firewall of the host usually permits them. A session can therefore use services that the
+firewall protects from other computers, unless they only listen at a loopback address. The external programs and the
+Python version do the same, and it is useful for a proxy on the same computer. The property `routes` can exclude the
+addresses of the host.
 
 No route leads from a session to the loopback interface, but that is not enough. Programs that run as root of their set
 can send any packet to their gateway. This is what happens to those with an address that means the host itself:
@@ -619,6 +641,26 @@ At the end of a session, the init process sends `SIGTERM` to all processes in it
 of them still run after two seconds. It tells the front end how the program has ended, and then ends itself. The kernel
 would kill any remaining process.
 
+A program can end immediately after it has sent something, because the kernel still delivers the data. If the network
+disappeared at the same moment, the data would be lost. That is why the network of a set lasts longer than its programs.
+The supervisor removes a session in this order:
+
+1. It ends the programs in the last set, and waits until other computers have confirmed the receipt of their data.
+2. It removes the bridge.
+3. It closes the forwarded ports as soon as the clients have received the answers of the programs.
+4. It removes the link between the last set and the previous one, or the host. If a network stack in user space is this
+   link, it first passes on what it has received. After that, the last set disappears.
+5. It repeats the steps 1 and 4 for the previous sets.
+
+In each step, the supervisor stops waiting if other computers have not confirmed anything for two seconds, or after ten
+seconds at the latest, and warns the user that data has been lost. If the end of the session takes longer than three
+seconds, a message explains what it is waiting for.
+
+A server that has not received everything by then must not think that its data is complete. A network stack in user
+space and the forwarded ports therefore reset the connection. If the kernel connects the session with the host, the
+server is not told anything, because the program that has opened the connection does not exist any more. This is the
+same as if the computer had been switched off.
+
 The kernel removes network interfaces in the background. When the supervisor has ended, an interface on the host that is
 connected with a namespace can still exist for a moment.
 
@@ -701,7 +743,7 @@ start any.
 | `internal/sysutil` | Cleanup, processes in the background, their output, external programs, kernel parameters |
 | `internal/supervisor` | Both sides of the connection between front end and supervisor |
 | `internal/netns` | Sets of namespaces, the init process, mounts, starting programs and joining sessions |
-| `internal/network` | Links between namespaces, addresses, routes, forwarding, the bridge, TUN and TAP devices, and the state of the host |
+| `internal/network` | Links between namespaces, addresses, routes, forwarding, the bridge, TUN and TAP devices, the state of the host, and waiting until data has been delivered |
 | `internal/netstack` | The network stack in user space. This is the only package that uses gVisor |
 | `internal/slirp` | Connecting a set with the host through a network stack in user space: the embedded one or an external program |
 | `internal/forward` | Port forwarding |
@@ -729,5 +771,8 @@ start any.
 - Do not call `signal.Ignore` in a process that starts programs, because they would inherit it. Use `signal.Notify`.
 - Register the cleanup immediately after each successful step, not at the end of the setup.
 - Processes that pallium starts on the host need a time limit for their end. Use `sysutil.Start`.
+- Whatever confirms the receipt of data before it has passed it on must continue until it has done so, see
+  [Cleanup](#cleanup). Use `relay.Transfers`, or `network.AwaitClosing` for external programs. If it is a process of its
+  own, `network.AwaitDelivery` has to know its ID to notice its progress.
 - Everything that passes traffic of a session on to the host must respect `netstack.Unavailable`, or use the firewall
   rules of `internal/network`. Otherwise, programs could reach [services of the host](#services-of-the-host).

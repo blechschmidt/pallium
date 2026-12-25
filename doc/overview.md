@@ -143,8 +143,9 @@ chain, for example a server in the network of a VPN.
 ### Access to the host
 
 Services that only listen at a loopback address of the host, such as `127.0.0.1`, cannot be reached from a session. All
-other services of the host can be reached like from any other computer in the network. Restrict them with `routes` if
-this is not desired.
+other services of the host can be reached. With root privileges, this is like from any other computer in the network.
+Without root privileges, the connections come from the host itself, so its firewall usually permits them, even if it
+blocks other computers. If this is not desired, restrict the network of the session with `routes`.
 
 If the only DNS server of the host listens at a loopback address, sessions without root privileges can use it
 nevertheless. With root privileges, they cannot, so there is a warning. In this case, set another server with the
