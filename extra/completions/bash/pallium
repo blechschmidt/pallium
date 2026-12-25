@@ -1,20 +1,119 @@
+# Completion for pallium in Bash. It works without the package bash-completion, but uses it for the command that
+# "pallium exec" runs. The tests of internal/cli check that it contains all commands and options.
+
 _pallium()
 {
-    local cur prev words cword
-    _init_completion || return
-    WORDS=""
-    if [ "${#COMP_WORDS[@]}" == "2" ]; then
-        WORDS="run exec shell"
-    fi
-    if [ "${#COMP_WORDS[@]}" == "3" ]; then
-        if [ "${FUNCNAME[-1]}" == "_sudo" ]; then
-            PROFILE_DIR="/etc/pallium/profiles/"
+    local commands="run shell stop exec cp mv list debug licenses" options="--loglevel --help" values="--loglevel"
+    local cur=${COMP_WORDS[COMP_CWORD]} command="" arguments=0 expected="" ended="" index option word
+    COMPREPLY=()
+
+    # Find out what the words in front of the current one mean.
+    for ((index = 1; index < COMP_CWORD; index++)); do
+        word=${COMP_WORDS[index]}
+        if [[ $expected ]]; then
+            [[ $word == "=" ]] || expected="" # Bash divides --option=value into three words.
+        elif [[ $word == "--" && ! $ended ]]; then
+            ended=yes
+        elif [[ $word == --* && ! $ended ]]; then
+            for option in $values; do
+                [[ $option == "$word"* ]] && expected=$option
+            done
+        elif [[ $word == -?* && ! $ended ]]; then
+            [[ $word == *s && $values == *--session* ]] && expected=--session
+        elif [[ ! $command ]]; then
+            command=$word
+            case $command in
+                run) options="--quiet --new-session --pid-file" values="--pid-file" ;;
+                shell | exec)
+                    options="--quiet -s --session --one-shot -r --root --namespace --pid-file"
+                    values="--session --namespace --pid-file"
+                    ;;
+                stop) options="-s --session" values="--session" ;;
+                cp) options="-r --recursive --from --to -s --session" values="--from --to --session" ;;
+                mv) options="--from --to -s --session" values="--from --to --session" ;;
+                debug) options="--pyshell" values="" ;;
+                *) options="" values="" ;;
+            esac
+            options="$options --help"
         else
-            PROFILE_DIR=~"/.pallium/profiles/"
+            ((arguments++))
+            if [[ $command == exec ]]; then
+                _pallium_command $((index + 1))
+                return
+            fi
         fi
-        WORDS="$(ls $(eval echo "$PROFILE_DIR"*.json) 2>/dev/null | sed -E "s/(^.*\/)(.*)\.json$/\2/")"
+    done
+
+    [[ $cur == "=" ]] && cur=""
+    cur=${cur//[\\\"\']/}
+    if [[ $expected ]]; then
+        case $expected in
+            --loglevel) _pallium_words DEBUG INFO WARNING ERROR CRITICAL ;;
+            --from | --to) _pallium_profiles ;;
+            --pid-file) _pallium_files ;;
+        esac
+    elif [[ $cur == -* && ! $ended ]]; then
+        _pallium_words $options
+    elif [[ ! $command ]]; then
+        _pallium_words $commands
+    else
+        case "$command $arguments" in
+            "run 0" | "shell 0" | "stop 0" | "exec 0") _pallium_profiles ;;
+            "cp 0" | "cp 1" | "mv 0" | "mv 1") _pallium_files ;;
+        esac
     fi
-    COMPREPLY=( $(compgen -W "$WORDS" -- "$cur") )
+}
+
+# _pallium_words offers those of its arguments that start with the current word.
+_pallium_words()
+{
+    local word
+    for word; do
+        [[ $word == "$cur"* ]] && COMPREPLY+=("$(printf %q "$word")")
+    done
+}
+
+_pallium_files()
+{
+    compopt -o filenames 2> /dev/null # Now Bash adds a slash to directories, and quotes the names itself.
+    mapfile -t COMPREPLY < <(compgen -f -- "$cur")
+}
+
+# _pallium_profiles offers the names of the profiles, or files if the current word is a path.
+_pallium_profiles()
+{
+    if [[ $cur == */* ]]; then
+        _pallium_files
+        return
+    fi
+    local directory=~/.config/pallium/profiles path
+    # The completion for sudo calls the one for pallium.
+    if [[ $EUID == 0 || " ${FUNCNAME[*]} " =~ \ (_sudo|_comp_cmd_sudo)\  ]]; then
+        directory=/etc/pallium/profiles
+    fi
+    for path in "$directory"/*.json; do
+        [[ -e $path ]] || continue
+        path=${path##*/}
+        _pallium_words "${path%.json}"
+    done
+}
+
+# _pallium_command completes a command line that starts with the word that has the given index.
+_pallium_command()
+{
+    local first=$1 name
+    [[ ${COMP_WORDS[first]} == "--" ]] && ((first < COMP_CWORD)) && ((first++))
+    for name in _comp_command_offset _command_offset; do
+        if declare -F "$name" > /dev/null; then
+            "$name" "$first"
+            return
+        fi
+    done
+    if ((COMP_CWORD == first)) && [[ $cur != */* ]]; then
+        mapfile -t COMPREPLY < <(compgen -c -- "$cur" | sort -u)
+    else
+        _pallium_files
+    fi
 }
 
 complete -F _pallium pallium
