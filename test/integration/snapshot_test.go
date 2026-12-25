@@ -151,6 +151,9 @@ func collectSnapshot(test string, directories []string) (snapshot, error) {
 
 	for _, directory := range directories {
 		err := filepath.WalkDir(directory, func(path string, _ fs.DirEntry, err error) error {
+			if errors.Is(err, fs.ErrNotExist) && path != directory {
+				return nil // A session that ends has just removed it.
+			}
 			add(files, path)
 			return err
 		})

@@ -13,9 +13,27 @@
   },
   {
     "name": "cli-root",
-    "description": "Command line, as root",
-    "tests": "^(TestSetuid|TestInternalCommands)$",
+    "description": "Commands and options of pallium, and its Go package, as root",
+    "tests": "^(TestSetuid|TestInternalCommands|TestInformation|TestRun|TestShell|TestExec|TestCompletion|TestAPI)$",
     "user": "root"
+  },
+  {
+    "name": "cli-user",
+    "description": "Commands and options of pallium, and its Go package, without root privileges",
+    "tests": "^(TestInternalCommands|TestInformation|TestRun|TestShell|TestExec|TestCompletion|TestAPI)$",
+    "user": "tester"
+  },
+  {
+    "name": "sessions-root",
+    "description": "Several sessions of a profile, their end, and access to their files, as root",
+    "tests": "^(TestSessions|TestStop|TestCopy|TestMove)$",
+    "user": "root"
+  },
+  {
+    "name": "sessions-user",
+    "description": "Several sessions of a profile, their end, and access to their files, without root privileges",
+    "tests": "^(TestSessions|TestStop|TestCopy|TestMove)$",
+    "user": "tester"
   },
   {
     "name": "namespaces-root",
@@ -32,13 +50,13 @@
   {
     "name": "cleanup-root",
     "description": "What remains after the end of a session, as root",
-    "tests": "^(TestSnapshot|TestCleanup)$",
+    "tests": "^(TestSnapshot|TestCleanup|TestSupervisorCleanup)$",
     "user": "root"
   },
   {
     "name": "cleanup-user",
     "description": "What remains after the end of a session, without root privileges",
-    "tests": "^(TestSnapshot|TestCleanup)$",
+    "tests": "^(TestSnapshot|TestCleanup|TestSupervisorCleanup)$",
     "user": "tester"
   },
   {
@@ -52,6 +70,12 @@
     "description": "Firewall rules and links between namespaces, without root privileges",
     "tests": "^(TestNftRules|TestConnect)$",
     "user": "tester"
+  },
+  {
+    "name": "profiles-network",
+    "description": "Networks of profiles: no chain, dummy hops, DNS, routes, bridge and packet captures, as root",
+    "tests": "^(TestNoChain|TestChain|TestEtc|TestRoutes|TestProfileBridge|TestDebugCapture)$",
+    "user": "root"
   },
   {
     "name": "bridge",

@@ -4,7 +4,9 @@ The integration tests create network interfaces, change firewall rules and route
 pallium. They run in disposable virtual machines, so that a mistake can only break the network of the virtual machine,
 but not that of the computer on which you start the tests.
 
-The unit tests are next to the code. `go test ./...` runs them and skips the integration tests.
+The unit tests are next to the code. `go test ./...` runs them and skips the integration tests. Some tests of
+`internal/transfer` need the system call `openat2`, which some containers and services block. `go test -v` shows whether
+they were skipped.
 
 - [Running the tests](#running-the-tests)
 - [Adding tests](#adding-tests)
@@ -93,6 +95,22 @@ Please follow these rules:
 - Write files that help to understand a failure, such as packet captures, to `$PALLIUM_TEST_ARTIFACTS`.
 - Do not create another package for integration tests, because the harness compiles only this one. Its function
   `TestMain` keeps the tests from running outside of a virtual machine.
+
+Most tests run the program `pallium` like a user. If possible, they run both as `root` and as `tester`. These functions
+help to write them:
+
+| Function | Purpose |
+|---|---|
+| `pallium`, `outcome.expect` | Runs a command of pallium until its end, and compares its exit status and its output with the expected ones |
+| `addProfile` | Creates a profile that can be selected by its name |
+| `startPallium`, `startWaiting` | Starts pallium in the background, so that the test can send signals to it and wait for its output. `startWaiting` returns when the command of the profile has written `ready`. |
+| `newTerminalUser` | Opens a terminal. The method `enter` presses keys, and `expect` waits for output. Wait for a prompt before you enter something. Otherwise, a shell can lose it. |
+| `stateOf` | Returns the process IDs and network namespaces of a session |
+| `newSessionCheck` | Compares the processes, namespaces, mounts, network interfaces and files before and after sessions |
+| `newPalliumClient` | Starts a [lab](#the-service-lab) with a client. Its method `start` starts a session with certain properties of the network, and `exec` runs programs in it. This requires root privileges. |
+
+`TestCleanup` ends sessions in all possible ways and checks that nothing is left of them. Extend it if pallium creates
+something new outside of its namespaces.
 
 These functions help to test code that uses namespaces, see [`doc/architecture.md`](../doc/architecture.md):
 
