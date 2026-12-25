@@ -285,6 +285,10 @@ func testLocalDNS(t *testing.T, c palliumClient, router host) {
 		// The external program slirpnetstack does not support such addresses.
 		"link-local":      {options + "nameserver " + linkLocal + "\n", "6", "fd00::3", "", []string{embedded, slirp4netns}},
 		"address of tool": {options + "nameserver " + ofTool + "\n", "4", ofTool, "", []string{embedded, slirp4netns, slirpnetstack}},
+		// The program itself uses the address of the second server, and only the host reaches the first one.
+		"address of tool after loopback": {
+			options + "nameserver 127.0.0.53\nnameserver " + ofTool + "\n", "4", ofTool, "", []string{slirp4netns, slirpnetstack},
+		},
 		// In these cases, the C library uses the server of the host itself, but slirp4netns does not.
 		"no server": {options, "4", ofTool, "", []string{embedded, slirpnetstack}},
 		"no file":   {"", "4", ofTool, "", []string{embedded}},

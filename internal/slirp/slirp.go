@@ -50,6 +50,7 @@ type Connection struct {
 
 // stack is a running network stack.
 type stack interface {
+	PID() int
 	Done() <-chan struct{}
 	Wait() error
 }
@@ -102,6 +103,9 @@ func (c Config) newLink(pool *network.Pool) (network.Link, error) {
 	networks, err := pool.TakeAll(c.Versions)
 	return network.Link{Inner: c.Set, Networks: networks, MTU: network.MaxMTU}, err
 }
+
+// PID returns the ID of the process that passes the data on. It belongs to the network namespace of the host.
+func (c *Connection) PID() int { return c.stack.PID() }
 
 // Done returns a channel that is closed when the connection does not work any more. This is not supposed to happen
 // before the cleanup.

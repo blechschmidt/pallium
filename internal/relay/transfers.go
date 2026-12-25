@@ -8,8 +8,13 @@ import (
 	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
-// completionInterval is the time between two checks whether all transfers are complete.
-const completionInterval = 5 * time.Millisecond
+const (
+	// completionInterval is the time between two checks whether all transfers are complete.
+	completionInterval = 5 * time.Millisecond
+	// attemptPatience is more than the current process needs to notice that a connection exists. If there is still none
+	// after this time, nobody can have sent anything over it.
+	attemptPatience = 200 * time.Millisecond
+)
 
 // completionPatience is the time after which it is futile to wait for receivers that do not confirm anything. Tests use a
 // shorter time.
@@ -64,28 +69,33 @@ type progress struct {
 }
 
 // Complete waits until all streams that have ended are on their way to their receivers, so that they do not depend on the
-// current process any more. Streams that can still continue do not count. If the receivers do not confirm anything any
-// more, or if the context ends, the result is false.
+// current process any more. Neither streams that can still continue count, nor connections that nobody accepts. If the
+// receivers do not confirm anything any more, or if the context ends, the result is false.
 func (t *Transfers) Complete(ctx context.Context) bool {
+	start := time.Now()
 	return sysutil.WaitWithProgress(ctx, completionInterval, completionPatience, func() (progress, bool) {
-		p := t.progress()
-		return p, p.unfinished == 0
+		p, attempts := t.progress()
+		return p, p.unfinished == 0 && (attempts == 0 || time.Since(start) >= attemptPatience)
 	})
 }
 
-func (t *Transfers) progress() (p progress) {
+// progress returns the progress of the streams that have ended, and the number of connections that are still being
+// established.
+func (t *Transfers) progress() (p progress, attempts int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for transfer := range t.active {
-		if transfer.from != nil && !transfer.from.Ended() {
+		if transfer.from == nil {
+			attempts++
+			continue
+		}
+		if !transfer.from.Ended() {
 			continue
 		}
 		p.unfinished++
-		if transfer.to != nil {
-			if info, err := transfer.to.info(); err == nil {
-				p.confirmed += info.Bytes_acked
-			}
+		if info, err := transfer.to.info(); err == nil {
+			p.confirmed += info.Bytes_acked
 		}
 	}
-	return p
+	return p, attempts
 }

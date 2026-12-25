@@ -52,6 +52,8 @@ type chain struct {
 	mtu int
 	// sets contains the namespaces of the hops that have been connected so far.
 	sets []*netns.Namespace
+	// relays contains the IDs of other processes that pass data on between the session and the network of the host.
+	relays []int
 	// resolvConf is the content of /etc/resolv.conf for the next hop. If it is nil, there is no such file.
 	resolvConf []byte
 	// localServer is the DNS server in resolvConf if it only answers the host itself, and there is no other one.
@@ -99,7 +101,7 @@ func (c *chain) connect(ctx context.Context) error {
 			return fmt.Errorf("cannot set up hop %d (%s): %w", i, hop.Type(), err)
 		}
 		if i == len(c.hops)-1 {
-			if err := forward.Start(c.Config.Network.PortForwarding.Local, c.sets[i], c.cleanup); err != nil {
+			if err := c.connectHost(ctx); err != nil {
 				return err
 			}
 		}
@@ -108,13 +110,21 @@ func (c *chain) connect(ctx context.Context) error {
 			err := c.sets[i].EndPrograms()
 			ctx, cancel := context.WithDeadline(context.Background(), deliveryDeadline())
 			defer cancel()
-			network.AwaitDelivery(ctx, c.sets[i])
+			network.AwaitDelivery(ctx, c.sets[i], c.relays...)
 			return err
 		})
 	}
 	if c.localServer.IsValid() {
 		slog.Warn("Programs may be unable to look up names, because the DNS server of the system only answers the system "+
 			"itself. Set another one with the property \"dns\" of a hop.", "server", c.localServer)
+	}
+	return nil
+}
+
+// connectHost gives the host access to the last hop: to some ports, and to the network behind it.
+func (c *chain) connectHost(ctx context.Context) error {
+	if err := forward.Start(c.Config.Network.PortForwarding.Local, c.sets[len(c.sets)-1], c.cleanup); err != nil {
+		return err
 	}
 	return c.addBridge(ctx)
 }
@@ -226,6 +236,7 @@ func (c *chain) connectSlirp(ctx context.Context, set network.End) (network.Link
 		<-connection.Done()
 		c.end(connection.Wait())
 	}()
+	c.relays = append(c.relays, connection.PID())
 	if connection.DNS.IsValid() {
 		c.localServer, c.forwarder = netip.Addr{}, connection.DNS
 		c.resolvConf = dns.ReplaceServers(c.resolvConf, c.forwarder)

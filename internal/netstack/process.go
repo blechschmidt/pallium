@@ -130,6 +130,9 @@ func start(ctx context.Context, device *os.File, config Config, root bool, clean
 	return &Process{process}, response.Error.Err()
 }
 
+// PID returns the process ID.
+func (p *Process) PID() int { return p.process.PID() }
+
 // Done returns a channel that is closed when the process has ended. This is not supposed to happen.
 func (p *Process) Done() <-chan struct{} { return p.process.Done() }
 

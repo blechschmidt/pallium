@@ -148,12 +148,24 @@ func TestFilter(t *testing.T) {
 	}
 }
 
+func TestIsReachable(t *testing.T) {
+	for server, want := range map[string]bool{
+		"192.0.2.1": true, "10.0.3.3": true, "2001:db8::1": true, "fd00:1::3": true, // servers of the network
+		"127.0.0.1": false, "127.0.0.53": false, "::1": false, "0.0.0.0": false, // on the host itself
+		"10.0.2.3": false, "10.0.2.100": false, "fd00::3": false, // in the networks of the programs
+	} {
+		if got := isReachable(netip.MustParseAddr(server)); got != want {
+			t.Errorf("%s: got %v", server, got)
+		}
+	}
+}
+
 func TestStartTool(t *testing.T) {
 	start := func(t *testing.T, ctx context.Context, script string) (*process, *sysutil.Cleanup, error) {
 		t.Helper()
 		cleanup := &sysutil.Cleanup{}
 		t.Cleanup(func() { cleanup.Run() })
-		p, err := startTool(ctx, "test", exec.Command("/bin/sh", "-c", script), cleanup)
+		p, err := startTool(ctx, &tool{name: "test"}, exec.Command("/bin/sh", "-c", script), cleanup)
 		return p, cleanup, err
 	}
 

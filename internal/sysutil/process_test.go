@@ -110,6 +110,27 @@ func TestStop(t *testing.T) {
 	}
 }
 
+func TestWithPID(t *testing.T) {
+	process, output := startScript(t, `echo; exec sleep 60`)
+	readLine(t, output)
+	reason := errors.New("the reason")
+	err := process.WithPID(func(pid int) error {
+		unix.Kill(pid, unix.SIGKILL)
+		time.Sleep(100 * time.Millisecond)
+		if err := unix.Kill(pid, 0); err != nil {
+			t.Error("another process can get the ID:", err)
+		}
+		return reason
+	})
+	if err != reason {
+		t.Errorf("got the error %v", err)
+	}
+	process.Wait()
+	if err := process.WithPID(func(int) error { return reason }); err != nil {
+		t.Error("The function has been called after the end of the program.")
+	}
+}
+
 // TestGroupEnd checks that no process of the group survives, however the program ends.
 func TestGroupEnd(t *testing.T) {
 	const background = `(trap '' TERM; exec sleep 60) & echo $!; `

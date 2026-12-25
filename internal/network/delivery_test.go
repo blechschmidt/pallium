@@ -25,52 +25,234 @@ func TestSumBacklog(t *testing.T) {
 	}
 }
 
+// usePatience changes deliveryPatience until the end of the test.
+func usePatience(t *testing.T, patience time.Duration) {
+	original := deliveryPatience
+	deliveryPatience = patience
+	t.Cleanup(func() { deliveryPatience = original })
+}
+
+func TestAwait(t *testing.T) {
+	const patience = 100 * time.Millisecond
+	usePatience(t, patience)
+	stalled := backlog{connections: 1, unconfirmed: 100}
+	for _, test := range []struct {
+		name         string
+		find         func(elapsed time.Duration) (backlog, error)
+		wantComplete bool
+		wantWaiting  time.Duration
+	}{
+		{"nothing", func(time.Duration) (backlog, error) { return backlog{}, nil }, true, 0},
+		{"no progress", func(time.Duration) (backlog, error) { return stalled, nil }, false, patience},
+		{"progress", func(elapsed time.Duration) (backlog, error) {
+			if elapsed > 3*patience {
+				return backlog{}, nil
+			}
+			return backlog{connections: 1, unconfirmed: uint64(time.Hour - elapsed)}, nil
+		}, true, 3 * patience},
+		{"progress of a relay", func(elapsed time.Duration) (backlog, error) {
+			if elapsed > 3*patience {
+				return backlog{}, nil
+			}
+			return backlog{connections: 1, unconfirmed: 100, relayed: uint64(elapsed / (patience / 2))}, nil
+		}, true, 3 * patience},
+		{"error", func(time.Duration) (backlog, error) { return stalled, errors.New("the reason") }, true, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			start := time.Now()
+			left, complete := await(t.Context(), func() (backlog, error) { return test.find(time.Since(start)) })
+			if waited := time.Since(start); complete != test.wantComplete || waited < test.wantWaiting || waited > test.wantWaiting+5*time.Second {
+				t.Errorf("got %v after %v, want %v after %v", complete, waited, test.wantComplete, test.wantWaiting)
+			}
+			if want := map[bool]backlog{true: {}, false: stalled}[complete]; left != want {
+				t.Errorf("got %+v, want %+v", left, want)
+			}
+		})
+	}
+}
+
+// findSocket returns the socket at the other end of a connection. If it does not exist any more, the result is false.
+func findSocket(t *testing.T, conn *net.TCPConn) (socket, bool) {
+	t.Helper()
+	sockets, err := listSockets(nft.TCP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := conn.RemoteAddr().(*net.TCPAddr).AddrPort()
+	if i := slices.IndexFunc(sockets, func(s socket) bool { return s.local == address }); i >= 0 {
+		return sockets[i], true
+	}
+	return socket{}, false
+}
+
+// fill sends data until the receiver has no space for more, and returns its size.
+func fill(sender *net.TCPConn) (size int) {
+	sender.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+	for data := make([]byte, 1<<20); ; {
+		n, err := sender.Write(data)
+		size += n
+		if err != nil {
+			return size
+		}
+	}
+}
+
 // TestSocketStates lets a connection go through its states. The first process that ends its direction has to wait until
 // the other side has confirmed this.
 func TestSocketStates(t *testing.T) {
 	client, server := connect(t)
-	port := client.LocalAddr().(*net.TCPAddr).AddrPort()
 	expect := func(step string, wantState uint8, wantOpen, wantClosing bool) {
 		t.Helper()
-		sockets, err := listSockets(nft.TCP)
-		if err != nil {
-			t.Fatal(err)
-		}
-		i := slices.IndexFunc(sockets, func(s socket) bool { return s.local == port })
-		if i < 0 {
+		s, ok := findSocket(t, server)
+		if !ok {
 			t.Fatalf("%s: the socket is missing", step)
 		}
-		if s := sockets[i]; s.state != wantState || s.isOpen() != wantOpen || s.isClosing() != wantClosing {
+		if s.state != wantState || s.isOpen() != wantOpen || s.isClosing() != wantClosing {
 			t.Errorf("%s: got the state %d (open: %v, closing: %v), want %d", step, s.state, s.isOpen(), s.isClosing(), wantState)
 		}
 	}
 	expect("connected", unix.BPF_TCP_ESTABLISHED, true, false)
-	// The other side has no space for this, so the end does not arrive.
-	server.SetReadBuffer(1)
-	client.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
-	for data := make([]byte, 1<<20); ; {
-		if _, err := client.Write(data); err != nil {
-			break
-		}
-	}
+	fill(client)
+	expect("full", unix.BPF_TCP_ESTABLISHED, true, false)
 	client.CloseWrite()
 	expect("ended", unix.BPF_TCP_FIN_WAIT1, false, true)
+}
+
+// TestSelectClosing lets programs end while the other side does not receive anything.
+func TestSelectClosing(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		client, server bool // whether the side uses Multipath TCP
+	}{{"TCP", false, false}, {"Multipath TCP", true, true}, {"Multipath TCP for the client only", true, false}} {
+		t.Run(test.name, func(t *testing.T) {
+			client, server := connectWith(t, test.client, test.server)
+			if multipath, err := client.MultipathTCP(); err != nil || multipath != (test.client && test.server) {
+				t.Skipf("This system behaves differently: %v (%v)", multipath, err)
+			}
+			address := client.LocalAddr().(*net.TCPAddr).AddrPort()
+			find := func() (backlog, error) {
+				own, err := socketsOf(os.Getpid())
+				if err != nil {
+					return backlog{}, err
+				}
+				sockets, err := listSockets(nft.TCP)
+				closing := selectClosing(sockets, own)
+				return sumBacklog(slices.DeleteFunc(closing, func(s socket) bool { return s.local != address })), err
+			}
+			expect := func(step string, want int) {
+				t.Helper()
+				if left, err := find(); err != nil || left.connections != want {
+					t.Errorf("%s: got %+v and the error %v", step, left, err)
+				}
+			}
+			expect("connected", 0)
+			size := fill(client)
+			expect("full", 0)
+			client.Close()
+			expect("closed", 1)
+			received := make(chan int64, 1)
+			const delay = 100 * time.Millisecond
+			time.AfterFunc(delay, func() {
+				n, _ := io.Copy(io.Discard, server)
+				server.Close()
+				received <- n
+			})
+			start := time.Now()
+			if left, complete := await(t.Context(), find); !complete {
+				t.Errorf("incomplete: %+v", left)
+			}
+			if waited := time.Since(start); waited < delay {
+				t.Errorf("The function has only waited for %v.", waited)
+			}
+			if got := <-received; got != int64(size) {
+				t.Errorf("got %d of %d bytes", got, size)
+			}
+		})
+	}
+	t.Run("not accepted", func(t *testing.T) {
+		listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		client, err := net.DialTCP("tcp4", nil, listener.Addr().(*net.TCPAddr))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		sockets, err := listSockets(nft.TCP)
+		if err != nil {
+			t.Fatal(err)
+		}
+		address := listener.Addr().(*net.TCPAddr).AddrPort()
+		sockets = slices.DeleteFunc(sockets, func(s socket) bool { return s.local != address })
+		if len(sockets) != 2 { // the listener and the connection
+			t.Errorf("got %+v", sockets)
+		}
+		if closing := selectClosing(sockets, nil); len(closing) > 0 {
+			t.Errorf("got %+v, although the program can still accept the connection", closing)
+		}
+	})
+}
+
+func TestWatchRelays(t *testing.T) {
+	relayed := watchRelays([]int{os.Getpid()})
+	sender, receiver := connect(t)
+	size := fill(sender)
+	next := func() uint64 {
+		time.Sleep(relayInterval)
+		return relayed()
+	}
+	// If other processes open or close connections at the same time, the kernel can list a socket twice.
+	before := next()
+	for attempt := 1; next() != before; attempt++ {
+		if attempt == 10 {
+			t.Fatal("The result changes all the time, although nobody receives anything.")
+		}
+		before = next()
+	}
+	if _, err := io.CopyN(io.Discard, receiver, int64(size/2)); err != nil {
+		t.Fatal(err)
+	}
+	if got := next(); got == before {
+		t.Errorf("got %d, although the other side has received something", got)
+	}
+
+	fill(sender)
+	before = next()
+	connect(t)
+	if got := next(); got != before {
+		t.Errorf("got %d instead of %d because of a new connection", got, before)
+	}
 }
 
 // connect returns both ends of a new connection.
 func connect(t *testing.T) (client, server *net.TCPConn) {
 	t.Helper()
-	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	return connectWith(t, false, false)
+}
+
+// connectWith does the same. The arguments say which side uses Multipath TCP.
+func connectWith(t *testing.T, clientMultipath, serverMultipath bool) (client, server *net.TCPConn) {
+	t.Helper()
+	var config net.ListenConfig
+	config.SetMultipathTCP(serverMultipath)
+	listener, err := config.Listen(t.Context(), "tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	if client, err = net.DialTCP("tcp4", nil, listener.Addr().(*net.TCPAddr)); err != nil {
+	var dialer net.Dialer
+	dialer.SetMultipathTCP(clientMultipath)
+	outgoing, err := dialer.Dial("tcp4", listener.Addr().String())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if server, err = listener.AcceptTCP(); err != nil {
+	incoming, err := listener.Accept()
+	if err != nil {
 		t.Fatal(err)
 	}
+	client, server = outgoing.(*net.TCPConn), incoming.(*net.TCPConn)
 	for _, conn := range []*net.TCPConn{client, server} {
 		conn.SetDeadline(time.Now().Add(10 * time.Second))
 		t.Cleanup(func() { conn.Close() })
@@ -115,13 +297,13 @@ func TestAwaitClosing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	if !AwaitClosing(t.Context(), os.Getpid()) {
+	if !AwaitClosing(t.Context(), os.Getpid(), true) {
 		t.Error("A listener counts as a connection.")
 	}
 	client, server := connect(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	if AwaitClosing(ctx, os.Getpid()) {
+	if AwaitClosing(ctx, os.Getpid(), false) {
 		t.Error("The connection does not count.")
 	}
 	const delay = 100 * time.Millisecond
@@ -130,11 +312,59 @@ func TestAwaitClosing(t *testing.T) {
 		client.CloseWrite()
 		server.CloseWrite()
 	})
-	if !AwaitClosing(t.Context(), os.Getpid()) {
+	if !AwaitClosing(t.Context(), os.Getpid(), false) {
 		t.Error("The end of the connection does not count.")
 	}
 	if waited := time.Since(start); waited < delay {
 		t.Errorf("The function has only waited for %v.", waited)
+	}
+}
+
+// TestAwaitClosingEarly checks for which programs a connection counts that is still being established.
+func TestAwaitClosingEarly(t *testing.T) {
+	listener, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(listener)
+	if err := unix.Bind(listener, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Listen(listener, 0); err != nil {
+		t.Fatal(err)
+	}
+	name, err := unix.Getsockname(listener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: name.(*unix.SockaddrInet4).Port}
+	first, err := net.Dial("tcp4", address.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Close()
+	// The queue is full now, so the kernel does not answer.
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		if conn, err := new(net.Dialer).DialContext(ctx, "tcp4", address.String()); err == nil {
+			t.Error("There is a connection.")
+			conn.Close()
+		}
+	}()
+	defer func() {
+		cancel()
+		<-ended
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if !AwaitClosing(t.Context(), os.Getpid(), false) {
+		t.Error("The attempt counts, although the program does not receive anything before it succeeds.")
+	}
+	short, cancelShort := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancelShort()
+	if AwaitClosing(short, os.Getpid(), true) {
+		t.Error("The attempt does not count.")
 	}
 }
 

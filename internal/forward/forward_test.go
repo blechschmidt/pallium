@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/blechschmidt/pallium/internal/config"
 	"github.com/blechschmidt/pallium/internal/network"
 	"github.com/blechschmidt/pallium/internal/sysutil"
@@ -183,6 +185,37 @@ func TestTCPEnd(t *testing.T) {
 		t.Errorf("got %v and the error %v after the end", conn, err)
 	}
 	start(t, forward) // The port is available again.
+}
+
+// TestTCPEndWithoutServer checks that a server that does not answer does not delay the end.
+func TestTCPEndWithoutServer(t *testing.T) {
+	forward := newForward("tcp")
+	end := start(t, forward)
+	// If the queue of a listener is full, the kernel does not answer to further attempts.
+	listener, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(listener)
+	if err := errors.Join(
+		unix.Bind(listener, &unix.SockaddrInet4{Addr: forward.Guest.Addr().As4(), Port: int(forward.Guest.Port())}),
+		unix.Listen(listener, 0),
+	); err != nil {
+		t.Fatal(err)
+	}
+	first := dialTCP(t, forward)
+	time.Sleep(100 * time.Millisecond)
+	second := dialTCP(t, forward)
+	time.Sleep(100 * time.Millisecond)
+	start := time.Now()
+	if err := end(); err != nil {
+		t.Error(err)
+	}
+	if duration := time.Since(start); duration > time.Second {
+		t.Errorf("The end has taken %v.", duration)
+	}
+	expectReset(t, first)
+	expectReset(t, second)
 }
 
 func listenUDP(t *testing.T, address netip.AddrPort) *net.UDPConn {

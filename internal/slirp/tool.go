@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/blechschmidt/pallium/internal/config"
+	"github.com/blechschmidt/pallium/internal/dns"
 	"github.com/blechschmidt/pallium/internal/netns"
 	"github.com/blechschmidt/pallium/internal/netstack"
 	"github.com/blechschmidt/pallium/internal/network"
@@ -53,13 +54,19 @@ type tool struct {
 	// readsResolvConf says whether the program finds the DNS server itself, so it has to be in the file resolv.conf of the
 	// host. Other programs get its address as an argument, but they do not support link-local ones.
 	readsResolvConf bool
+	// acceptsFirst says whether the program accepts a connection before the server has done so. In this case, it already
+	// keeps data for a server to which it is not connected yet.
+	acceptsFirst bool
 	// arguments returns the arguments for a TAP device in the given network namespace. If the DNS server is valid, the
 	// program forwards queries to it.
 	arguments func(namespace string, server netip.Addr) []string
 }
 
 // tools contains all external network stacks, starting with the preferred one.
-var tools = []tool{{"slirpnetstack", false, slirpnetstackArguments}, {"slirp4netns", true, slirp4netnsArguments}}
+var tools = []tool{
+	{name: "slirpnetstack", acceptsFirst: true, arguments: slirpnetstackArguments},
+	{name: "slirp4netns", readsResolvConf: true, arguments: slirp4netnsArguments},
+}
 
 // Tools returns the names of the external programs.
 func Tools() []string {
@@ -154,7 +161,7 @@ func (c Config) connectTool(ctx context.Context, tool *tool, program string, poo
 		pool.Avoid(own.device.Masked())
 		device.Addresses, gateways = append(device.Addresses, own.device), append(gateways, own.gateway)
 	}
-	if !c.DNS.IsValid() && len(c.Servers) > 0 && !slices.ContainsFunc(c.Servers, isOutsideTool) {
+	if !c.DNS.IsValid() && len(c.Servers) > 0 && !slices.ContainsFunc(c.Servers, isReachable) {
 		c.DNS = c.Servers[0]
 	}
 	if tool.readsResolvConf && len(c.Servers) == 0 || !tool.readsResolvConf && c.DNS.IsLinkLocalUnicast() {
@@ -180,20 +187,21 @@ func (c Config) connectTool(ctx context.Context, tool *tool, program string, poo
 		return nil, err
 	}
 	cmd := exec.Command(program, tool.arguments(fmt.Sprintf("/proc/%d/ns/net", gateway.PID()), c.DNS)...)
-	if connection.stack, err = startTool(ctx, tool.name, cmd, cleanup); err != nil {
+	if connection.stack, err = startTool(ctx, tool, cmd, cleanup); err != nil {
 		return nil, fmt.Errorf("cannot start %s: %w", tool.name, err)
 	}
 	return connection, nil
 }
 
-// isOutsideTool says whether an address does not belong to the networks that the programs use themselves.
-func isOutsideTool(address netip.Addr) bool {
+// isReachable says whether a set can use a DNS server directly. It must not only answer the host itself, and its address
+// must not belong to the networks that the programs use themselves.
+func isReachable(server netip.Addr) bool {
 	for _, own := range toolNetworks {
-		if own.device.Contains(address) {
+		if own.device.Contains(server) {
 			return false
 		}
 	}
-	return true
+	return !dns.IsLocal(server)
 }
 
 // filter returns the rules for packets to a program. The session can only use the DNS server of the program itself.
@@ -215,12 +223,12 @@ func filter(server netip.Addr) network.Filter {
 // process is a running external program.
 type process struct {
 	*sysutil.Process
-	name   string
+	tool   *tool
 	output *sysutil.Output
 }
 
-// startTool starts the program with the given name and waits until it is ready.
-func startTool(ctx context.Context, name string, cmd *exec.Cmd, cleanup *sysutil.Cleanup) (*process, error) {
+// startTool starts the program and waits until it is ready.
+func startTool(ctx context.Context, tool *tool, cmd *exec.Cmd, cleanup *sysutil.Cleanup) (*process, error) {
 	ready, signal, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -237,7 +245,7 @@ func startTool(ctx context.Context, name string, cmd *exec.Cmd, cleanup *sysutil
 	if err != nil {
 		return nil, err
 	}
-	p := &process{started, name, output}
+	p := &process{started, tool, output}
 	cleanup.Add(p.stop)
 	stderr.Close()
 	signal.Close() // Otherwise, the end of the program would go unnoticed.
@@ -265,11 +273,16 @@ func startTool(ctx context.Context, name string, cmd *exec.Cmd, cleanup *sysutil
 // stop ends the program as soon as it has passed on what it has received from others, because it has already confirmed the
 // receipt of it.
 func (p *process) stop() error {
+	select {
+	case <-p.Done(): // Its process ID can already belong to another one.
+		return nil
+	default:
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), finishTimeout)
 	defer cancel()
-	if !network.AwaitClosing(ctx, p.PID()) {
-		slog.Warn("Servers have not received everything that the programs have sent.", "program", p.name)
-		if err := network.ResetOnExit(p.PID()); err != nil {
+	if !network.AwaitClosing(ctx, p.PID(), p.tool.acceptsFirst) {
+		slog.Warn("Servers have not received everything that the programs have sent.", "program", p.tool.name)
+		if err := p.WithPID(network.ResetOnExit); err != nil {
 			slog.Debug("servers can mistake the end of the program for the end of its data", "error", err)
 		}
 	}
@@ -282,6 +295,6 @@ func (p *process) Wait() error {
 	if err := p.Process.Wait(); err != nil {
 		reason = err.Error()
 	}
-	text := []string{fmt.Sprintf("%s has ended: %s", p.name, reason), p.output.AfterEnd()}
+	text := []string{fmt.Sprintf("%s has ended: %s", p.tool.name, reason), p.output.AfterEnd()}
 	return errors.New(strings.Join(slices.DeleteFunc(text, func(s string) bool { return s == "" }), "\n"))
 }

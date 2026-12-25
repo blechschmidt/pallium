@@ -60,12 +60,7 @@ func incomingConnections() ([]nft.Connection, error) {
 
 // selectIncoming returns the connections to servers, which are those whose local port accepts connections.
 func selectIncoming(sockets []socket) []nft.Connection {
-	listening := make(map[uint16]bool)
-	for _, socket := range sockets {
-		if socket.listens() {
-			listening[socket.local.Port()] = true
-		}
-	}
+	listening := listeningPorts(sockets)
 	var connections []nft.Connection
 	for _, socket := range sockets {
 		if !socket.listens() && listening[socket.local.Port()] && !socket.remote.Addr().IsLoopback() {
@@ -77,6 +72,17 @@ func selectIncoming(sockets []socket) []nft.Connection {
 		return cmp.Or(cmp.Compare(a.LocalPort, b.LocalPort), a.Remote.Compare(b.Remote))
 	})
 	return slices.Compact(connections)
+}
+
+// listeningPorts returns the local ports that accept connections.
+func listeningPorts(sockets []socket) map[uint16]bool {
+	ports := make(map[uint16]bool)
+	for _, socket := range sockets {
+		if socket.listens() {
+			ports[socket.local.Port()] = true
+		}
+	}
+	return ports
 }
 
 // socket is a socket of any program, or of one that has already ended.

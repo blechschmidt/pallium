@@ -85,7 +85,7 @@ func (p *Process) wait() {
 	close(p.done)
 }
 
-// PID returns the process ID.
+// PID returns the process ID. As soon as the program has ended, it can belong to another process; see [Process.WithPID].
 func (p *Process) PID() int { return p.pid }
 
 // Done returns a channel that is closed when the program has ended.
@@ -97,17 +97,25 @@ func (p *Process) Wait() error {
 	return p.err
 }
 
-// Signal sends a signal to the process group. It does nothing if the program has already ended.
-func (p *Process) Signal(signal syscall.Signal) error {
+// WithPID calls a function with the process ID, which cannot belong to another process before the function returns. It does
+// nothing if the program has already ended.
+func (p *Process) WithPID(f func(pid int) error) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.ended {
 		return nil
 	}
-	if err := unix.Kill(-p.pid, signal); err != nil {
-		return fmt.Errorf("cannot send the signal %q to %s: %w", signal, p, err)
-	}
-	return nil
+	return f(p.pid)
+}
+
+// Signal sends a signal to the process group. It does nothing if the program has already ended.
+func (p *Process) Signal(signal syscall.Signal) error {
+	return p.WithPID(func(pid int) error {
+		if err := unix.Kill(-pid, signal); err != nil {
+			return fmt.Errorf("cannot send the signal %q to %s: %w", signal, p, err)
+		}
+		return nil
+	})
 }
 
 // Stop ends the program and waits until it has ended. The program gets SIGTERM, and SIGKILL if it still runs after the

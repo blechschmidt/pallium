@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,42 +20,78 @@ import (
 const (
 	// deliveryInterval is the time between two checks whether everything has arrived.
 	deliveryInterval = 10 * time.Millisecond
-	// deliveryPatience is the time after which it is futile to wait for computers that do not confirm anything.
-	deliveryPatience = 2 * time.Second
+	// relayInterval is the same for the sockets of relays, because the host can have many others.
+	relayInterval = 100 * time.Millisecond
 )
 
-// AwaitDelivery waits until other computers have received what the programs in the network namespace had sent before they
-// closed their TCP connections. A program can end before that, because it relies on the kernel to deliver everything. If
-// its network disappeared at the same time, the data would get lost.
+// deliveryPatience is the time after which it is futile to wait for computers that do not confirm anything. Tests use a
+// shorter time.
+var deliveryPatience = 2 * time.Second
+
+// AwaitDelivery waits until other computers have received everything from the TCP connections in the network namespace. Its
+// programs must have ended. They do not wait themselves, because they rely on the kernel to deliver their data. If the
+// network disappeared at the same time as the programs, the data would get lost.
 //
-// AwaitDelivery gives up if nobody confirms the receipt of anything any more, or if the context ends.
-func AwaitDelivery(ctx context.Context, space Space) {
-	left, complete := await(ctx, func() (sockets []socket, err error) {
+// AwaitDelivery gives up if nobody confirms the receipt of anything any more, or if the context ends. Other processes can
+// pass the data on: the current one, and the relays, which are the IDs of processes in the same network namespace. They
+// take more only after they have got rid of a large part of what they already have. In the meantime, it counts what other
+// computers confirm to them.
+func AwaitDelivery(ctx context.Context, space Space, relays ...int) {
+	relayed := watchRelays(append([]int{os.Getpid()}, relays...))
+	left, complete := await(ctx, func() (left backlog, _ error) {
+		own, err := socketsOf(os.Getpid())
+		if err != nil {
+			return left, err
+		}
+		var sockets []socket
 		err = space.Do(func() (err error) {
 			sockets, err = listSockets(nft.TCP)
 			return err
 		})
-		return slices.DeleteFunc(sockets, func(s socket) bool { return !s.isClosing() }), err
+		left = sumBacklog(selectClosing(sockets, own))
+		if left.connections > 0 {
+			left.relayed = relayed()
+		}
+		return left, err
 	})
 	if data := left.data(); !complete && data > 0 {
 		slog.Warn("Other computers have not received everything that the programs have sent.", "bytes", data)
 	}
 }
 
+// watchRelays returns a function whose result changes when other computers have confirmed something to one of the
+// processes.
+func watchRelays(pids []int) func() uint64 {
+	var unconfirmed uint64
+	var last time.Time
+	return func() uint64 {
+		if time.Since(last) >= relayInterval {
+			sockets, err := tcpSocketsOf(pids...)
+			if err != nil { // This only makes the end of the session less patient.
+				slog.Debug("cannot observe the processes that pass data on", "error", err)
+			}
+			unconfirmed = 0
+			for _, s := range sockets {
+				unconfirmed += s.unconfirmed
+			}
+			last = time.Now()
+		}
+		return unconfirmed
+	}
+}
+
 // AwaitClosing waits until a process in the current network namespace has ended its direction of all TCP connections. If
 // it is a network stack in user space, it has passed on everything from programs that have already ended. The result says
 // whether this is the case, because AwaitClosing gives up in the same cases as AwaitDelivery.
-func AwaitClosing(ctx context.Context, pid int) bool {
-	_, complete := await(ctx, func() ([]socket, error) {
-		own, err := socketsOf(pid)
-		if err != nil {
-			return nil, err
-		}
-		sockets, err := listSockets(nft.TCP)
-		return slices.DeleteFunc(sockets, func(s socket) bool {
-			_, isOwn := own[s.inode]
-			return !isOwn || !s.isOpen()
-		}), err
+//
+// If early is true, the process receives data from programs before it is connected with the server. In this case,
+// AwaitClosing waits for connections that are still being established, too.
+func AwaitClosing(ctx context.Context, pid int, early bool) bool {
+	_, complete := await(ctx, func() (backlog, error) {
+		sockets, err := tcpSocketsOf(pid)
+		return sumBacklog(slices.DeleteFunc(sockets, func(s socket) bool {
+			return !s.isOpen() && !(early && s.state == unix.BPF_TCP_SYN_SENT)
+		})), err
 	})
 	return complete
 }
@@ -97,6 +134,23 @@ func resetOnExit(process, fd int) error {
 	return os.NewSyscallError("setsockopt", err)
 }
 
+// tcpSocketsOf returns the TCP sockets of processes in the current network namespace.
+func tcpSocketsOf(pids ...int) ([]socket, error) {
+	inodes := make(map[uint64]int)
+	for _, pid := range pids {
+		own, err := socketsOf(pid)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(inodes, own)
+	}
+	sockets, err := listSockets(nft.TCP)
+	return slices.DeleteFunc(sockets, func(s socket) bool {
+		_, isOwn := inodes[s.inode]
+		return !isOwn
+	}), err
+}
+
 // socketsOf returns the sockets that a process uses: the file descriptor for each inode. If it has ended, there are none.
 func socketsOf(pid int) (map[uint64]int, error) {
 	files, err := filepath.Glob(fmt.Sprintf("/proc/%d/fd/*", pid))
@@ -124,20 +178,21 @@ func socketsOf(pid int) (map[uint64]int, error) {
 type backlog struct {
 	connections int
 	unconfirmed uint64 // See socket.
+	// relayed changes when a process that passes the data on has made progress.
+	relayed uint64
 }
 
 // data returns the number of bytes without the ends of the streams.
 func (b backlog) data() uint64 { return b.unconfirmed - uint64(b.connections) }
 
-// await waits until the function does not find any sockets any more.
-func await(ctx context.Context, find func() ([]socket, error)) (left backlog, complete bool) {
+// await waits until the function does not find any connections any more.
+func await(ctx context.Context, find func() (backlog, error)) (left backlog, complete bool) {
 	complete = sysutil.WaitWithProgress(ctx, deliveryInterval, deliveryPatience, func() (backlog, bool) {
-		sockets, err := find()
-		if err != nil { // This is no reason to keep the session.
+		var err error
+		if left, err = find(); err != nil { // This is no reason to keep the session.
 			slog.Warn("It is unknown whether everything that the programs have sent has arrived.", "error", err)
-			sockets = nil
+			left = backlog{}
 		}
-		left = sumBacklog(sockets)
 		return left, left.connections == 0
 	})
 	return left, complete
@@ -151,8 +206,24 @@ func sumBacklog(sockets []socket) (left backlog) {
 	return left
 }
 
-// isClosing says whether the local program has ended its direction of a TCP connection, but the other side has not
-// confirmed this yet.
+// selectClosing returns the TCP connections of programs that have ended, as far as the other side has not confirmed the
+// end of the stream yet. The own sockets are those of the current process, see socketsOf.
+func selectClosing(sockets []socket, own map[uint64]int) []socket {
+	listening := listeningPorts(sockets)
+	var closing []socket
+	for _, s := range sockets {
+		// With Multipath TCP, the end of the stream follows only after the last data. Until then, the connection looks as if a
+		// program could still use it. The same applies to one that is waiting for a server to accept it.
+		_, isOwn := own[s.inode]
+		isAbandoned := s.isOpen() && !isOwn && !listening[s.local.Port()]
+		if s.isClosing() || isAbandoned {
+			closing = append(closing, s)
+		}
+	}
+	return closing
+}
+
+// isClosing says whether the end of the stream to the other side is on its way.
 func (s socket) isClosing() bool {
 	return s.state == unix.BPF_TCP_FIN_WAIT1 || s.state == unix.BPF_TCP_CLOSING || s.state == unix.BPF_TCP_LAST_ACK
 }
