@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,7 +22,10 @@ import (
 
 const testTimeout = 20 * time.Second
 
-var loopback = network.End{Space: network.Current, Name: "lo"}
+var (
+	loopback  = network.End{Space: network.Current, Name: "lo"}
+	localhost = netip.MustParseAddr("127.0.0.1")
+)
 
 // server is a DNS server that counts the queries.
 type server struct {
@@ -37,17 +41,12 @@ func startServer(t *testing.T, address string, answer func(query []byte) []byte)
 
 func startServerAt(t *testing.T, address netip.AddrPort, answer func(query []byte) []byte) *server {
 	t.Helper()
-	conn, err := net.ListenPacket("udp", address.String())
-	if err != nil {
-		t.Skipf("cannot use the address %s: %v", address, err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	s := &server{address: conn.LocalAddr().(*net.UDPAddr).AddrPort()}
-	listener, err := net.Listen("tcp", s.address.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { listener.Close() })
+	conn, listener := listen(t, address)
+	t.Cleanup(func() {
+		conn.Close()
+		listener.Close()
+	})
+	s := &server{address: listener.Addr().(*net.TCPAddr).AddrPort()}
 	go func() {
 		buffer := make([]byte, 64<<10)
 		for {
@@ -85,6 +84,26 @@ func startServerAt(t *testing.T, address netip.AddrPort, answer func(query []byt
 	return s
 }
 
+// listen returns sockets for both protocols with the same port. If the port of the address is 0, it is an unused one.
+func listen(t *testing.T, address netip.AddrPort) (net.PacketConn, net.Listener) {
+	t.Helper()
+	for {
+		conn, err := net.ListenPacket("udp", address.String())
+		if err != nil {
+			t.Skipf("cannot use the address %s: %v", address, err)
+		}
+		listener, err := net.Listen("tcp", conn.LocalAddr().String())
+		if err == nil {
+			return conn, listener
+		}
+		conn.Close()
+		// A connection of any program can use the port for TCP.
+		if address.Port() != 0 || !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatal(err)
+		}
+	}
+}
+
 // readMessage reads a message from a TCP connection, where its length precedes it.
 func readMessage(conn net.Conn) ([]byte, error) {
 	var length [2]byte
@@ -100,24 +119,19 @@ func writeMessage(conn net.Conn, message []byte) {
 	conn.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(message))), message...))
 }
 
-// unusedPort returns an address at which nobody listens.
-func unusedPort(t *testing.T) netip.AddrPort {
+// unusedPort returns a port of the address at which nobody listens.
+func unusedPort(t *testing.T, address netip.Addr) netip.AddrPort {
 	t.Helper()
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	conn, listener := listen(t, netip.AddrPortFrom(address, 0))
 	defer conn.Close()
-	return conn.LocalAddr().(*net.UDPAddr).AddrPort()
+	defer listener.Close()
+	return listener.Addr().(*net.TCPAddr).AddrPort()
 }
 
 // relayTo starts a relay and returns its address.
 func relayTo(t *testing.T, servers ...netip.AddrPort) (address netip.AddrPort, end func() error) {
 	t.Helper()
-	address = unusedPort(t)
-	if servers[0].Addr().Is6() {
-		address = netip.AddrPortFrom(netip.IPv6Loopback(), address.Port())
-	}
+	address = unusedPort(t, servers[0].Addr())
 	cleanup := &sysutil.Cleanup{}
 	t.Cleanup(func() { cleanup.Run() })
 	if err := startRelay(loopback, []netip.AddrPort{address}, servers, cleanup); err != nil {
@@ -193,7 +207,7 @@ func TestRelay(t *testing.T) {
 func TestRelayOrder(t *testing.T) {
 	for _, protocol := range []string{"udp", "tcp"} {
 		t.Run(protocol, func(t *testing.T) {
-			first := unusedPort(t)
+			first := unusedPort(t, localhost)
 			working, other := startServer(t, "127.0.0.1", answerOf), startServer(t, "127.0.0.1", answerOf)
 			relay, _ := relayTo(t, first, working.address, other.address)
 			ask := func() {
@@ -321,7 +335,7 @@ func TestRelaySlowServer(t *testing.T) {
 		time.Sleep(patience + time.Second)
 		return answerOf(query)
 	})
-	relay, _ := relayTo(t, slow.address, unusedPort(t))
+	relay, _ := relayTo(t, slow.address, unusedPort(t, localhost))
 	conn, query := dial(t, "udp", relay), newQuery(t, 1)
 	conn.Write(query)
 	if got := receive(t, conn); !bytes.Equal(got, answerOf(query)) {
@@ -330,7 +344,7 @@ func TestRelaySlowServer(t *testing.T) {
 }
 
 func TestRelayFailure(t *testing.T) {
-	relay, _ := relayTo(t, unusedPort(t), unusedPort(t))
+	relay, _ := relayTo(t, unusedPort(t, localhost), unusedPort(t, localhost))
 	conn := dial(t, "udp", relay)
 	conn.Write(newQuery(t, 0x1234))
 	var answer dnsmessage.Message
@@ -343,8 +357,15 @@ func TestRelayFailure(t *testing.T) {
 	if len(answer.Questions) != 1 || answer.Questions[0].Name.String() != "example.com." {
 		t.Errorf("got the questions %v", answer.Questions)
 	}
-	// Without a server, a connection must not look as if it had ended normally.
-	if _, err := dial(t, "tcp", relay).Read(make([]byte, 1)); err == nil || errors.Is(err, io.EOF) {
+	// Without a server, a connection must not look as if it had ended normally. The reset can arrive before the client
+	// knows that the connection exists.
+	tcp, err := net.Dial("tcp", relay.String())
+	if err == nil {
+		defer tcp.Close()
+		tcp.SetDeadline(time.Now().Add(testTimeout))
+		_, err = tcp.Read(make([]byte, 1))
+	}
+	if !errors.Is(err, syscall.ECONNRESET) {
 		t.Errorf("got the error %v over TCP, want a reset", err)
 	}
 }
