@@ -64,6 +64,7 @@ func TestIsSolicitation(t *testing.T) {
 		{"from another network", "85 00 1234 00000000", 254, false},
 		{"unknown code", "85 01 1234 00000000", 255, false},
 		{"neighbor solicitation", "87 00 1234 00000000 fd70616c6c6900000000000000000001", 255, false},
+		{"router advertisement", "86 00 1234 00000000", 255, false},
 		{"incomplete", "85 00 1234 000000", 255, false},
 		{"incomplete option", "85 00 1234 00000000 01 01 0200000000", 255, false},
 		{"incomplete second unit", "85 00 1234 00000000 01 02 020000000001", 255, false},
@@ -77,11 +78,16 @@ func TestIsSolicitation(t *testing.T) {
 }
 
 func TestNextInterval(t *testing.T) {
+	different := make(map[time.Duration]bool)
 	for count := 1; count < 100; count++ {
 		interval := nextInterval(count)
+		different[interval] = true
 		if count < 3 && interval != 16*time.Second || count >= 3 && (interval < 200*time.Second || interval >= 600*time.Second) {
 			t.Errorf("The interval after %d advertisements is %v.", count, interval)
 		}
+	}
+	if len(different) < 50 {
+		t.Errorf("There are only %d different intervals.", len(different))
 	}
 }
 

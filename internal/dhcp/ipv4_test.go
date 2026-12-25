@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"slices"
@@ -100,6 +101,13 @@ func exchange(t *testing.T, s *server4, m testMessage, now time.Time) string {
 		!slices.Equal(options[optionServer], []byte{10, 112, 108, 1}) || len(options[optionMessageType]) != 1 {
 		t.Errorf("The answer does not belong to the message: %x", answer)
 	}
+	current := netip.IPv4Unspecified()
+	if m.current != "" && options[optionMessageType][0] != byte(refuse) {
+		current = netip.MustParseAddr(m.current)
+	}
+	if got := addressAt(answer, currentPosition); got != current {
+		t.Errorf("The answer contains the current address %v instead of %v.", got, current)
+	}
 	return fmt.Sprintf("%d %v to %v", options[optionMessageType][0], addressAt(answer, assignedPosition), to)
 }
 
@@ -178,23 +186,35 @@ func TestDestination(t *testing.T) {
 
 // TestSameAddress checks that a machine keeps its address, even in another session.
 func TestSameAddress(t *testing.T) {
-	first, _ := newTestServer()
-	second, _ := newTestServer()
-	different := make(map[string]bool)
+	s, _ := newTestServer()
+	addresses := make(map[string]byte)
 	for machine := range byte(4) {
-		address := connect(t, first, machine, start)
-		different[address] = true
-		expect(t, connect(t, first, machine, start.Add(100*leaseTime)), address)
+		address := connect(t, s, machine, start)
+		addresses[address] = machine
+		expect(t, connect(t, s, machine, start.Add(100*leaseTime)), address)
 		// It wants another address now, but does not get it because of the former lease.
 		m := testMessage{kind: discover, machine: machine, requested: "10.112.108.14"}
 		if address != "10.112.108.14" {
-			expect(t, addressOf(t, exchange(t, first, m, start)), address)
+			expect(t, addressOf(t, exchange(t, s, m, start)), address)
 		}
-		expect(t, addressOf(t, exchange(t, second, testMessage{kind: discover, machine: machine}, start)), address)
 	}
-	if len(different) != 4 {
-		t.Errorf("Several machines have got the same address: %v", different)
+	if len(addresses) != 4 {
+		t.Errorf("Several machines have got the same address: %v", addresses)
 	}
+	for address, machine := range addresses {
+		s, _ := newTestServer() // The machine is the first one in the other session.
+		expect(t, connect(t, s, machine, start), address)
+	}
+}
+
+// TestChangedAddress checks that a machine only has its last address.
+func TestChangedAddress(t *testing.T) {
+	s, _ := newTestServer()
+	for _, address := range []string{"10.112.108.7", "10.112.108.8"} {
+		expect(t, exchange(t, s, testMessage{kind: request, machine: 1, requested: address}, start), "5 "+address+" to "+address)
+	}
+	expect(t, exchange(t, s, testMessage{kind: request, machine: 2, requested: "10.112.108.7"}, start), "5 10.112.108.7 to 10.112.108.7")
+	expect(t, exchange(t, s, testMessage{kind: request, machine: 2, requested: "10.112.108.8"}, start), "6 0.0.0.0 to 255.255.255.255")
 }
 
 func TestIdentifiers(t *testing.T) {
@@ -319,6 +339,9 @@ func TestInform(t *testing.T) {
 
 // TestManyMachines checks what happens if there are more machines than addresses.
 func TestManyMachines(t *testing.T) {
+	var messages bytes.Buffer
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewTextHandler(&messages, nil)))
 	s, _ := newTestServer()
 	addresses := make(map[string]byte)
 	for machine := range byte(12) {
@@ -353,6 +376,9 @@ func TestManyMachines(t *testing.T) {
 	}
 	expect(t, exchange(t, s, testMessage{kind: discover, machine: 40}, later.Add(-1)), "")
 	expect(t, int(addresses[addressOf(t, exchange(t, s, testMessage{kind: discover, machine: 40}, later))])/2, 1)
+	if warnings := strings.Count(messages.String(), "too many machines"); warnings != 1 {
+		t.Errorf("There are %d warnings:\n%s", warnings, &messages)
+	}
 }
 
 func TestInvalidMessages(t *testing.T) {

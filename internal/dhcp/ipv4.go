@@ -185,9 +185,7 @@ func (s *server4) newMessage(to clientMessage, kind messageType) *serverMessage 
 // assignment returns a message with an address for a client.
 func (s *server4) assignment(to clientMessage, kind messageType, address netip.Addr) []byte {
 	m := s.newMessage(to, kind)
-	if kind == acknowledge {
-		m.setAddress(currentPosition, to.current)
-	}
+	m.setAddress(currentPosition, to.current)
 	m.setAddress(assignedPosition, address)
 	m.addDuration(optionLeaseTime, leaseTime)
 	m.addDuration(optionRenewalTime, leaseTime/2)

@@ -31,7 +31,12 @@ type server struct {
 // startServer starts a server that answers with the result of a function, or not at all if it is nil.
 func startServer(t *testing.T, address string, answer func(query []byte) []byte) *server {
 	t.Helper()
-	conn, err := net.ListenPacket("udp", net.JoinHostPort(address, "0"))
+	return startServerAt(t, netip.AddrPortFrom(netip.MustParseAddr(address), 0), answer)
+}
+
+func startServerAt(t *testing.T, address netip.AddrPort, answer func(query []byte) []byte) *server {
+	t.Helper()
+	conn, err := net.ListenPacket("udp", address.String())
 	if err != nil {
 		t.Skipf("cannot use the address %s: %v", address, err)
 	}
@@ -187,10 +192,11 @@ func TestRelay(t *testing.T) {
 func TestRelayOrder(t *testing.T) {
 	for _, protocol := range []string{"udp", "tcp"} {
 		t.Run(protocol, func(t *testing.T) {
+			first := unusedPort(t)
 			working, other := startServer(t, "127.0.0.1", answerOf), startServer(t, "127.0.0.1", answerOf)
-			relay, _ := relayTo(t, unusedPort(t), working.address, other.address)
-			for id := range uint16(3) {
-				conn, query := dial(t, protocol, relay), newQuery(t, id)
+			relay, _ := relayTo(t, first, working.address, other.address)
+			ask := func() {
+				start, conn, query := time.Now(), dial(t, protocol, relay), newQuery(t, 1)
 				if protocol == "udp" {
 					conn.Write(query)
 					receive(t, conn)
@@ -200,9 +206,16 @@ func TestRelayOrder(t *testing.T) {
 						t.Error(err)
 					}
 				}
+				if duration := time.Since(start); duration >= patience {
+					t.Errorf("The answer has taken %v.", duration)
+				}
 			}
-			if a, b := working.asked.Load(), other.asked.Load(); a != 3 || b != 0 {
-				t.Errorf("The servers got %d and %d queries.", a, b)
+			ask()
+			// The relay continues to use the server that has answered, even if the first one works by now.
+			late := startServerAt(t, first, answerOf)
+			ask()
+			if a, b, c := late.asked.Load(), working.asked.Load(), other.asked.Load(); a != 0 || b != 2 || c != 0 {
+				t.Errorf("The servers got %d, %d and %d queries.", a, b, c)
 			}
 		})
 	}
@@ -278,16 +291,43 @@ func TestRelayInvalidMessages(t *testing.T) {
 	client.Write(answerOf(query))
 	client.Write(query)
 	buffer := make([]byte, 64<<10)
-	conn.SetDeadline(time.Now().Add(testTimeout))
-	size, forwarder, err := conn.ReadFrom(buffer)
-	if err != nil || !bytes.Equal(buffer[:size], query) {
-		t.Fatalf("The server got %q (%v).", buffer[:size], err)
+	var forwarder net.Addr
+	for conn.SetReadDeadline(time.Now().Add(testTimeout)); ; conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond)) {
+		size, from, err := conn.ReadFrom(buffer)
+		if err != nil && forwarder != nil {
+			break // There is nothing apart from the query.
+		}
+		if err != nil || !bytes.Equal(buffer[:size], query) {
+			t.Fatalf("The server got %q (%v).", buffer[:size], err)
+		}
+		forwarder = from
 	}
-	for _, message := range [][]byte{nil, query[:3], query, answerOf(newQuery(t, 0x1235)), answerOf(newQuery(t, 0x1134)), answerOf(query)} {
+	for _, message := range [][]byte{
+		nil, query[:3], answerOf(query)[:headerLength-1], query, answerOf(newQuery(t, 0x1235)), answerOf(newQuery(t, 0x1134)), answerOf(query),
+	} {
 		conn.WriteTo(message, forwarder)
 	}
 	if got := receive(t, client); !bytes.Equal(got, answerOf(query)) {
 		t.Errorf("got the answer %q", got)
+	}
+}
+
+// TestRelayParallelQueries checks that a query does not have to wait for the answer to another one.
+func TestRelayParallelQueries(t *testing.T) {
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(queryTimeout / 2))
+	relay, _ := relayTo(t, conn.LocalAddr().(*net.UDPAddr).AddrPort())
+	client := dial(t, "udp", relay)
+	client.Write(newQuery(t, 1))
+	client.Write(newQuery(t, 2))
+	for range 2 {
+		if _, _, err := conn.ReadFrom(make([]byte, 64<<10)); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
