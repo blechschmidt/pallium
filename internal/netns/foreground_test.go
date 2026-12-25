@@ -106,6 +106,25 @@ func TestForegroundFiles(t *testing.T) {
 	}
 }
 
+// TestForegroundUmask checks that the program gets the umask of the front end, and not that of the process that starts it.
+func TestForegroundUmask(t *testing.T) {
+	server := startServer(t)
+	defer unix.Umask(unix.Umask(0o135))
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	defer func(stdout *os.File) { os.Stdout = stdout }(os.Stdout)
+	os.Stdout = write
+	status, err := RunInForeground(t.Context(), Program{Args: []string{"sh", "-c", "umask"}, Env: os.Environ()}, server.Start)
+	write.Close()
+	output, readErr := io.ReadAll(read)
+	if err := errors.Join(err, readErr); err != nil || status != 0 || string(output) != "0135\n" {
+		t.Errorf("got the umask %q with the status %x (%v), want 0135", output, status, err)
+	}
+}
+
 func TestForegroundSignals(t *testing.T) {
 	// If the tests run in the background of a shell script, some signals are ignored. New processes would inherit this.
 	signal.Notify(make(chan os.Signal, 1), forwardedSignals...)

@@ -156,7 +156,7 @@ func (s *server) start(request programRequest, files []*os.File) (_ *runningProg
 		fds[i] = file.Fd()
 	}
 	program, err := s.fork(path, args, &syscall.ProcAttr{Dir: directory, Env: env, Files: fds, Sys: attributes},
-		request.NoNewPrivileges)
+		func() error { return prepareThread(request) })
 	runtime.KeepAlive(files)
 	if errors.Is(err, unix.ENOENT) { // lookPath has found the program itself.
 		err = fmt.Errorf("its interpreter or dynamic linker is missing: %w", err)
@@ -180,17 +180,33 @@ func (s *server) setUser(attributes *syscall.SysProcAttr, user User) {
 	}
 }
 
-func (s *server) fork(path string, args []string, attributes *syscall.ProcAttr, noNewPrivileges bool) (*runningProgram, error) {
+// prepareThread changes the settings that a program inherits from the thread that starts it. They cannot be undone, so the
+// thread has to end afterwards.
+func prepareThread(request programRequest) error {
+	if request.NoNewPrivileges {
+		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+			return err
+		}
+	}
+	if request.Umask != nil {
+		// By default, all threads share the umask and the working directory.
+		if err := unix.Unshare(unix.CLONE_FS); err != nil {
+			return err
+		}
+		unix.Umask(*request.Umask)
+	}
+	return nil
+}
+
+// fork starts a program on a thread for which the given function has been called.
+func (s *server) fork(path string, args []string, attributes *syscall.ProcAttr, prepare func() error) (*runningProgram, error) {
 	program := &runningProgram{done: make(chan struct{})}
 	result := make(chan error)
 	go func() {
 		result <- func() error {
-			if noNewPrivileges {
-				// The program inherits this from the thread. It cannot be undone, so the thread has to end with the goroutine.
-				runtime.LockOSThread()
-				if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-					return err
-				}
+			runtime.LockOSThread() // Without a call of UnlockOSThread, the thread ends together with the goroutine.
+			if err := prepare(); err != nil {
+				return err
 			}
 			s.mu.Lock()
 			defer s.mu.Unlock()

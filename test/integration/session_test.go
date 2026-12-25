@@ -300,12 +300,13 @@ func runSession(ctx context.Context, config sessionConfig, session *supervisor.S
 		},
 		"server": func() error { return serveGreeting(sets[1], session) },
 		"socket": func() error {
-			socket, err := netns.Listen(filepath.Join(directory, "control"), func(index int) (*netns.Namespace, error) {
+			find := func(index int) (*netns.Namespace, error) {
 				if index < 0 || index >= len(sets) {
 					return nil, fmt.Errorf("the session has no set %d", index)
 				}
 				return sets[index], nil
-			})
+			}
+			socket, err := netns.Listen(filepath.Join(directory, "control"), netns.Handler{Find: find})
 			if err != nil {
 				return err
 			}
@@ -479,7 +480,7 @@ func runFrontEnd(argument string) (syscall.WaitStatus, error) {
 // frontEnd is a front end that runs as a separate process.
 type frontEnd struct {
 	t      *testing.T
-	config frontEndConfig
+	config frontEndConfig // empty if the front end is pallium
 	cmd    *exec.Cmd
 	output string // path of the file with the output
 	ended  chan struct{}
@@ -498,13 +499,20 @@ func startFrontEnd(t *testing.T, config frontEndConfig, change func(*exec.Cmd)) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	f := startProcess(t, reexec.Command(frontEndRole, string(argument)), change)
+	f.config = config
+	return f
+}
+
+// startProcess starts a command as a front end.
+func startProcess(t *testing.T, cmd *exec.Cmd, change func(*exec.Cmd)) *frontEnd {
+	t.Helper()
 	output, err := os.Create(filepath.Join(t.TempDir(), "output"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer output.Close()
-	f := &frontEnd{t: t, config: config, output: output.Name(), ended: make(chan struct{})}
-	f.cmd = reexec.Command(frontEndRole, string(argument))
+	f := &frontEnd{t: t, cmd: cmd, output: output.Name(), ended: make(chan struct{})}
 	f.cmd.Stdout, f.cmd.Stderr = output, output
 	if change != nil {
 		change(f.cmd)

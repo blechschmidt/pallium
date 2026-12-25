@@ -28,6 +28,7 @@ const initGrace = programGrace + killTime + 2*time.Second
 // process, which ends together with the current process at the latest.
 type Namespace struct {
 	init    *sysutil.Process
+	proc    *os.File // the directory /proc/<pid> of the init process
 	network *os.File // the network namespace
 	overlay bool     // whether changes to /etc are invisible for the host
 	cleanup sysutil.Cleanup
@@ -70,13 +71,35 @@ func Create(ctx context.Context, config Config) (_ *Namespace, err error) {
 	if err := n.request(ctx, controlRequest{Setup: newSetupRequest(config)}); err != nil {
 		return nil, err
 	}
-	// The process ID cannot belong to another process, because the init process is a child of this one.
-	n.network, err = os.Open(fmt.Sprintf("/proc/%d/ns/net", n.init.PID()))
-	if err != nil {
+	if n.proc, err = os.Open(fmt.Sprintf("/proc/%d", n.init.PID())); err != nil {
+		return nil, err
+	}
+	n.cleanup.Add(n.proc.Close)
+	if n.network, err = n.openProc("ns/net", unix.O_RDONLY); err != nil {
 		return nil, err
 	}
 	n.cleanup.Add(n.network.Close) // An open file would keep the network namespace alive.
 	return n, nil
+}
+
+// openProc opens a file in the directory /proc/<pid> of the init process. After the end of the process, this fails, even
+// if there is another process with the same ID.
+func (n *Namespace) openProc(name string, flags int) (*os.File, error) {
+	var fd int
+	var openErr error
+	proc, err := n.proc.SyscallConn() // In contrast to Fd, this keeps the file from being closed meanwhile.
+	if err == nil {
+		err = proc.Control(func(directory uintptr) {
+			fd, openErr = unix.Openat(int(directory), name, flags|unix.O_CLOEXEC, 0)
+		})
+	}
+	if err != nil {
+		return nil, err
+	}
+	if openErr != nil {
+		return nil, &os.PathError{Op: "openat", Path: filepath.Join(n.proc.Name(), name), Err: openErr}
+	}
+	return os.NewFile(uintptr(fd), name), nil
 }
 
 // createOverlayDirectories creates the directories that the kernel needs for the overlay on /etc.
@@ -220,6 +243,16 @@ func (n *Namespace) Start(ctx context.Context, program Program) (*Process, error
 		return nil, err
 	}
 	return startProgram(ctx, conn, program)
+}
+
+// OpenRoot returns the root directory of the namespaces, for the system call openat2 with the flag RESOLVE_IN_ROOT. With
+// any other way to open a file in it, symbolic links can lead out of the namespaces.
+func (n *Namespace) OpenRoot() (*os.File, error) {
+	root, err := n.openProc("root", unix.O_PATH|unix.O_DIRECTORY)
+	if err != nil {
+		return nil, fmt.Errorf("cannot open the root directory of the namespaces: %w", err)
+	}
+	return root, nil
 }
 
 // connect passes a connection to a client on to the init process, which starts a program for the client.

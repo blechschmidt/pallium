@@ -35,6 +35,9 @@ type Program struct {
 	User *User
 	// NoNewPrivileges prevents the program from getting more privileges than it has, for example through sudo.
 	NoNewPrivileges bool
+	// Umask contains the permissions that new files of the program do not get. If it is nil, the program has the umask of
+	// the init process, which comes from the user who has started the session.
+	Umask *int
 
 	// Terminal is the size of a new terminal for standard input, output and error. If it is nil, there is none.
 	Terminal *terminal.Size
@@ -61,6 +64,7 @@ type (
 		Dir             ipc.Bytes
 		User            *User
 		NoNewPrivileges bool
+		Umask           *int
 		Terminal        *terminal.Size
 	}
 
@@ -112,7 +116,7 @@ func startProgram(ctx context.Context, conn *ipc.Conn, program Program) (_ *Proc
 	defer closeFiles()
 	request := programRequest{
 		Args: ipc.Convert[ipc.Bytes](program.Args), Env: ipc.Convert[ipc.Bytes](program.Env), Dir: ipc.Bytes(program.Dir),
-		User: program.User, NoNewPrivileges: program.NoNewPrivileges, Terminal: program.Terminal,
+		User: program.User, NoNewPrivileges: program.NoNewPrivileges, Umask: program.Umask, Terminal: program.Terminal,
 	}
 	if err := conn.Send(request, files...); errors.Is(err, syscall.EPIPE) {
 		return nil, errInitEnded

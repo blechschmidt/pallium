@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/blechschmidt/pallium/internal/sysutil"
 	"github.com/blechschmidt/pallium/internal/terminal"
 )
 
@@ -27,10 +28,10 @@ var forwardedSignals = []os.Signal{
 }
 
 // RunInForeground runs a program as if the user had started it directly. The program uses the standard input, output and
-// error of the current process, which passes on signals and waits for the end. If the user stops the current process, the
-// program is stopped, too. The function starts the program, for example with Join.
+// error and the umask of the current process, which passes on signals and waits for the end. If the user stops the
+// current process, the program is stopped, too. The function starts the program, for example with Join.
 //
-// If all standard files are terminals, the program gets a new terminal. Its fields for these files are ignored.
+// If all standard files are terminals, the program gets a new terminal. Its fields for these settings are ignored.
 //
 // A signal during the start cancels it. If the start then fails with the error of its context, the result is the same as
 // if the signal had ended the program. If the context is cancelled, the program is ended.
@@ -44,6 +45,11 @@ func RunInForeground(
 	}
 	defer signal.Stop(signals)
 
+	umask, err := sysutil.Umask()
+	if err != nil {
+		return 0, err
+	}
+	program.Umask = &umask
 	program.Stdin, program.Stdout, program.Stderr, program.Terminal = os.Stdin, os.Stdout, os.Stderr, nil
 	switch {
 	case !terminal.IsTerminal(os.Stdin):
@@ -76,6 +82,17 @@ func RunInForeground(
 		return 0, err
 	}
 	return process.Wait()
+}
+
+// signalStatus is added to the number of the signal that has ended a program.
+const signalStatus = 128
+
+// ExitStatus returns the exit status of a process that represents a program with the given status, as in a shell.
+func ExitStatus(status syscall.WaitStatus) int {
+	if status.Signaled() {
+		return signalStatus + int(status.Signal())
+	}
+	return status.ExitStatus()
 }
 
 // startInterruptibly returns the signal if one has cancelled the start. If it returns a process, that has to be closed,

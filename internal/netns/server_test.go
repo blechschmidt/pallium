@@ -234,6 +234,18 @@ func TestNoNewPrivileges(t *testing.T) {
 	}
 }
 
+func TestProgramUmask(t *testing.T) {
+	n := startServer(t)
+	before, _ := run(t, n, Program{Args: []string{"sh", "-c", "umask"}})
+	if got, _ := run(t, n, Program{Args: []string{"sh", "-c", "umask"}, Umask: new(0o135)}); got != "0135\n" {
+		t.Errorf("got the umask %q, want 0135", got)
+	}
+	// The setting must not affect other programs.
+	if after, _ := run(t, n, Program{Args: []string{"sh", "-c", "umask"}}); after != before {
+		t.Errorf("got the umask %q for the next program, want %q", after, before)
+	}
+}
+
 func TestProgramErrors(t *testing.T) {
 	n := startServer(t)
 	directory := t.TempDir()
