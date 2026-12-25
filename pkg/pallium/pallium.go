@@ -21,6 +21,8 @@ type (
 	Bridge = config.Bridge
 	// EthernetBridge describes an Ethernet bridge between network interfaces of the host and a [Bridge].
 	EthernetBridge = config.EthernetBridge
+	// SlirpBackend is a user-mode network stack.
+	SlirpBackend = config.SlirpBackend
 	// PortForwarding contains the port forwardings of a session.
 	PortForwarding = config.PortForwarding
 	// LocalForward makes a port of the session available on the host.
@@ -82,6 +84,15 @@ type (
 )
 
 const (
+	// SlirpEmbedded is the network stack that is part of pallium. This is the default.
+	SlirpEmbedded = config.SlirpEmbedded
+	// SlirpExternal is an external program: slirpnetstack if it is installed, and slirp4netns otherwise.
+	SlirpExternal = config.SlirpExternal
+	// SlirpNetstack is the external program slirpnetstack.
+	SlirpNetstack = config.SlirpNetstack
+	// Slirp4netns is the external program slirp4netns.
+	Slirp4netns = config.Slirp4netns
+
 	// GUIUnchanged leaves the variable DISPLAY as it is.
 	GUIUnchanged = config.GUIUnchanged
 	// GUIXpra starts a separate X server for the session with Xpra.

@@ -27,8 +27,11 @@ type Network struct {
 	// OutboundInterface is the network interface of the host through which the first hop connects. By default, the
 	// routes of the host apply.
 	OutboundInterface string
-	// ForceSlirp uses the user-mode network stack even if pallium has root privileges.
+	// ForceSlirp uses a user-mode network stack even if pallium has root privileges.
 	ForceSlirp bool
+	// SlirpBackend is the user-mode network stack that connects the session with the host without root privileges, or if
+	// ForceSlirp is set.
+	SlirpBackend SlirpBackend
 	// PortForwarding makes ports of the session available on the host.
 	PortForwarding PortForwarding
 }
@@ -42,7 +45,14 @@ func readNetwork(v jsonconf.Value) (Network, error) {
 		"kill_switch":        jsonconf.Set(&network.DisableKillSwitch, jsonconf.Value.Not),
 		"outbound_interface": jsonconf.Set(&network.OutboundInterface, jsonconf.Nullable(jsonconf.Value.NonEmptyText)),
 		"force_slirp":        jsonconf.Set(&network.ForceSlirp, jsonconf.Value.Bool),
-		"port_forwarding":    jsonconf.Set(&network.PortForwarding, readPortForwarding),
+		"slirp_backend": jsonconf.Set(&network.SlirpBackend, func(v jsonconf.Value) (SlirpBackend, error) {
+			text, err := v.Text()
+			if err != nil {
+				return "", err
+			}
+			return SlirpBackend(text), SlirpBackend(text).check(v.At)
+		}),
+		"port_forwarding": jsonconf.Set(&network.PortForwarding, readPortForwarding),
 	})
 	if err != nil {
 		return network, err
@@ -55,9 +65,13 @@ func readChain(v jsonconf.Value) ([]hops.Hop, error) {
 }
 
 func (n Network) complete(at jsonconf.Location) (Network, error) {
+	if n.SlirpBackend == "" {
+		n.SlirpBackend = SlirpEmbedded
+	}
 	errs := []error{
 		checkRoutes(at.Property("routes"), n.Routes),
 		checkInterfaceName(at.Property("outbound_interface"), n.OutboundInterface),
+		n.SlirpBackend.check(at.Property("slirp_backend")),
 		n.PortForwarding.check(at.Property("port_forwarding")),
 	}
 	n.Chain = slices.Clone(n.Chain)
@@ -70,6 +84,27 @@ func (n Network) complete(at jsonconf.Location) (Network, error) {
 		errs = append(errs, n.Bridge.check(at.Property("bridge")))
 	}
 	return n, errors.Join(errs...)
+}
+
+// SlirpBackend is a user-mode network stack.
+type SlirpBackend string
+
+const (
+	// SlirpEmbedded is the network stack that is part of pallium. This is the default.
+	SlirpEmbedded SlirpBackend = "embedded"
+	// SlirpExternal is an external program: slirpnetstack if it is installed, and slirp4netns otherwise.
+	SlirpExternal SlirpBackend = "external"
+	// SlirpNetstack is the external program slirpnetstack.
+	SlirpNetstack SlirpBackend = "slirpnetstack"
+	// Slirp4netns is the external program slirp4netns.
+	Slirp4netns SlirpBackend = "slirp4netns"
+)
+
+func (b SlirpBackend) check(at jsonconf.Location) error {
+	if !slices.Contains([]SlirpBackend{SlirpEmbedded, SlirpExternal, SlirpNetstack, Slirp4netns}, b) {
+		return at.Errorf("must be %q, %q, %q or %q", SlirpEmbedded, SlirpExternal, SlirpNetstack, Slirp4netns)
+	}
+	return nil
 }
 
 // Bridge describes a network interface of the host that leads into the chain. It requires root privileges.

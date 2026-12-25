@@ -20,7 +20,10 @@ const testShell = "/bin/test-shell"
 
 // emptyConfig returns the configuration of the profile {}.
 func emptyConfig() Config {
-	return Config{Sandbox: Sandbox{Hostname: "pallium"}, Run: Run{Command: []string{testShell}}}
+	return Config{
+		Network: Network{SlirpBackend: SlirpEmbedded}, Sandbox: Sandbox{Hostname: "pallium"},
+		Run: Run{Command: []string{testShell}},
+	}
 }
 
 // parseTest describes the result of reading a profile. The result is either a configuration or an error message without
@@ -261,6 +264,29 @@ func TestParseNetwork(t *testing.T) {
 		"force_slirp": {
 			"true":  {document: `{"network": {"force_slirp": true}}`, change: func(c *Config) { c.Network.ForceSlirp = true }},
 			"false": {document: `{"network": {"force_slirp": false}}`},
+		},
+		"slirp_backend": {
+			"embedded": {document: `{"network": {"slirp_backend": "embedded"}}`},
+			"external": {
+				document: `{"network": {"slirp_backend": "external"}}`,
+				change:   func(c *Config) { c.Network.SlirpBackend = SlirpExternal },
+			},
+			"slirpnetstack": {
+				document: `{"network": {"slirp_backend": "slirpnetstack"}}`,
+				change:   func(c *Config) { c.Network.SlirpBackend = SlirpNetstack },
+			},
+			"slirp4netns": {
+				document: `{"network": {"slirp_backend": "slirp4netns"}}`,
+				change:   func(c *Config) { c.Network.SlirpBackend = Slirp4netns },
+			},
+			"wrong": {
+				document: `{"network": {"slirp_backend": "passt"}}`,
+				wantErr:  `network.slirp_backend: must be "embedded", "external", "slirpnetstack" or "slirp4netns"`,
+			},
+			"empty": {
+				document: `{"network": {"slirp_backend": ""}}`,
+				wantErr:  `network.slirp_backend: must be "embedded", "external", "slirpnetstack" or "slirp4netns"`,
+			},
 		},
 	} {
 		t.Run(group, func(t *testing.T) { runParseTests(t, tests) })
@@ -575,7 +601,7 @@ func TestParseProfile(t *testing.T) {
 				document: `{"network": {"kil_switch": false}, "sandbox": {"gvisorr": true}, "run": {"cmd": "ls"}}`,
 				warnings: []string{
 					"network.kil_switch: unknown property (supported: bridge, chain, force_slirp, kill_switch, " +
-						"outbound_interface, port_forwarding, routes)",
+						"outbound_interface, port_forwarding, routes, slirp_backend)",
 					"sandbox.gvisorr: unknown property (supported: audio, files, gui, gvisor, hostname, paths, unpriv_user_ns, " +
 						"virtuser, workdir)",
 					"run.cmd: unknown property (supported: command, quiet)",
@@ -605,7 +631,8 @@ func TestParseProfile(t *testing.T) {
 			change: func(c *Config) {
 				tor := defaultTor()
 				tor.Timeout, tor.Args = 1500*time.Millisecond, []string{"a", "b"}
-				c.Network = Network{Chain: []hops.Hop{tor}, Routes: prefixes("192.0.2.0/24"), DisableKillSwitch: true}
+				c.Network.Chain, c.Network.Routes = []hops.Hop{tor}, prefixes("192.0.2.0/24")
+				c.Network.DisableKillSwitch = true
 				c.Sandbox.VirtualUser = &VirtualUser{Name: "a", Skeleton: "/etc/skel"}
 				c.Sandbox.Paths = &Paths{Mode: PathModeAppend, Bind: []BindMount{{"/b", "/c"}, {"/d", "/e"}}}
 				c.Run = Run{Command: []string{"f", "ä\n"}, Quiet: true}
@@ -652,6 +679,7 @@ func testWrongTypes(t *testing.T) {
 		{`{"network": {"kill_switch": %s}}`, "boolean"},
 		{`{"network": {"outbound_interface": %s}}`, "null string"},
 		{`{"network": {"force_slirp": %s}}`, "boolean"},
+		{`{"network": {"slirp_backend": %s}}`, ""}, // Only some strings are valid.
 		{`{"network": {"port_forwarding": %s}}`, "object"},
 		{`{"network": {"port_forwarding": {"local": %s}}}`, "array"},
 		{`{"chain": %s}`, "array"},
@@ -957,6 +985,7 @@ func TestNew(t *testing.T) {
 				Bridge:            &Bridge{Name: "/", Routes: []netip.Prefix{invalid}, EthernetBridge: &EthernetBridge{}},
 				Routes:            []netip.Prefix{{}},
 				OutboundInterface: ".",
+				SlirpBackend:      "passt",
 				PortForwarding: PortForwarding{Local: []LocalForward{
 					{Protocol: "TCP"},
 					{Protocol: "tcp", Host: netip.MustParseAddrPort("[::1]:1"), Guest: netip.MustParseAddrPort("10.0.0.1:1")},
@@ -974,6 +1003,7 @@ func TestNew(t *testing.T) {
 		want := `invalid profile:
   network.routes[0]: the network is invalid
   network.outbound_interface: "." is not a valid interface name
+  network.slirp_backend: must be "embedded", "external", "slirpnetstack" or "slirp4netns"
   network.port_forwarding.local[0]: the protocol must be tcp or udp, not "TCP"
   network.port_forwarding.local[1]: [::1]:1 is not an IPv4 address with a port
   network.port_forwarding.local[2]: 10.0.0.1:0 is not an IPv4 address with a port
