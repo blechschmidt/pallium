@@ -127,12 +127,13 @@ func TestSessionEnd(t *testing.T) {
 	const twoHops = `"chain": [{"type": "dummy"}, {"type": "dummy"}]`
 	kernel := []sessionMode{{"root", "", root}, {"root_two_hops", twoHops, root}}
 	embedded := []sessionMode{{"embedded", "", tester}, {"embedded_two_hops", twoHops, tester}}
-	all := slices.Concat(kernel, embedded)
+	stacks := slices.Clone(embedded)
 	for _, backend := range slirpBackends {
 		if backend.name != "embedded" {
-			all = append(all, sessionMode{backend.name, `"slirp_backend": "` + backend.name + `"`, tester})
+			stacks = append(stacks, sessionMode{backend.name, `"slirp_backend": "` + backend.name + `"`, tester})
 		}
 	}
+	all := slices.Concat(kernel, stacks)
 	check := root.newSessionCheck(t)
 	root.expectRestored(t)
 	port := uint16(9000)
@@ -155,7 +156,13 @@ func TestSessionEnd(t *testing.T) {
 	// The kernel of the host keeps only little data, so that a network stack in user space has to keep most of it.
 	setBuffer("4096 16384 65536")
 	run("complete", all, func(t *testing.T, mode sessionMode, port uint16) { testLastData(t, mode, server, port) })
-	run("stalled", all, func(t *testing.T, mode sessionMode, port uint16) { testStalledServer(t, mode, server, port) })
+	run("stalled", all, func(t *testing.T, mode sessionMode, port uint16) {
+		testStalledServer(t, mode, server, port, 100_000_000, "Other computers")
+	})
+	run("stalled_behind_stack", stacks, func(t *testing.T, mode sessionMode, port uint16) {
+		// The kernel of the server and that of the host take less than this, and the stack takes the rest.
+		testStalledServer(t, mode, server, port, 300_000, "Servers")
+	})
 	run("multipath", kernel, func(t *testing.T, mode sessionMode, port uint16) { testLastMultipathData(t, mode, server, port) })
 	run("bridge", kernel, testLastDataForHost)
 
@@ -361,9 +368,10 @@ func testPausingClient(t *testing.T, mode sessionMode, port uint16) {
 	}
 }
 
-// testStalledServer ends a session while a server does not receive what a program has sent. This must neither delay the
-// end for a long time, nor look as if the server had got everything.
-func testStalledServer(t *testing.T, mode sessionMode, server host, port uint16) {
+// testStalledServer ends a session while a server does not receive the given amount of data that a program has sent. This
+// must neither delay the end for a long time, nor look as if the server had got everything. The warning must mention who
+// has not received something.
+func testStalledServer(t *testing.T, mode sessionMode, server host, port uint16, size int, receivers string) {
 	c := mode.client
 	c.logLevel = "WARNING"
 	listener := server.listenTCP(t, port)
@@ -375,15 +383,16 @@ func testStalledServer(t *testing.T, mode sessionMode, server host, port uint16)
 		}
 		accepted <- conn
 	}()
-	script := fmt.Sprintf(`head -c 100000000 /dev/zero > /dev/tcp/%s/%d & sleep 1; date +%%s.%%N`, echo4, port)
+	script := fmt.Sprintf(`head -c %d /dev/zero > /dev/tcp/%s/%d & sleep 1; date +%%s.%%N`, size, echo4, port)
 	got := c.pallium(t, "exec", mode.profile(), "bash", "-ec", script)
 	var begin float64
 	fmt.Sscan(got.stdout, &begin)
 	if duration := time.Since(time.UnixMicro(int64(begin * 1e6))); duration > 10*time.Second {
 		t.Errorf("the end of the session has taken %v", duration)
 	}
-	if got.status != 0 || !strings.Contains(got.stderr, "have not received everything that the programs have sent") {
-		t.Errorf("got %+v, want a warning", got)
+	warning := receivers + " have not received everything that the programs have sent."
+	if got.status != 0 || !strings.Contains(got.stderr, warning) {
+		t.Errorf("got %+v, want the warning %q", got, warning)
 	}
 	conn := <-accepted
 	if conn == nil {
@@ -391,8 +400,8 @@ func testStalledServer(t *testing.T, mode sessionMode, server host, port uint16)
 	}
 	defer conn.Close()
 	conn.SetReadDeadline(time.Now().Add(time.Second)) // Without the network of the session, nothing more arrives.
-	size, err := io.Copy(io.Discard, conn)
+	received, err := io.Copy(io.Discard, conn)
 	if isEmbedded := strings.HasPrefix(mode.name, "embedded"); err == nil || isEmbedded && !errors.Is(err, syscall.ECONNRESET) {
-		t.Errorf("the server has got %d bytes and the error %v", size, err)
+		t.Errorf("the server has got %d bytes and the error %v", received, err)
 	}
 }

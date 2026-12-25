@@ -256,6 +256,51 @@ func TestProcessDatagrams(t *testing.T) {
 	}
 }
 
+// TestFinish checks that the stack does not end before it has read and passed on the last packets of the programs.
+func TestFinish(t *testing.T) {
+	destination, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer destination.Close()
+	inner, outer := newDevices(t)
+	device, err := newDevice(outer, testMTU)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := newStack(device, newConfig(destination.LocalAddr().(*net.UDPAddr).AddrPort()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.stack.Close)
+	if _, err := dialUDP(t, newProgramsAt(t, inner), versions[0].server()).Write([]byte("last message")); err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		(&server{stack: s, device: device}).finish()
+	}()
+	select {
+	case <-finished:
+		t.Fatal("The stack does not wait although it has not read the packet yet.")
+	case <-time.After(20 * time.Millisecond):
+	}
+	go device.receive()
+	<-finished
+	socket, err := destination.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket.Read(func(fd uintptr) bool { // This does not wait, because the message has to be there already.
+		got := make([]byte, 100)
+		if n, _, err := unix.Recvfrom(int(fd), got, unix.MSG_DONTWAIT); err != nil || string(got[:n]) != "last message" {
+			t.Errorf("got %q and the error %v", got[:max(n, 0)], err)
+		}
+		return true
+	})
+}
+
 func TestWithNumericZone(t *testing.T) {
 	loopback, err := net.InterfaceByName("lo")
 	if err != nil {

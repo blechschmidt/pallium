@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"log/slog"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -201,10 +202,12 @@ func isConfirmed(t *testing.T, conn *net.TCPConn) (confirmed bool) {
 	return confirmed
 }
 
-// TestTCPEndLastAnswer checks that a client gets everything from a server that has ended before the port.
-func TestTCPEndLastAnswer(t *testing.T) {
+// startAnswer lets a server send an answer and end its connection. When the function returns, the current process has a part
+// of the answer, because the client has not read anything yet. The last result closes the port.
+func startAnswer(t *testing.T) (client net.Conn, answer []byte, end func() error) {
+	t.Helper()
 	forward := newForward("tcp")
-	end := start(t, forward)
+	end = start(t, forward)
 	listener := listenTCP(t, forward.Guest)
 	// The kernel only keeps little data for a client with small packets that has not received anything yet.
 	dialer := net.Dialer{Timeout: testTimeout, Control: func(_, _ string, conn syscall.RawConn) error {
@@ -221,14 +224,14 @@ func TestTCPEndLastAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	t.Cleanup(func() { client.Close() })
 	client.SetDeadline(time.Now().Add(testTimeout))
 	server, err := listener.AcceptTCP()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer server.Close()
-	answer := make([]byte, 128<<10)
+	t.Cleanup(func() { server.Close() })
+	answer = make([]byte, 128<<10)
 	rand.NewChaCha8([32]byte{}).Read(answer)
 	if _, err := server.Write(answer); err != nil {
 		t.Fatal(err)
@@ -240,9 +243,16 @@ func TestTCPEndLastAnswer(t *testing.T) {
 			t.Fatal("The current process does not receive the answer.")
 		}
 	}
+	return client, answer, end
+}
+
+// TestTCPEndLastAnswer checks that a client gets everything from a server that has ended before the port.
+func TestTCPEndLastAnswer(t *testing.T) {
+	client, answer, end := startAnswer(t)
 	ended := make(chan error, 1)
 	go func() { ended <- end() }()
 	var got []byte
+	var err error
 	for buffer := make([]byte, 16<<10); err == nil; {
 		time.Sleep(10 * time.Millisecond) // The client is still busy when the current process has nothing left to do.
 		var n int
@@ -254,6 +264,29 @@ func TestTCPEndLastAnswer(t *testing.T) {
 	}
 	if err := <-ended; err != nil {
 		t.Error(err)
+	}
+}
+
+// TestTCPEndStalledClient does the same with a client that does not read anything. It must neither prevent the end, nor
+// think that it has got everything.
+func TestTCPEndStalledClient(t *testing.T) {
+	client, answer, end := startAnswer(t)
+	defer slog.SetDefault(slog.Default())
+	var messages bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&messages, nil)))
+	begin := time.Now()
+	if err := end(); err != nil {
+		t.Error(err)
+	}
+	if duration := time.Since(begin); duration > finishTimeout/2 {
+		t.Errorf("The end has taken %v.", duration)
+	}
+	const want = "Clients of forwarded ports have not received everything that the programs have sent."
+	if !strings.Contains(messages.String(), want) {
+		t.Errorf("got the messages %q, want %q", messages.String(), want)
+	}
+	if got, err := io.ReadAll(client); !errors.Is(err, syscall.ECONNRESET) || len(got) >= len(answer) {
+		t.Errorf("The client has got %d of %d bytes (%v), want a reset.", len(got), len(answer), err)
 	}
 }
 
