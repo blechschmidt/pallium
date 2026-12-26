@@ -17,6 +17,7 @@ import (
 	"github.com/blechschmidt/pallium/internal/security"
 	"github.com/blechschmidt/pallium/internal/supervisor"
 	"github.com/blechschmidt/pallium/internal/sysutil"
+	"github.com/blechschmidt/pallium/internal/wireguard"
 )
 
 // Config describes the place of a hop in the chain.
@@ -90,11 +91,22 @@ type Tunnel struct {
 // Programs returns the names of the external programs that hops use. Which ones are necessary depends on the profile.
 func Programs() []string { return []string{openVPN, pppd, ssh, tor, tun2socks} }
 
-// Reserved returns the networks behind the tunnel of a hop in which addresses have a special meaning. No link of the session
-// must use them.
+// Reserved returns the networks that a hop uses itself or that are behind its tunnel, as far as this is known before its start.
+// No link of the session must use them. The start of the hop reports the error if there is a problem with its configuration.
 func Reserved(hop hops.Hop) []netip.Prefix {
-	if hop, ok := hop.(*hops.Tor); ok && !hop.DisableOnionSupport {
-		return []netip.Prefix{onionNetwork}
+	switch hop := hop.(type) {
+	case *hops.OpenVPN:
+		if content, err := os.ReadFile(hop.Config); err == nil {
+			return openVPNServers(string(content))
+		}
+	case *hops.Tor:
+		if !hop.DisableOnionSupport {
+			return []netip.Prefix{onionNetwork} // Addresses in this network stand for onion services.
+		}
+	case *hops.WireGuard:
+		if file, err := wireguard.ReadFile(hop.Config); err == nil {
+			return file.Networks()
+		}
 	}
 	return nil
 }

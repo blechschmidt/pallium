@@ -41,6 +41,25 @@ func ReadFile(path string) (*File, error) {
 	return file, nil
 }
 
+// Networks returns all networks that occur in the file: those of the interface and behind the peers, the DNS servers, and the
+// addresses of the peers, unless they are names.
+func (f *File) Networks() []netip.Prefix {
+	var networks []netip.Prefix
+	for _, address := range f.Addresses {
+		networks = append(networks, address.Masked())
+	}
+	for _, server := range f.DNS {
+		networks = append(networks, netip.PrefixFrom(server, server.BitLen()))
+	}
+	for _, peer := range f.Peers {
+		networks = append(networks, peer.AllowedIPs...)
+		if address, err := netip.ParseAddr(peer.Host); err == nil {
+			networks = append(networks, netip.PrefixFrom(address, address.BitLen()))
+		}
+	}
+	return networks
+}
+
 // setting applies the value of a setting.
 type setting func(value string) error
 

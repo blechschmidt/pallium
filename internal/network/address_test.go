@@ -34,10 +34,14 @@ func TestPool(t *testing.T) {
 			"198.19.192.0/19 198.19.224.0/20 198.19.240.0/21 198.19.248.0/22 198.19.252.0/23 198.19.254.0/24 " +
 			"198.19.255.0/25 198.19.255.128/26 198.19.255.192/27 198.19.255.224/28",
 			"198.19.255.240/28; all private IPv4 networks are already in use"},
-		{"IPv6 does not matter for IPv4", IPv4, "::/0", "10.112.108.0/28 10.112.108.16/28"},
+		{"IPv6 does not matter for IPv4", IPv4, "fd00::/8", "10.112.108.0/28 10.112.108.16/28"},
+		{"default routes of a VPN", IPv4, "0.0.0.0/1 128.0.0.0/1 0.0.0.0/0", "10.112.108.0/28 10.112.108.16/28"},
+		{"a network in a very large one", IPv4, "8.0.0.0/5 10.0.0.0/8", "172.16.0.0/28 172.16.0.16/28"},
 		{"nothing in use", IPv6, "", "fd70:616c:6c69::/64 fd70:616c:6c69:1::/64"},
 		{"slirp4netns", IPv6, "fd00::/64 " + preferred6, "fd00:0:0:1::/64 fd00:0:0:2::/64"},
-		{"everything", IPv6, "fd00::/8", "all private IPv6 networks are already in use"},
+		{"all private networks", IPv6, "fd00::/8", "2001:2::/64 2001:2:0:1::/64"},
+		{"all private networks", IPv6, "fc00::/7", "fd70:616c:6c69::/64 fd70:616c:6c69:1::/64"}, // too large
+		{"everything", IPv6, "fd00::/8 2001:2::/48", "all private IPv6 networks are already in use"},
 	} {
 		t.Run(fmt.Sprintf("IPv%d/%s", test.version, test.name), func(t *testing.T) {
 			pool := NewPool(parsePrefixes(strings.Fields(test.used)...)...)

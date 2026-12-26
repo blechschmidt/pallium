@@ -49,18 +49,6 @@ func TestTorCommand(t *testing.T) {
 	}
 }
 
-func TestReserved(t *testing.T) {
-	for hop, want := range map[hops.Hop][]netip.Prefix{
-		&hops.Tor{}:                          {netip.MustParsePrefix("10.123.0.0/16")},
-		&hops.Tor{DisableOnionSupport: true}: nil,
-		&hops.Dummy{}:                        nil,
-	} {
-		if got := Reserved(hop); !slices.Equal(got, want) {
-			t.Errorf("got %v for %+v, want %v", got, hop, want)
-		}
-	}
-}
-
 // testLimit is the time after which a test gives up.
 const testLimit = 10 * time.Second
 

@@ -104,8 +104,8 @@ func defaultRoute(handle *netlink.Handle, version Version, name string) (*netlin
 // spaces contains the networks from which the links get theirs, in the order of preference.
 //
 // The first ones are arbitrary parts of the space for private networks. A common choice like 10.0.0.0/24 is free now in
-// many cases, but will be in use as soon as a VPN is connected. The last one for IPv4 is reserved for benchmarks. It
-// helps if somebody has routes for all private networks, as it is usual in a company.
+// many cases, but will be in use as soon as a VPN is connected. The last ones are reserved for benchmarks. They help if
+// somebody has routes for all private networks, as it is usual in a company.
 var spaces = map[Version]struct {
 	bits   int // length of the prefix of a link
 	blocks []netip.Prefix
@@ -115,7 +115,9 @@ var spaces = map[Version]struct {
 		netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16"),
 		netip.MustParsePrefix("198.18.0.0/15"),
 	}},
-	IPv6: {64, []netip.Prefix{netip.MustParsePrefix("fd70:616c:6c69::/48"), netip.MustParsePrefix("fd00::/8")}},
+	IPv6: {64, []netip.Prefix{
+		netip.MustParsePrefix("fd70:616c:6c69::/48"), netip.MustParsePrefix("fd00::/8"), netip.MustParsePrefix("2001:2::/48"),
+	}},
 }
 
 // Pool chooses networks for the links of a session that are not in use yet. It must not be used concurrently.
@@ -123,12 +125,23 @@ type Pool struct {
 	used []netip.Prefix
 }
 
+// shortestPrefix is the shortest prefix of a network that counts as in use. Shorter ones are default routes in disguise. For
+// example, VPN clients often use 0.0.0.0/1 and 128.0.0.0/1.
+const shortestPrefix = 8
+
 // NewPool returns a pool that avoids the given networks. They should contain the addresses that the hops need, such as
 // those of proxies and DNS servers. A [Host] adds the networks of the host.
-func NewPool(used ...netip.Prefix) *Pool { return &Pool{used} }
+func NewPool(used ...netip.Prefix) *Pool {
+	p := new(Pool)
+	p.Avoid(used...)
+	return p
+}
 
-// Avoid makes the pool avoid further networks.
-func (p *Pool) Avoid(networks ...netip.Prefix) { p.used = append(p.used, networks...) }
+// Avoid makes the pool avoid further networks, except for those that are too large or not valid.
+func (p *Pool) Avoid(networks ...netip.Prefix) {
+	relevant := slices.DeleteFunc(slices.Clone(networks), func(network netip.Prefix) bool { return network.Bits() < shortestPrefix })
+	p.used = append(p.used, netaddr.Minimize(relevant)...)
+}
 
 // AvoidUsed makes the pool avoid the networks that are in use in the network namespace of the calling thread.
 func (p *Pool) AvoidUsed() error {
@@ -173,11 +186,8 @@ func (p *Pool) TakeAll(versions []Version) ([]netip.Prefix, error) {
 	return networks, nil
 }
 
-// shortestPrefix is the shortest prefix of a route that says that a network is in use. Shorter ones are default routes in
-// disguise. For example, VPN clients often use 0.0.0.0/1 and 128.0.0.0/1.
-const shortestPrefix = 8
-
-// usedNetworks returns the networks for which the network namespace of the calling thread has an address or a route.
+// usedNetworks returns the networks for which the network namespace of the calling thread has an address or a route. The
+// network of a default route can be invalid.
 func usedNetworks(handle *netlink.Handle) ([]netip.Prefix, error) {
 	var networks []netip.Prefix
 	addresses, err := consistently(func() ([]netlink.Addr, error) { return handle.AddrList(nil, netlink.FAMILY_ALL) })
@@ -193,12 +203,10 @@ func usedNetworks(handle *netlink.Handle) ([]netip.Prefix, error) {
 			return nil, err
 		}
 		for _, route := range routes {
-			if network := prefixOf(route.Dst); network.Bits() >= shortestPrefix {
-				networks = append(networks, network)
-			}
+			networks = append(networks, prefixOf(route.Dst))
 		}
 	}
-	return netaddr.Minimize(networks), nil
+	return networks, nil
 }
 
 // listRoutes returns the routes in a table, or in all tables if it is [unix.RT_TABLE_UNSPEC].

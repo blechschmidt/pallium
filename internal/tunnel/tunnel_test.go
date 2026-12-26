@@ -1,11 +1,49 @@
 package tunnel
 
 import (
+	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/blechschmidt/pallium/internal/hops"
 	"github.com/blechschmidt/pallium/internal/network"
 )
+
+func TestReserved(t *testing.T) {
+	directory := t.TempDir()
+	path := func(name, content string) string {
+		path := filepath.Join(directory, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	const key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE="
+	wireGuard := "[Interface]\nPrivateKey = " + key + "\nAddress = 10.1.2.3/24, fd01::3\nDNS = 10.1.9.9\n" +
+		"[Peer]\nPublicKey = " + key + "\nAllowedIPs = 0.0.0.0/0, fd00::1/8\nEndpoint = 172.16.0.1:51820\n" +
+		"[Peer]\nPublicKey = " + key + "\nAllowedIPs = 10.9.0.0/16\nEndpoint = vpn.example.org:51820\n"
+	openVPN := "client\nremote 10.0.0.1\n<connection>\nremote fd00::1 1194 udp\n</connection>\nremote vpn.example.org\nroute 10.2.0.0 255.255.0.0\n"
+	for name, test := range map[string]struct {
+		hop  hops.Hop
+		want string
+	}{
+		"WireGuard": {&hops.WireGuard{Config: path("wg0.conf", wireGuard)},
+			"[10.1.2.0/24 fd01::3/128 10.1.9.9/32 0.0.0.0/0 fd00::/8 172.16.0.1/32 10.9.0.0/16]"},
+		"invalid WireGuard":  {&hops.WireGuard{Config: path("invalid.conf", "[Interface]")}, "[]"},
+		"missing WireGuard":  {&hops.WireGuard{Config: directory + "/missing"}, "[]"},
+		"OpenVPN":            {&hops.OpenVPN{Config: path("client.ovpn", openVPN)}, "[10.0.0.1/32 fd00::1/128]"},
+		"missing OpenVPN":    {&hops.OpenVPN{Config: directory + "/missing"}, "[]"},
+		"Tor":                {&hops.Tor{}, "[10.123.0.0/16]"},
+		"Tor without onions": {&hops.Tor{DisableOnionSupport: true}, "[]"},
+		"dummy":              {&hops.Dummy{}, "[]"},
+	} {
+		if got := fmt.Sprint(Reserved(test.hop)); got != test.want {
+			t.Errorf("%s: got the networks %s, want %s", name, got, test.want)
+		}
+	}
+}
 
 func TestFindServer(t *testing.T) {
 	ip4, ip6 := []network.Version{network.IPv4}, []network.Version{network.IPv6}

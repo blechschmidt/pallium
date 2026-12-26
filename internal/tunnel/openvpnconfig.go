@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"iter"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -80,6 +81,19 @@ func requiresUDP(content string) bool {
 		}
 	}
 	return true
+}
+
+// openVPNServers returns the addresses of the servers in a configuration file, as far as they are not names.
+func openVPNServers(content string) []netip.Prefix {
+	var servers []netip.Prefix
+	for option := range openVPNOptions(strings.SplitAfter(content, "\n")) {
+		if option.words[0] == "remote" && len(option.words) > 1 {
+			if address, err := netip.ParseAddr(option.words[1]); err == nil {
+				servers = append(servers, netip.PrefixFrom(address, address.BitLen()))
+			}
+		}
+	}
+	return servers
 }
 
 // openVPNOptions returns the options in the lines of a configuration file, including those that only apply to one of several

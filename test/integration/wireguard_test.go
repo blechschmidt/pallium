@@ -2,6 +2,7 @@ package integration
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"strings"
@@ -87,23 +88,30 @@ func testWireGuard(t *testing.T, c palliumClient) {
 		s.last(t).expectSeenAs(t, public4, server.IPv4)
 		s.end()
 
-		// The provider of the client must not get to know the name of the second server.
+		// The provider of the client must not get to know the name of the second server. Of several DNS servers, only the first one
+		// is asked, unless it does not answer. The search domains of the client are not their business either.
 		c.expectRestored(t)
+		c.shell(t, "cp -p /etc/resolv.conf /etc/resolv.conf.saved; echo search corp.test >> /etc/resolv.conf")
+		defer c.shell(t, "mv /etc/resolv.conf.saved /etc/resolv.conf")
 		before := len(c.lab.DNS.Queries())
 		capture := c.lab.Capture(t)
-		socks := socksHop(c.lab, c.lab.SOCKS.IPv4).with("dns", []string{public4})
+		socks := socksHop(c.lab, c.lab.SOCKS.IPv4).with("dns", []string{public4, public6})
 		s = c.start(t, chainOf(socks, named).String())
 		s.last(t).expectSeenAs(t, public6, server.IPv6)
 		s.end()
+		missing := c.wireGuardHop(t, withSetting(t, complete, "Endpoint", "missing.test:51820"))
+		c.pallium(t, "run", newProfile(t, chainOf(socks, missing).String())).expect(t, 1, "",
+			"Error: cannot set up hop 1 (wireguard): cannot look up the name missing.test: no such host\n")
 		capture.CheckLeaks(t, c.lab.SOCKS.IPv4)
-		queries := c.lab.DNS.Queries()[before:]
-		for _, query := range queries {
-			if query.Name != "wireguard.test" || query.Server.String() != public4 || !c.lab.SOCKS.Contains(query.Client.Addr().String()) {
+		asked := make(map[string]bool)
+		for _, query := range c.lab.DNS.Queries()[before:] {
+			asked[query.Name] = true
+			if query.Server.String() != public4 || !c.lab.SOCKS.Contains(query.Client.Addr().String()) {
 				t.Errorf("unexpected query: %v", query)
 			}
 		}
-		if len(queries) == 0 {
-			t.Error("nobody has asked for the name")
+		if want := map[string]bool{"wireguard.test": true, "missing.test": true}; !maps.Equal(asked, want) {
+			t.Errorf("got queries for the names %v, want %v", asked, want)
 		}
 	})
 
@@ -149,6 +157,28 @@ func testWireGuard(t *testing.T, c palliumClient) {
 			s.last(t).expectSeenAs(t, address, want)
 		}
 		s.exec(t, 1, `getent hosts "$1"`, services.WebName) // The DNS servers of the host still work.
+	})
+	t.Run("private_networks", func(t *testing.T) {
+		// All private networks are behind the tunnel, as it is usual in a company. The session has a DNS server of its own in front
+		// of the tunnel, whose address must be in none of them.
+		all := "10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fd00::/8, " + some
+		dummy := object{"type": "dummy", "dns": []string{"tcp://" + public4}}
+		network := chainOf(dummy, c.wireGuardHop(t, withSetting(t, minimal, "AllowedIPs", all))).with("kill_switch", false)
+		s := c.start(t, network.String())
+		s.last(t).expectSeenAs(t, reserved4, server.IPv4)
+		s.last(t).expectSeenAs(t, reserved6, server.IPv6)
+		s.last(t).expectSeenAs(t, public6, client.IPv6)
+		before := len(c.lab.DNS.Queries())
+		s.exec(t, 2, `getent hosts "$1"`, services.WebName)
+		queries := c.lab.DNS.Queries()[before:]
+		for _, query := range queries {
+			if query.Protocol != "tcp" || query.Server.String() != public4 || !client.Contains(query.Client.Addr().String()) {
+				t.Errorf("unexpected query: %v", query)
+			}
+		}
+		if len(queries) == 0 {
+			t.Error("the DNS server has not got any query")
+		}
 	})
 	t.Run("only_ipv4", func(t *testing.T) {
 		// The configuration contains routes for IPv6, but no address. The IPv6 address of the user must remain secret.
@@ -250,6 +280,8 @@ func testWireGuard(t *testing.T, c palliumClient) {
 				": line 2: PrivateKey: the key does not consist of 32 bytes in base64"},
 			{chainOf(c.wireGuardHop(t, withSetting(t, complete, "Endpoint", "missing.test:51820"))), prefix + "cannot look up the name missing.test: no such host"},
 			{chainOf(http, hop), "cannot set up hop 1 (wireguard): WireGuard requires UDP, which the previous hops do not support"},
+			{chainOf(c.wireGuardHop(t, withSetting(t, complete, "Address", strings.Join(addresses, ", ")+"\nMTU = 1279"))),
+				prefix + "the MTU in the configuration of WireGuard is 1279, but IPv6 requires at least 1280"},
 			{chainOf(c.wireGuardHop(t, withSetting(t, withSetting(t, complete, "Address", addresses[0]), "AllowedIPs", "::/0"))),
 				prefix + "the settings AllowedIPs and Address in the configuration of WireGuard have no IP version in common"},
 		} {

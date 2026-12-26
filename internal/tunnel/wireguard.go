@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"slices"
@@ -47,6 +48,9 @@ func (c Config) startWireGuard(ctx context.Context, hop *hops.WireGuard) (*Tunne
 		if slices.Contains(c.Versions, network.VersionOf(address.Addr())) {
 			device.Addresses = append(device.Addresses, address.Addr())
 		}
+	}
+	if device.MTU < minimumMTU && slices.ContainsFunc(device.Addresses, netip.Addr.Is6) {
+		return nil, fmt.Errorf("the MTU in the configuration of WireGuard is %d, but IPv6 requires at least %d", device.MTU, minimumMTU)
 	}
 	destinations := routesBehind(file.Peers, device.Addresses)
 	if len(destinations) == 0 {
