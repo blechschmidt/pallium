@@ -62,13 +62,13 @@
   {
     "name": "network-root",
     "description": "Firewall rules, links between namespaces, packet captures, DHCP, port forwarding, and what a session changes on the host, as root",
-    "tests": "^(TestNftRules|TestCapture|TestConnect|TestHasDefaultRoute|TestDHCP|TestNetworkSetup|TestHostConfigurations|TestPortForwarding)$",
+    "tests": "^(TestNftRules|TestCapture|TestConnect|TestKeepRoutes|TestHasDefaultRoute|TestDHCP|TestNetworkSetup|TestHostConfigurations|TestPortForwarding)$",
     "user": "root"
   },
   {
     "name": "network-user",
     "description": "Firewall rules, links between namespaces, packet captures and port forwarding, without root privileges",
-    "tests": "^(TestNftRules|TestCapture|TestConnect|TestHasDefaultRoute|TestPortForwarding)$",
+    "tests": "^(TestNftRules|TestCapture|TestConnect|TestKeepRoutes|TestHasDefaultRoute|TestPortForwarding)$",
     "user": "tester"
   },
   {

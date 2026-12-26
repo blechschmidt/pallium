@@ -550,16 +550,12 @@ table ip filter`; out != want {
 	})
 }
 
-// TestConnect connects sets with each other. This is also possible without root privileges on the host.
-func TestConnect(t *testing.T) {
-	if !asSupervisor(t) {
-		return
-	}
-	first, second := createSet(t, netns.Config{}), createSet(t, netns.Config{})
-	uplink(t, inSet(first), "eth0", 100, "203.0.113.", "2001:db8:203::")
+// linkSets connects two sets with a link, which the inner one uses for all traffic.
+func linkSets(t *testing.T, outer, inner *netns.Namespace, networks ...string) network.Link {
+	t.Helper()
 	link := network.Link{
-		Outer: network.End{Space: first, Name: "next"}, Inner: network.End{Space: second, Name: "previous"},
-		Networks: prefixes("10.112.108.0/28", "fd70:616c:6c69::/64"),
+		Outer: network.End{Space: outer, Name: "next"}, Inner: network.End{Space: inner, Name: "previous"},
+		Networks: prefixes(networks...),
 	}
 	if err := network.Connect(link, network.Filter{}); err != nil {
 		t.Fatal(err)
@@ -567,6 +563,17 @@ func TestConnect(t *testing.T) {
 	if err := link.AddRoutes(defaultRoutes(bothVersions)...); err != nil {
 		t.Fatal(err)
 	}
+	return link
+}
+
+// TestConnect connects sets with each other. This is also possible without root privileges on the host.
+func TestConnect(t *testing.T) {
+	if !asSupervisor(t) {
+		return
+	}
+	first, second := createSet(t, netns.Config{}), createSet(t, netns.Config{})
+	uplink(t, inSet(first), "eth0", 100, "203.0.113.", "2001:db8:203::")
+	link := linkSets(t, first, second, "10.112.108.0/28", "fd70:616c:6c69::/64")
 	last := inSet(second)
 	last.expectSeenAs(t, public4, netip.MustParseAddr("203.0.113.2"))
 	last.expectSeenAs(t, public6, netip.MustParseAddr("2001:db8:203::2"))
@@ -582,6 +589,52 @@ func TestConnect(t *testing.T) {
 		if err := network.Connect(link, network.Filter{}); err == nil || err.Error() != test.want {
 			t.Errorf("got the error %v, want %s", err, test.want)
 		}
+	}
+}
+
+// TestKeepRoutes checks which packets still use a link after a program, such as a VPN client, has added other routes.
+func TestKeepRoutes(t *testing.T) {
+	if !asSupervisor(t) {
+		return
+	}
+	first, second, third := createSet(t, netns.Config{}), createSet(t, netns.Config{}), createSet(t, netns.Config{})
+	middle, last := inSet(second), inSet(third)
+	// With this value, the kernel discards packets that arrive on another interface than it would use for an answer.
+	middle.shell(t, "sysctl -qw net.ipv4.conf.all.rp_filter=1 net.ipv4.conf.default.rp_filter=1")
+	internet := uplink(t, inSet(first), "eth0", 100, "203.0.113.", "2001:db8:203::")
+	link := linkSets(t, first, second, "10.112.108.0/28", "fd70:616c:6c69::/64")
+
+	const server4, server6 = "192.0.2.1", "2001:db8:192::1"
+	if err := link.KeepRoutes(netip.MustParseAddr(server4), netip.MustParseAddr(server6)); err != nil {
+		t.Fatal(err)
+	}
+	vpn := uplink(t, middle, "vpn", 100, "198.51.100.", "2001:db8:198::")
+	middle.shell(t, `ip -4 route add 0.0.0.0/1 via 198.51.100.1; ip -4 route add 128.0.0.0/1 via 198.51.100.1
+		ip -6 route add 2000::/3 via 2001:db8:198::1`)
+	// Both ways lead to servers with the same addresses. The address that they see tells which one a packet has taken.
+	for _, h := range []host{internet, vpn} {
+		h.shell(t, "ip address add "+server4+" dev lo; ip address add "+server6+" dev lo")
+	}
+	linkSets(t, second, third, "10.112.108.16/28", "fd70:616c:6c69:1::/64")
+
+	const link4, link6, vpn4, vpn6 = "203.0.113.2", "2001:db8:203::2", "198.51.100.2", "2001:db8:198::2"
+	for _, test := range []struct {
+		name             string
+		from             host
+		server4, server6 string
+		want4, want6     string
+		options          []option
+	}{
+		{"marked", middle, public4, public6, link4, link6, []option{withMark(network.BypassMark)}},
+		{"server", middle, server4, server6, link4, link6, nil},
+		{"others", middle, public4, public6, vpn4, vpn6, nil},
+		{"forwarded_to_server", last, server4, server6, vpn4, vpn6, nil},
+		{"forwarded", last, public4, public6, vpn4, vpn6, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			test.from.expectSeenAs(t, test.server4, netip.MustParseAddr(test.want4), test.options...)
+			test.from.expectSeenAs(t, test.server6, netip.MustParseAddr(test.want6), test.options...)
+		})
 	}
 }
 
