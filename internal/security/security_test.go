@@ -110,3 +110,38 @@ func TestLeastPrivilegedUser(t *testing.T) {
 		t.Errorf("got the privileged user %+v", got)
 	}
 }
+
+func TestTemporaryUser(t *testing.T) {
+	const number = lastTemporaryID - firstTemporaryID + 1
+	for name, test := range map[string]struct {
+		start int
+		used  func(int) bool
+		want  User
+	}{
+		"first":      {0, func(int) bool { return false }, User{61184, 61184}},
+		"last":       {number - 1, func(int) bool { return false }, User{65519, 65519}},
+		"next":       {100, func(id int) bool { return id == 61284 || id == 61285 }, User{61286, 61286}},
+		"from start": {number - 1, func(id int) bool { return id == 65519 || id == 61184 }, User{61185, 61185}},
+		"only one":   {5, func(id int) bool { return id != 61188 }, User{61188, 61188}},
+		"none":       {5, func(int) bool { return true }, LeastPrivilegedUser()},
+	} {
+		if got := temporaryUser(test.start, test.used); got != test.want {
+			t.Errorf("%s: got %+v, want %+v", name, got, test.want)
+		}
+	}
+
+	if !runningUsers()[os.Getuid()] {
+		t.Error("The user of this process seems to have no process.")
+	}
+	different := make(map[User]bool)
+	for range 10 {
+		got := TemporaryUser()
+		if got.UID < 61184 || got.UID > 65519 || got.GID != got.UID {
+			t.Errorf("got %+v", got)
+		}
+		different[got] = true
+	}
+	if len(different) == 1 {
+		t.Error("The user is always the same.")
+	}
+}

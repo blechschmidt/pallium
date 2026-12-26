@@ -548,8 +548,10 @@ The network stack for a proxy has some differences to that for the host:
 
 A profile can select the program tun2socks for the same purpose. It gets its configuration as a file in memory, because
 other users could read its arguments. Everything that it writes goes through pallium, which removes the username and the
-password. With root privileges, the program runs as `nobody` as well, and may open its network interface, but not create
-others. At the end, pallium waits until it has nothing left to do.
+password. With root privileges, the program may open its network interface, but not create others. In contrast to the
+network stack, it does not protect its memory and its files from other programs of the same user. It is therefore not
+`nobody`, but gets a user ID that nothing else has, from the range that systemd uses for this purpose. At the end,
+pallium waits until the program has nothing left to do.
 
 ### Programs that are a proxy
 

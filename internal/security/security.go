@@ -5,14 +5,21 @@ import (
 	"fmt"
 	"io/fs"
 	"math"
+	"math/rand/v2"
 	"os"
 	"os/user"
 	"strconv"
 	"syscall"
 )
 
-// unknownNobody is used as the user and group ID of nobody if the system does not have such a user.
-const unknownNobody = 0xffff
+const (
+	// unknownNobody is used as the user and group ID of nobody if the system does not have such a user.
+	unknownNobody = 0xffff
+
+	// systemd gives IDs from this range to services for as long as they run. No user should have one of them permanently.
+	firstTemporaryID = 61184
+	lastTemporaryID  = 65519
+)
 
 // User identifies a user and their primary group.
 type User struct {
@@ -75,7 +82,8 @@ func realUser(uid, gid int, lookupEnv func(string) (string, bool)) (User, error)
 	return result, nil
 }
 
-// LeastPrivilegedUser returns the user nobody, who runs programs that do not need any privileges.
+// LeastPrivilegedUser returns the user nobody, who runs programs that do not need any privileges. Other programs of the
+// system can run as this user as well, so the program must protect its secrets from them. See also TemporaryUser.
 func LeastPrivilegedUser() User {
 	return leastPrivilegedUser(user.Lookup)
 }
@@ -89,4 +97,42 @@ func leastPrivilegedUser(lookup func(string) (*user.User, error)) User {
 		}
 	}
 	return User{UID: unknownNobody, GID: unknownNobody}
+}
+
+// TemporaryUser returns a user for a single program that does not need any privileges, but has secrets and does not protect
+// them. Nothing else runs as this user. Otherwise, it could read the secrets, for example from the files of the program in
+// /proc. The user has no name.
+func TemporaryUser() User {
+	running := runningUsers()
+	return temporaryUser(rand.IntN(lastTemporaryID-firstTemporaryID+1), func(id int) bool {
+		_, userErr := user.LookupId(strconv.Itoa(id))
+		_, groupErr := user.LookupGroupId(strconv.Itoa(id))
+		return running[id] || userErr == nil || groupErr == nil
+	})
+}
+
+// runningUsers returns the IDs of all users who have a process.
+func runningUsers() map[int]bool {
+	result := make(map[int]bool)
+	entries, err := os.ReadDir("/proc") // contains a directory for every process, which belongs to its user
+	if err != nil {
+		return result
+	}
+	for _, entry := range entries {
+		if info, err := entry.Info(); err == nil { // A process can end at any time.
+			result[int(info.Sys().(*syscall.Stat_t).Uid)] = true
+		}
+	}
+	return result
+}
+
+// temporaryUser returns the first user that is not used, starting with the given one of the range.
+func temporaryUser(start int, isUsed func(id int) bool) User {
+	const number = lastTemporaryID - firstTemporaryID + 1
+	for i := range number {
+		if id := firstTemporaryID + (start+i)%number; !isUsed(id) {
+			return User{UID: id, GID: id}
+		}
+	}
+	return LeastPrivilegedUser()
 }

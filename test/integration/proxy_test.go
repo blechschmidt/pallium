@@ -263,10 +263,7 @@ func (c palliumClient) testTun2socks(t *testing.T, hop object, login services.Cr
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner := security.LeastPrivilegedUser().UID
-	if c.account != nil {
-		owner = int(lookupTester(t).Uid)
-	} else {
+	if c.account == nil {
 		// The program can be in a directory that only root can use, although it runs as another user.
 		private := filepath.Join(t.TempDir(), "private")
 		if err := os.Mkdir(private, 0o700); err != nil {
@@ -289,9 +286,12 @@ func (c palliumClient) testTun2socks(t *testing.T, hop object, login services.Cr
 	if err != nil || !strings.HasPrefix(string(arguments), path+"\x00") {
 		t.Errorf("the arguments of the program are %q (%v)", arguments, err)
 	}
-	status, err := os.ReadFile(directory + "/status")
-	if err != nil || !strings.Contains(string(status), fmt.Sprintf("\nUid:\t%d\t", owner)) {
-		t.Errorf("the program does not run as the user %d (%v):\n%s", owner, err, status)
+	c.expectOwnUser(t, relay)
+	if c.account == nil { // Nobody else can use the interface.
+		owner := fmt.Sprintf(" persist on user %d ", ownerOf(t, relay))
+		if out := s.exec(t, 0, "ip -details link show tun0"); !strings.Contains(out, owner) {
+			t.Errorf("got the interface %q, want%s", out, owner)
+		}
 	}
 	expectSecret(t, login.Password, c.sessions(t))
 	kill(t, relay, syscall.SIGKILL)
@@ -320,13 +320,48 @@ func (c palliumClient) testTun2socks(t *testing.T, hop object, login services.Cr
 	}
 	s.end()
 
-	// The error contains the reason.
+	// The error contains the reason, but no password, even if the program shows its configuration.
 	program := filepath.Join(sharedDir(t), "tun2socks")
-	writeFile(t, program, "#!/bin/sh\necho the reason >&2; exit 3\n")
+	writeFile(t, program, "#!/bin/sh\necho the reason >&2; grep proxy \"$2\" >&2; exit 3\n")
 	c.shell(t, "chmod 755 "+program)
 	profile := object{"network": chainOf(hop.with("tun2socks_path", program).with("quiet", true))}
-	c.pallium(t, "exec", "--one-shot", profile.String(), "true").expect(t, 1, "",
-		fmt.Sprintf("Error: cannot set up hop 0 (%s): tun2socks has ended: exit status 3\nthe reason\n", hop["type"]))
+	scheme := map[any]string{"socks": "socks5", "http": "http"}[hop["type"]]
+	c.pallium(t, "exec", "--one-shot", profile.String(), "true").expect(t, 1, "", fmt.Sprintf("Error: cannot set up hop 0 (%s): "+
+		"tun2socks has ended: exit status 3\nthe reason\nproxy: \"%s://%s\"\n", hop["type"], scheme, hop["address"]))
+}
+
+// ownerOf returns the ID of the user who runs a process.
+func ownerOf(t *testing.T, pid int) int {
+	t.Helper()
+	info, err := os.Stat(fmt.Sprintf("/proc/%d", pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return int(info.Sys().(*syscall.Stat_t).Uid)
+}
+
+// expectOwnUser checks that a process does not have root privileges. If pallium has them, it also checks that no other user can
+// see the files and the environment of the process, not even nobody, who runs other programs as well.
+func (c palliumClient) expectOwnUser(t *testing.T, pid int) {
+	t.Helper()
+	uid := ownerOf(t, pid)
+	if c.account != nil {
+		if tester := int(lookupTester(t).Uid); uid != tester {
+			t.Errorf("the process belongs to the user %d instead of %d", uid, tester)
+		}
+		return
+	}
+	nobody := security.LeastPrivilegedUser().UID
+	if uid == 0 || uid == nobody {
+		t.Errorf("the process belongs to the user %d", uid)
+	}
+	for user, want := range map[int]bool{nobody: false, uid: true} {
+		out, err := c.lab.Client.Command(t.Context(), "setpriv", "--reuid", strconv.Itoa(user), "--regid", strconv.Itoa(user), "--clear-groups",
+			"sh", "-c", `cat "$1/environ" "$1/fd/3"`, "sh", fmt.Sprintf("/proc/%d", pid)).CombinedOutput()
+		if got := err == nil; got != want {
+			t.Errorf("the user %d can read the files of the process: %v (%s)", user, got, out)
+		}
+	}
 }
 
 // testEnd checks that a hop passes on what programs send immediately before the end of the session. The receiver is the

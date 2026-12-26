@@ -109,8 +109,20 @@ func nobody() account {
 	user := security.LeastPrivilegedUser()
 	return account{
 		user: &netns.User{UID: user.UID, GID: user.GID},
-		env:  setVariables(os.Environ(), "HOME=/nonexistent", "USER=nobody", "LOGNAME=nobody"),
+		env:  append(homelessEnvironment(), "USER=nobody", "LOGNAME=nobody"),
 	}
+}
+
+// homelessEnvironment returns the environment for a user without a home directory and without privileges. It lacks most
+// variables of root, because they can contain secrets.
+func homelessEnvironment() []string {
+	result := []string{"HOME=/nonexistent"}
+	for _, name := range []string{"PATH", "LD_LIBRARY_PATH", "TZ"} {
+		if value, ok := os.LookupEnv(name); ok {
+			result = append(result, name+"="+value)
+		}
+	}
+	return result
 }
 
 // accountOf returns another user of the system. This requires root privileges.

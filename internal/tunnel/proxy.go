@@ -47,10 +47,12 @@ func (c Config) startProxy(
 	}
 	link := network.Link{Inner: network.End{Space: c.Set, Name: t.Device}, Networks: networks}
 	settings := network.Device{End: link.Inner, MTU: t.MTU, Addresses: link.InnerAddresses()}
+	var user *security.User
 	if program != "" {
 		t.MTU, settings.MTU, settings.Persistent = tun2socksMTU, tun2socksMTU, true
 		if c.Root {
-			settings.Owner = security.LeastPrivilegedUser().UID
+			user = new(security.TemporaryUser())
+			settings.Owner = user.UID
 		}
 	}
 	device, err := settings.Create()
@@ -67,7 +69,7 @@ func (c Config) startProxy(
 	}
 	if program != "" {
 		device.Close() // Only one program can use it.
-		relay, err = c.startTun2socks(ctx, program, link.Inner, server, cleanup)
+		relay, err = c.startTun2socks(ctx, program, user, link.Inner, server, cleanup)
 	} else {
 		relay, err = netstack.Start(ctx, device, netstack.Config{
 			Addresses: link.OuterAddresses(), MTU: uint32(t.MTU), Proxy: &server,

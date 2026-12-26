@@ -24,15 +24,15 @@ func TestTun2socksCommand(t *testing.T) {
 	}
 
 	t.Run("path", func(t *testing.T) {
-		cmd, err := Config{}.tun2socksCommand(program, "tun0", server)
+		cmd, err := tun2socksCommand(program, "tun0", server, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if want := []string{program, "--config", "/proc/self/fd/3"}; cmd.Path != program || !slices.Equal(cmd.Args, want) {
 			t.Errorf("got the program %s with the arguments %q, want %q", cmd.Path, cmd.Args, want)
 		}
-		if cmd.SysProcAttr != nil {
-			t.Errorf("got the attributes %+v, although the program must run as the user", cmd.SysProcAttr)
+		if cmd.SysProcAttr != nil || cmd.Env != nil {
+			t.Errorf("got the attributes %+v and the environment %q, want those of the current user", cmd.SysProcAttr, cmd.Env)
 		}
 	})
 	t.Run("configuration", func(t *testing.T) {
@@ -45,7 +45,7 @@ func TestTun2socksCommand(t *testing.T) {
 				Protocol: proxy.HTTP, Address: netip.MustParseAddrPort("[2001:db8::1]:3128"),
 			},
 		} {
-			cmd, err := Config{}.tun2socksCommand(program, "tun0", server)
+			cmd, err := tun2socksCommand(program, "tun0", server, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -55,8 +55,9 @@ func TestTun2socksCommand(t *testing.T) {
 			}
 		}
 	})
-	t.Run("root", func(t *testing.T) {
-		nobody := security.LeastPrivilegedUser()
+	t.Run("user", func(t *testing.T) {
+		t.Setenv("ROOT_TOKEN", "secret")
+		user := security.User{UID: 61184, GID: 61185}
 		for name, test := range map[string]struct {
 			mode os.FileMode // of the directory
 			want string
@@ -71,19 +72,22 @@ func TestTun2socksCommand(t *testing.T) {
 			}
 			want := test.want
 			if want == "" {
-				if want = path; !mayExecute(filepath.Dir(directory), netns.User{UID: nobody.UID, GID: nobody.GID}) {
+				if want = path; !mayExecute(filepath.Dir(directory), netns.User{UID: user.UID, GID: user.GID}) {
 					continue // The directory for temporary files is private.
 				}
 			}
-			cmd, err := Config{Root: true}.tun2socksCommand(path, "tun0", server)
+			cmd, err := tun2socksCommand(path, "tun0", server, &user)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if cmd.Path != want || cmd.Args[0] != path {
 				t.Errorf("%s: got the program %s with the arguments %q, want %s", name, cmd.Path, cmd.Args, want)
 			}
-			if user := cmd.SysProcAttr.Credential; int(user.Uid) != nobody.UID || int(user.Gid) != nobody.GID || len(user.Groups) > 0 {
-				t.Errorf("%s: got the user %+v, want %+v", name, user, nobody)
+			if got := cmd.SysProcAttr.Credential; got.Uid != 61184 || got.Gid != 61185 || len(got.Groups) > 0 {
+				t.Errorf("%s: got the user %+v, want %+v", name, got, user)
+			}
+			if !slices.Contains(cmd.Env, "PATH="+os.Getenv("PATH")) || strings.Contains(strings.Join(cmd.Env, "\n"), "secret") {
+				t.Errorf("%s: got the environment %q", name, cmd.Env)
 			}
 		}
 	})

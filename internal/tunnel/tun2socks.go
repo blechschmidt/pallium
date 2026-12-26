@@ -41,22 +41,22 @@ const (
 	stopGrace = 2 * time.Second
 )
 
-// tun2socksCommand returns the command for the program with the given path. The caller closes the files of the command
-// after its start.
+// tun2socksCommand returns the command for the program with the given path. If the user is nil, this is the current one.
+// The caller closes the files of the command after its start.
 //
 // The username and the password of the proxy must not be part of the arguments, because all users of the host can read
 // them. Therefore, the program gets a configuration file that exists only in memory.
-func (c Config) tun2socksCommand(path, device string, server proxy.Server) (_ *exec.Cmd, err error) {
+func tun2socksCommand(path, device string, server proxy.Server, user *security.User) (_ *exec.Cmd, err error) {
 	config, err := sysutil.MemoryFile(tun2socks, tun2socksConfig(device, server))
 	if err != nil {
 		return nil, err
 	}
 	cmd := exec.Command(path, "--config", fmt.Sprintf("/proc/self/fd/%d", configFD))
 	cmd.Dir, cmd.ExtraFiles = "/", []*os.File{config}
-	if !c.Root {
+	if user == nil {
 		return cmd, nil
 	}
-	user := security.LeastPrivilegedUser()
+	cmd.Env = homelessEnvironment()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(user.UID), Gid: uint32(user.GID)}}
 	if !mayExecute(path, netns.User{UID: user.UID, GID: user.GID}) { // for example because it is in a private directory
 		program, err := os.OpenFile(path, unix.O_PATH, 0)
@@ -84,16 +84,17 @@ func tun2socksConfig(device string, server proxy.Server) string {
 }
 
 // startTun2socks starts the program with the given name or path, which sends everything from a persistent TUN device to a
-// proxy, and waits until it is ready. The device disappears together with the program.
+// proxy, and waits until it is ready. The device disappears together with the program. If the user is nil, this is the
+// current one.
 func (c Config) startTun2socks(
-	ctx context.Context, name string, device network.End, server proxy.Server, cleanup *sysutil.Cleanup,
+	ctx context.Context, name string, user *security.User, device network.End, server proxy.Server, cleanup *sysutil.Cleanup,
 ) (*sysutil.Program, error) {
 	path, err := sysutil.LookupTool(name, nil)
 	if err != nil {
 		return nil, err
 	}
 	slog.Debug("the hop uses an external program for its proxy", "hop", c.Index, "program", path)
-	cmd, err := c.tun2socksCommand(path, device.Name, server)
+	cmd, err := tun2socksCommand(path, device.Name, server, user)
 	if err != nil {
 		return nil, err
 	}

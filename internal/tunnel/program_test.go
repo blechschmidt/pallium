@@ -77,6 +77,24 @@ func TestMayExecute(t *testing.T) {
 	}
 }
 
+func TestNobody(t *testing.T) {
+	t.Setenv("PATH", "/some/path")
+	t.Setenv("HOME", "/root")
+	t.Setenv("USER", "root")
+	t.Setenv("ROOT_TOKEN", "secret")
+	t.Setenv("LD_LIBRARY_PATH", "")
+	t.Setenv("TZ", "UTC")
+	os.Unsetenv("LD_LIBRARY_PATH")
+	want := []string{"HOME=/nonexistent", "PATH=/some/path", "TZ=UTC", "USER=nobody", "LOGNAME=nobody"}
+	got := nobody()
+	if !slices.Equal(got.env, want) {
+		t.Errorf("got the environment %q, want %q", got.env, want)
+	}
+	if user := security.LeastPrivilegedUser(); got.user.UID != user.UID || got.user.GID != user.GID || len(got.user.Groups) > 0 {
+		t.Errorf("got the user %+v, want %+v", got.user, user)
+	}
+}
+
 func TestSetVariables(t *testing.T) {
 	env := []string{"A=1", "AB=2", "A=3", "B=4"}
 	got := setVariables(env, "A=new", "C=x=y")
