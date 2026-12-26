@@ -57,6 +57,9 @@ type Tunnel struct {
 	NoUDP bool
 	// DNS contains the servers that the next hop uses by default.
 	DNS []netip.Addr
+	// Resolver takes the place of these servers if it is valid. Only the programs of the hop can reach it, so there has to be
+	// a relay. As the hop does not support UDP, it should also answer the queries that programs send to other servers.
+	Resolver netip.AddrPort
 	// Relays pass on the data of the next hop.
 	Relays []network.Relay
 }
@@ -64,14 +67,23 @@ type Tunnel struct {
 // Supports says whether Start can run a hop.
 func Supports(hop hops.Hop) bool {
 	switch hop.(type) {
-	case *hops.Dummy, *hops.SOCKS, *hops.HTTP, *hops.SSH:
+	case *hops.Dummy, *hops.SOCKS, *hops.HTTP, *hops.SSH, *hops.Tor:
 		return true
 	}
 	return false
 }
 
 // Programs returns the names of the external programs that hops use. Which ones are necessary depends on the profile.
-func Programs() []string { return []string{ssh, tun2socks} }
+func Programs() []string { return []string{ssh, tor, tun2socks} }
+
+// Reserved returns the networks behind the tunnel of a hop in which addresses have a special meaning. No link of the session
+// must use them.
+func Reserved(hop hops.Hop) []netip.Prefix {
+	if hop, ok := hop.(*hops.Tor); ok && !hop.DisableOnionSupport {
+		return []netip.Prefix{onionNetwork}
+	}
+	return nil
+}
 
 // Start starts a hop. If the result is nil, there is no tunnel, because the hop only forwards traffic to the previous
 // one. The pool provides the networks. The context applies only to the start.
@@ -87,13 +99,15 @@ func Start(ctx context.Context, hop hops.Hop, config Config, pool *network.Pool,
 		return config.startProxy(ctx, httpServer(hop), hop.Tun2socks, pool, cleanup)
 	case *hops.SSH:
 		return config.startSSH(ctx, hop, pool, cleanup)
+	case *hops.Tor:
+		return config.startTor(ctx, hop, pool, cleanup)
 	}
 	return nil, fmt.Errorf("the hop type %q is not supported yet", hop.Type())
 }
 
 // warnAboutLoopback tells the user if the address of a proxy does not mean the host, but the namespaces of the hop.
 func (c Config) warnAboutLoopback(address netip.Addr) {
-	if address.IsLoopback() {
+	if address.IsLoopback() && !c.Quiet {
 		slog.Warn("The proxy has a loopback address. A session cannot reach services that only listen at such an address of the "+
 			"host.", "hop", c.Index, "address", address)
 	}

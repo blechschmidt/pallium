@@ -73,10 +73,13 @@ type chain struct {
 	resolvConf []byte
 	// localServer is the DNS server in resolvConf if it only answers the host itself, and there is no other one.
 	localServer netip.Addr
-	// ownServer is the DNS server in resolvConf that belongs to the session. The user cannot know its address.
-	ownServer netip.Addr
-	// tcpServers contains the DNS servers that ownServer asks over TCP. It starts together with the next hop.
+	// ownServer contains the addresses of the DNS server that belongs to the session, if there is one. The first of them is
+	// in resolvConf. The user cannot know them.
+	ownServer []netip.Addr
+	// tcpServers and resolver are what ownServer asks: either the servers from the profile over TCP, or the DNS server of the
+	// last hop. It starts together with the next hop, and nothing has to start if both are empty.
 	tcpServers []netip.AddrPort
+	resolver   netip.AddrPort
 	// withoutServers is the number of the hop because of which there is no DNS server, although the profile does not say so.
 	// If there is none, it is -1.
 	withoutServers int
@@ -171,6 +174,7 @@ func (c *chain) connectHost(ctx context.Context) error {
 func (c *chain) reservedAddresses() []netip.Prefix {
 	var addresses []netip.Prefix
 	for _, hop := range c.hops {
+		addresses = append(addresses, tunnel.Reserved(hop)...)
 		for _, server := range hop.Servers() {
 			addresses = append(addresses, prefixOf(server))
 		}
@@ -196,15 +200,25 @@ func (c *chain) addSet(ctx context.Context, index int) (network.Link, error) {
 	if err != nil {
 		return network.Link{}, err
 	}
-	if len(c.tcpServers) > 0 {
-		end := network.End{Space: c.sets[index-1], Name: nextName}
-		err := dns.StartTCPRelay(end, []netip.Addr{c.ownServer}, set, c.tcpServers, c.cleanup)
-		if err != nil {
-			return network.Link{}, err
-		}
-		c.tcpServers = nil
+	return link, c.startServer(index)
+}
+
+// startServer starts the DNS server that belongs to the session, if the hop with the given number is the first one to use
+// it.
+func (c *chain) startServer(index int) error {
+	if index == 0 {
+		return nil
 	}
-	return link, nil
+	end := network.End{Space: c.sets[index-1], Name: nextName}
+	tcpServers, resolver := c.tcpServers, c.resolver
+	c.tcpServers, c.resolver = nil, netip.AddrPort{}
+	switch {
+	case len(tcpServers) > 0:
+		return dns.StartTCPRelay(end, c.ownServer, c.sets[index], tcpServers, c.cleanup)
+	case resolver.IsValid():
+		return dns.StartRelay(end, c.ownServer, []netip.AddrPort{resolver}, c.cleanup)
+	}
+	return nil
 }
 
 // startHop starts what belongs to a hop, and determines what the next hop can use.
@@ -239,24 +253,42 @@ func (c *chain) startHop(ctx context.Context, index int, hop hops.Hop, link netw
 	switch {
 	case options.DNS != nil:
 		c.chooseServers(options.DNS, link)
-	case t != nil:
-		c.setServers(t.DNS, netip.Addr{})
+	case t == nil: // A dummy has no servers of its own, so the next hop uses the same ones.
+		return nil
+	case t.Resolver.IsValid():
+		c.resolver = t.Resolver
+		c.useOwnServer(link)
+	default:
+		c.setServers(t.DNS)
 		if len(t.DNS) == 0 {
 			c.withoutServers = index
 		}
-	default: // A dummy has no servers of its own, so the next hop uses the same ones.
+	}
+	if t != nil && t.Resolver.IsValid() {
+		c.filter.DNS = c.ownServer
 	}
 	return nil
 }
 
-// setServers makes the next hop use the given DNS servers. One of them can belong to the session.
-func (c *chain) setServers(servers []netip.Addr, own netip.Addr) {
+// setServers makes the next hop use the given DNS servers, none of which belongs to the session.
+func (c *chain) setServers(servers []netip.Addr) {
 	c.resolvConf = dns.FormatResolvConf(servers)
-	c.localServer, c.ownServer, c.withoutServers = netip.Addr{}, own, -1
+	c.localServer, c.ownServer, c.withoutServers = netip.Addr{}, nil, -1
+}
+
+// useOwnServer makes the next hop use a DNS server that belongs to the session, and the other given ones. It has the
+// addresses of the inner end of the link of the current hop.
+func (c *chain) useOwnServer(link network.Link, others ...netip.Addr) {
+	var own []netip.Addr
+	for _, address := range link.InnerAddresses() {
+		own = append(own, address.Addr())
+	}
+	c.setServers(append(own[:1:1], others...))
+	c.ownServer = own
 }
 
 // chooseServers makes the next hop use the DNS servers from the profile. If the profile requires TCP for some of them, or
-// if only TCP works, there is an additional server at the inner end of the link of the current hop, which asks these ones.
+// if only TCP works, there is an additional server, which asks these ones.
 func (c *chain) chooseServers(servers []hops.DNSServer, link network.Link) {
 	var addresses []netip.Addr
 	for _, server := range servers {
@@ -266,12 +298,11 @@ func (c *chain) chooseServers(servers []hops.DNSServer, link network.Link) {
 			addresses = append(addresses, server.Address.Addr())
 		}
 	}
-	var own netip.Addr
 	if len(c.tcpServers) > 0 {
-		own = link.InnerAddresses()[0].Addr()
-		addresses = append([]netip.Addr{own}, addresses...)
+		c.useOwnServer(link, addresses...)
+	} else {
+		c.setServers(addresses)
 	}
-	c.setServers(addresses, own)
 }
 
 // nameServices contains the directories with the sockets of services that look up names for the programs of the host. The C
@@ -336,7 +367,8 @@ func (c *chain) link(ctx context.Context, index int) (network.Link, error) {
 	if err != nil {
 		return link, err
 	}
-	if server := c.ownServer; server.IsValid() {
+	if len(c.ownServer) > 0 {
+		server := c.ownServer[0]
 		if own, _ := link.Network(network.VersionOf(server)); !own.Contains(server) {
 			routes = append(routes, prefixOf(server)) // The user cannot know this address.
 		}
@@ -387,8 +419,8 @@ func (c *chain) connectSlirp(ctx context.Context, set network.End) (network.Link
 	}()
 	c.relays = append(c.relays, network.RelayOf(network.Current, connection.PID()))
 	if connection.DNS.IsValid() {
-		c.localServer, c.ownServer = netip.Addr{}, connection.DNS
-		c.resolvConf = dns.ReplaceServers(c.resolvConf, c.ownServer)
+		c.localServer, c.ownServer = netip.Addr{}, []netip.Addr{connection.DNS}
+		c.resolvConf = dns.ReplaceServers(c.resolvConf, connection.DNS)
 		if err := c.sets[0].ReplaceFiles(ctx, map[string][]byte{dns.ResolvConfPath: c.resolvConf}); err != nil {
 			return network.Link{}, err
 		}

@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -64,8 +65,9 @@ func TestCheckSupport(t *testing.T) {
 		},
 		"chain": {
 			document: `{"chain": [{"type": "dummy", "dns": ["1.1.1.1", "tcp://1.1.1.1"]}, {"type": "socks", "address": "192.0.2.1"},
-				{"type": "http", "address": "192.0.2.1"}, {"type": "wireguard", "config": "/a"}]}`,
-			want: []string{`network.chain[3]: the hop type "wireguard" is not supported yet`},
+				{"type": "http", "address": "192.0.2.1"}, {"type": "ssh", "destination": "a"}, {"type": "tor"},
+				{"type": "wireguard", "config": "/a"}]}`,
+			want: []string{`network.chain[5]: the hop type "wireguard" is not supported yet`},
 		},
 		"port forwarding": {document: `{"network": {"port_forwarding": {"local": ["tcp://127.0.0.1:1:127.0.0.1:2"]}}}`},
 		"sandbox": {
@@ -219,12 +221,24 @@ func TestRoutes(t *testing.T) {
 	}
 }
 
+// TestReservedAddresses checks that no link of a session can hide an address that its hops need.
+func TestReservedAddresses(t *testing.T) {
+	for document, want := range map[string]string{
+		`{}`: "[]",
+		`{"chain": [{"type": "socks", "address": "192.0.2.1"}, {"type": "http", "address": "[2001:db8::1]:80"}]}`:                 "[192.0.2.1/32 2001:db8::1/128]",
+		`{"chain": [{"type": "dummy", "dns": ["192.0.2.2", "tcp://[2001:db8::2]:5353"]}, {"type": "tor", "dns": ["192.0.2.3"]}]}`: "[192.0.2.2/32 2001:db8::2/128 10.123.0.0/16 192.0.2.3/32]",
+		`{"chain": [{"type": "tor", "onion_support": false}]}`:                                                                    "[]",
+	} {
+		c := &chain{hops: parse(t, document).Network.Chain}
+		if got := fmt.Sprint(c.reservedAddresses()); got != want {
+			t.Errorf("%s: got %s, want %s", document, got, want)
+		}
+	}
+}
+
 func TestChooseServers(t *testing.T) {
 	const own = "10.0.0.2" // at the end of the link
-	link := network.Link{Networks: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/30")}}
-	if got := link.InnerAddresses()[0].Addr().String(); got != own {
-		t.Fatalf("the inner end of the link has the address %s, want %s", got, own)
-	}
+	link := network.Link{Networks: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/30"), netip.MustParsePrefix("fd00::/64")}}
 	server := func(address string, tcp bool) hops.DNSServer {
 		return hops.DNSServer{Address: netip.MustParseAddrPort(address), TCP: tcp}
 	}
@@ -247,7 +261,7 @@ func TestChooseServers(t *testing.T) {
 		"hop without UDP": {servers: []hops.DNSServer{server("192.0.2.1:53", false)}, noUDP: true, content: own, overTCP: "192.0.2.1:53"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := &chain{noUDP: test.noUDP, localServer: loopbackIPv4, ownServer: loopbackIPv4, withoutServers: 1}
+			c := &chain{noUDP: test.noUDP, localServer: loopbackIPv4, ownServer: []netip.Addr{loopbackIPv4}, withoutServers: 1}
 			c.chooseServers(test.servers, link)
 			var content, overTCP []string
 			for _, server := range dns.ParseResolvConf(c.resolvConf) {
@@ -262,8 +276,12 @@ func TestChooseServers(t *testing.T) {
 			if got := strings.Join(overTCP, " "); got != test.overTCP {
 				t.Errorf("got the servers %q for TCP, want %q", got, test.overTCP)
 			}
-			if want := len(test.overTCP) > 0; c.ownServer.IsValid() != want || want && c.ownServer.String() != own {
-				t.Errorf("got the own server %v", c.ownServer)
+			var want []netip.Addr
+			if test.overTCP != "" {
+				want = []netip.Addr{netip.MustParseAddr(own), netip.MustParseAddr("fd00::2")}
+			}
+			if !slices.Equal(c.ownServer, want) {
+				t.Errorf("got the own server %v, want %v", c.ownServer, want)
 			}
 			if c.localServer.IsValid() || c.withoutServers != -1 {
 				t.Errorf("got the local server %v and hop %d without servers", c.localServer, c.withoutServers)

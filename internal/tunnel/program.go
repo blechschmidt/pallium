@@ -13,19 +13,31 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/blechschmidt/pallium/internal/netns"
 	"github.com/blechschmidt/pallium/internal/network"
+	"github.com/blechschmidt/pallium/internal/security"
 	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
-// programInterval is the time between two checks whether a program is ready.
-const programInterval = 50 * time.Millisecond
+const (
+	// programInterval is the time between two checks whether a program is ready.
+	programInterval = 50 * time.Millisecond
+	// dataDirectory is where a program of the hop can keep its files.
+	dataDirectory = "/etc/pallium-data"
+)
 
 // hopProgram is a program in the namespaces of a hop that must not end before the session.
 type hopProgram struct {
 	*netns.Process
 	name   string
 	output *sysutil.Output
+	// patience is the time that the program can need to pass on more data, although it does not make any progress. If it is
+	// zero, this is the usual time.
+	patience time.Duration
+	// settling is the time that other computers need to pass on what the program has sent. They only do so while it runs.
+	settling time.Duration
 }
 
 // startProgram starts a program in the namespaces of the hop. The name is for messages. The output and the file for it come
@@ -38,7 +50,7 @@ func (c Config) startProgram(
 	if err != nil {
 		return nil, err
 	}
-	return &hopProgram{process, name, output}, nil
+	return &hopProgram{Process: process, name: name, output: output}, nil
 }
 
 // Wait waits until the program has ended, and returns the reason. It never returns nil.
@@ -54,8 +66,8 @@ func (p *hopProgram) Wait() error {
 	return p.output.Explain(p.name, err)
 }
 
-// awaitIdle waits until the program has passed on the data of other programs, which have already ended. The port is the one
-// at which it accepts their connections.
+// awaitIdle waits until the program and other computers have passed on the data of the programs of the user, which have
+// already ended. The port is the one at which it accepts their connections.
 func (c Config) awaitIdle(p *hopProgram, port uint16) {
 	select {
 	case <-p.Done():
@@ -64,8 +76,13 @@ func (c Config) awaitIdle(p *hopProgram, port uint16) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), finishTimeout)
 	defer cancel()
-	if !network.AwaitIdle(ctx, c.programs(), network.Memory{Port: port}) {
+	if !network.AwaitIdle(ctx, c.programs(), network.Memory{Port: port, Patience: p.patience}) {
 		slog.Warn("Servers have not received everything that the programs have sent.", "program", p.name)
+	}
+	if p.settling > 0 {
+		if err := network.AwaitSettling(c.programs(), p.settling); err != nil {
+			slog.Debug("The last data of the programs can be lost.", "error", err)
+		}
 	}
 }
 
@@ -85,6 +102,15 @@ func (c Config) currentAccount() account {
 		a.user = &netns.User{UID: c.User.UID, GID: c.User.GID}
 	}
 	return a
+}
+
+// nobody returns the user without any privileges, who has no home directory. This requires root privileges.
+func nobody() account {
+	user := security.LeastPrivilegedUser()
+	return account{
+		user: &netns.User{UID: user.UID, GID: user.GID},
+		env:  setVariables(os.Environ(), "HOME=/nonexistent", "USER=nobody", "LOGNAME=nobody"),
+	}
 }
 
 // accountOf returns another user of the system. This requires root privileges.
@@ -121,6 +147,19 @@ func setVariables(env []string, variables ...string) []string {
 		result = append(result, variable)
 	}
 	return result
+}
+
+// privateDirectory returns an empty directory that only the given user can access. It exists only in memory, and only in the
+// namespaces of the hop, so nothing remains of it.
+func (c Config) privateDirectory(ctx context.Context, a account) (string, error) {
+	options := map[string]string{"mode": "0700"}
+	if c.Root && a.user != nil {
+		options["uid"], options["gid"] = strconv.Itoa(a.user.UID), strconv.Itoa(a.user.GID)
+	}
+	return dataDirectory, c.Set.Mount(ctx, []netns.Mount{{
+		Source: "pallium", Target: dataDirectory, Type: "tmpfs", Flags: unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC,
+		Options: options,
+	}})
 }
 
 // workingDirectory returns the directory in which the user has started pallium, because arguments of a program can be

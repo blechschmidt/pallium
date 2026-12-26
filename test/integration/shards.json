@@ -96,6 +96,12 @@
     "user": "root"
   },
   {
+    "name": "tor",
+    "description": "Hops with the Tor network, for root and other users",
+    "tests": "^TestTor$",
+    "user": "root"
+  },
+  {
     "name": "bridge",
     "description": "Bridge, policy routing and DHCP. Some tests route all traffic of the virtual machine",
     "tests": "^TestBridge$",

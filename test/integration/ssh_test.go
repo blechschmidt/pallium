@@ -109,7 +109,9 @@ func testSSH(t *testing.T, c palliumClient) {
 	})
 	t.Run("questions", func(t *testing.T) { c.testQuestions(t, hop) })
 	t.Run("master_connection", func(t *testing.T) { c.testMasterConnection(t) })
-	t.Run("failure", func(t *testing.T) { c.testFailedProgram(t, hop, server.Addresses, server.IPv4, "ssh") })
+	t.Run("failure", func(t *testing.T) {
+		c.testFailedProgram(t, hop, "ssh", 1080, server.Addresses, netip.AddrPortFrom(server.IPv4, server.Port))
+	})
 	t.Run("end", func(t *testing.T) { c.testEnd(t, hop) })
 }
 
@@ -195,24 +197,32 @@ func (c palliumClient) testLocalUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	slices.Sort(groups)
-	status := c.shell(t, fmt.Sprintf("cat /proc/%d/status; tr '\\0' '\\n' < /proc/%[1]d/environ", s.program(t, 0, "ssh")))
+	c.expectIdentity(t, s.program(t, 0, "ssh"), account, groups)
+}
+
+// expectIdentity checks who runs a program of a hop. The groups only matter if pallium runs as root, because other users
+// cannot change them.
+func (c palliumClient) expectIdentity(t *testing.T, pid int, account *user.User, groups []string) {
+	t.Helper()
+	status := c.shell(t, fmt.Sprintf("cat /proc/%d/status; tr '\\0' '\\n' < /proc/%[1]d/environ", pid))
 	lines := strings.Split(status, "\n")
 	for _, want := range []string{
 		"Uid:\t" + strings.Repeat(account.Uid+"\t", 3) + account.Uid, "Gid:\t" + strings.Repeat(account.Gid+"\t", 3) + account.Gid,
 		"CapEff:\t0000000000000000", "HOME=" + account.HomeDir,
 	} {
 		if !slices.Contains(lines, want) {
-			t.Errorf("%q is missing in the status of ssh:\n%s", want, status)
+			t.Errorf("%q is missing in the status of the program:\n%s", want, status)
 		}
 	}
-	if match := regexp.MustCompile(`(?m)^Groups:\t(.*?) *$`).FindStringSubmatch(status); c.account == nil {
-		if match == nil {
-			t.Fatalf("the groups are missing:\n%s", status)
-		}
-		if got := slices.Sorted(slices.Values(strings.Fields(match[1]))); !slices.Equal(got, groups) {
-			t.Errorf("ssh has the groups %v, want %v", got, groups)
-		}
+	if c.account != nil {
+		return
+	}
+	match := regexp.MustCompile(`(?m)^Groups:\t(.*?) *$`).FindStringSubmatch(status)
+	if match == nil {
+		t.Fatalf("the groups are missing:\n%s", status)
+	}
+	if got, want := slices.Sorted(slices.Values(strings.Fields(match[1]))), slices.Sorted(slices.Values(groups)); !slices.Equal(got, want) {
+		t.Errorf("the program has the groups %v, want %v", got, want)
 	}
 }
 
@@ -419,15 +429,19 @@ func (c palliumClient) testMasterConnection(t *testing.T) {
 	})
 }
 
-// testFailedProgram ends a program of a hop, which is a proxy for the next one.
-func (c palliumClient) testFailedProgram(t *testing.T, hop object, exit services.Addresses, first netip.Addr, program string) {
+// testFailedProgram ends a program of a hop, which is a proxy for the next one at the given port. The program itself connects
+// to at least one of the servers.
+func (c palliumClient) testFailedProgram(
+	t *testing.T, hop object, program string, port uint16, exit services.Addresses, servers ...netip.AddrPort,
+) {
+	t.Helper()
 	fail := func(t *testing.T, network object, message string) clientSession {
 		t.Helper()
 		s := c.start(t, network.String())
 		s.last(t).expectSeenAs(t, public4, exit.IPv4)
 		// The next hop cannot use the proxy itself.
 		_, gateway, _ := strings.Cut(s.exec(t, 1, "ip -4 route show default"), "via ")
-		s.last(t).expectUnreachable(t, strings.Fields(gateway)[0]+":1080")
+		s.last(t).expectUnreachable(t, fmt.Sprint(strings.Fields(gateway)[0], ":", port))
 		kill(t, s.program(t, 0, program), unix.SIGKILL)
 		s.waitForText("The hop does not work any more, so its traffic " + message + " hop=0 reason=\"" + program + " has ended: signal: killed")
 		eventually(t, func() error {
@@ -442,11 +456,15 @@ func (c palliumClient) testFailedProgram(t *testing.T, hop object, exit services
 	t.Run("kill switch", func(t *testing.T) {
 		capture := c.lab.Capture(t)
 		s := fail(t, network, "is blocked.")
-		for _, address := range []string{public4 + ":80", "[" + public6 + "]:80", public4 + ":53", netip.AddrPortFrom(first, 22).String()} {
+		for _, address := range []string{public4 + ":80", "[" + public6 + "]:80", public4 + ":53", servers[0].String()} {
 			s.last(t).expectUnreachable(t, address)
 		}
 		s.end()
-		capture.CheckLeaks(t, first)
+		var allowed []netip.Addr
+		for _, server := range servers {
+			allowed = append(allowed, server.Addr())
+		}
+		capture.CheckLeaksToAny(t, allowed...)
 		if text := s.text(); strings.Count(text, "\n") != 2 {
 			t.Errorf("got the messages %q, want one", text)
 		}

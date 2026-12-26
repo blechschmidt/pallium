@@ -553,31 +553,52 @@ others. At the end, pallium waits until it has nothing left to do.
 
 ### Programs that are a proxy
 
-With the option `-D`, `ssh` is a SOCKS proxy. An SSH hop therefore consists of two parts: this program, and a network
-stack that sends the traffic of the next set to it. They use the loopback interface of the set, so that no other set can
-reach the program directly:
+`tor` is a SOCKS proxy, and so is `ssh` with the option `-D`. These hops therefore consist of two parts: the program,
+and a network stack that sends the traffic of the next set to it. They use the loopback interface of the set, so that no
+other set can reach the program directly:
 
 ```
-program ─────┼── next ── tun0 ═══ network stack ── lo ── ssh ── previous ──┼── next ── tun0 ── … ── server
+program ─────┼── next ── tun0 ═══ network stack ── lo ── ssh or tor ── previous ──┼── next ── tun0 ── … ── server
 ```
 
-- **User:** `ssh` runs as the user who has started pallium, or, with root privileges, as the one in the profile. It
-  finds their home directory in the list of users and has their agent. In contrast to the network stack, it runs in all
-  namespaces of the set.
+- **Kill switch:** pallium does not know the addresses of the servers, because the destination of `ssh` can be an alias,
+  and `tor` chooses its relays itself. The set needs its default route, and only the firewall and the additional route
+  in the table of the tunnel block the traffic of the next set. When the program ends, pallium removes the interface of
+  the tunnel and explains the reason.
+- **Output:** What the program writes during the start is a part of the error if it fails. Otherwise, the user sees it
+  afterwards, or before a [question](#questions-to-the-user). The messages of `tor` appear at once, because its start
+  can take a while, and they show the progress. Later, pallium only keeps the last lines, which explain why the program
+  has ended.
+- **Namespaces:** In contrast to the network stack, the programs run in all namespaces of the set.
+
+The following only applies to `ssh`:
+
+- **User:** It runs as the user who has started pallium, or, with root privileges, as the one in the profile. It finds
+  their home directory in the list of users and has their agent.
 - **Files of root:** Without root privileges, root has no ID in the namespaces, see [User and group
   IDs](#user-and-group-ids). `ssh` refuses to use configuration files if someone other than root or the user could have
   changed them, and does not recognize root there. The front end sees the real owners. It reads the files that only root
   can change, and the set gets copies that belong to the user. `ssh` still refuses all others.
-- **Kill switch:** `destination` can be an alias, so pallium does not know the address of the server. The set needs its
-  default route, and only the firewall and the additional route in the table of the tunnel block the traffic of the next
-  set. When the program ends, pallium removes the interface of the tunnel and explains the reason.
 - **Other connections:** `ssh` can use the connection of another process, the so-called master, even one outside of the
   session. The traffic would then bypass the previous hops, so the first arguments of `ssh` prevent this. They have no
   effect on the additional process for a jump host. Unless the hop is the first one, pallium therefore checks that a
   program in the set is really connected with another computer.
-- **Output:** What the program writes during the start is a part of the error if it fails. Otherwise, the user sees it
-  afterwards, or before a [question](#questions-to-the-user). Later, pallium only keeps the last lines, which explain
-  why the program has ended.
+
+The following only applies to `tor`:
+
+- **User:** It needs no files of the user. With root privileges, it is the user `nobody`, unless the profile contains
+  another one.
+- **Control:** pallium asks `tor` whether it can connect to servers, and makes it start again with other relays if this
+  takes too long. The connection for this is a pair of sockets that exists before `tor` starts, so there is neither a
+  port nor a password that others could use. When pallium closes its end, or does not exist any more, `tor` ends.
+- **Files:** `tor` stores its state in a file system in memory that only exists in the namespaces of the set. Whatever
+  ends the session, nothing remains of it. The file `/etc/tor/torrc` belongs to the Tor service of the host and has no
+  effect.
+- **Names in the Tor network:** `.onion` names have no address. `tor` returns one from the network `10.123.0.0/16`, or
+  from an IPv6 network that belongs to the session, and knows what it stands for when a program connects to it. No link
+  of the session uses these networks. The section [DNS](#dns) describes how the queries reach `tor`.
+- **Half-closed connections:** `tor` does not support them. It closes a connection completely as soon as one side has
+  sent everything. A program that only waits for the answer after that does not get it, for example `nc -N`.
 
 ### Decision: an own client for proxies
 
@@ -626,6 +647,12 @@ The supervisor has sockets in both sets. It receives the queries only at the int
 set. It sends the queries from the next set, because the hop itself cannot use its own tunnel. An unused connection to a
 server remains open for a few seconds, since every new one would take a multiple of the time of a query. If an answer is
 too long for UDP, the program is told to ask again over TCP.
+
+**Tor:** `tor` contains a DNS server that only supports UDP. It listens at the loopback interface of its set. Here, too,
+the next set finds a server of the session in its `resolv.conf`, which passes the queries on to `tor`. Some programs ask
+other servers than those in this file. As `tor` cannot send packets to them, the firewall redirects all queries over UDP
+to the server of the session. If the property `dns` contains other servers, this server asks them over TCP instead of
+`tor`.
 
 ## Port forwarding
 
@@ -798,9 +825,13 @@ are not running. This is not always sufficient:
   `ssh` has closed the connections of the network stack.
 - `tun2socks` accepts data from a program before the proxy has answered, and waits for the answer meanwhile. The kernel
   knows how much has arrived in each connection. As long as this is less than an answer, the program is not ready.
+- The relays of the Tor network discard the data that they have not passed on yet as soon as `tor` ends. They do not
+  confirm what has arrived at the server. The supervisor therefore only ends `tor` when it has not sent anything for one
+  second.
 
 In each step, the supervisor stops waiting if other computers have not confirmed anything for two seconds, or after ten
-seconds at the latest, and warns the user that data has been lost. If the end of the session takes longer than three
+seconds at the latest, and warns the user that data has been lost. In the case of Tor, these are five seconds instead of
+two, because it can take longer until the relays accept more data. If the end of the session takes longer than three
 seconds, a message explains what it is waiting for.
 
 A server that has not received everything by then must not think that its data is complete. A network stack in user
@@ -868,7 +899,7 @@ There are only three reasons to start another program:
   `tun2socks_path`.
 - It is an application that no Go library can replace, such as OpenVPN. There are Go libraries for SSH, but they know
   neither the configuration of the user, for example for jump hosts, nor all types of keys, nor the options in
-  `ssh_args`.
+  `ssh_args`. The Tor Project offers implementations in C and Rust, but not in Go.
 
 `sysutil.LookupTool` finds such a program. The user can replace it in the global configuration, and `pallium debug`
 shows whether it is installed. `TestExternalPrograms` in `cmd/pallium` knows all places in the source code that may look

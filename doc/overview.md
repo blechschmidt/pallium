@@ -118,14 +118,27 @@ is already a shared connection with that host, a hop that is not the first one f
 
 ### Tor
 
-| Name     | Value                                         |
-|----------|-----------------------------------------------|
-| **type** | `tor`                                         |
-| user     | User name for the tor daemon (`--User` flag). |
-| tor_args | Array of custom command line arguments.       |
-| tor_path | Custom path to the Tor binary.                |
+| Name | Value |
+|---|---|
+| **type** | `tor` |
+| user | As root: the user of the host who runs `tor`. By default, this is `nobody`. Without root privileges, it is always your own user. |
+| tor_args | Array of arguments for `tor`, such as `["--ExitNodes", "{de}"]`. |
+| tor_path | Path of the program `tor`. |
+| timeout | Number of seconds after which `tor` must be connected with the Tor network. The default is 300. |
+| circuit_build_timeout | Number of seconds after which `tor` starts again with other relays if it is not connected yet. The default is 60. |
+| builtin_dns | If set to `false`, the hop does not provide a DNS server. |
+| onion_support | If set to `false`, programs cannot connect to `.onion` names. |
 
-By default, the Tor hop will provide the next namespace with a DNS server which supports resolving `.onion` domains.
+The hop uses the program `tor`, but not the settings of a Tor service on your system. Each session has a `tor` of its
+own, whose files only exist in memory. Therefore, `tor` also chooses its first relay anew for every session.
+
+The hop provides a DNS server that looks up names in the Tor network. It also answers queries that programs send to
+other servers over UDP. Apart from that, UDP is not possible. Tor only finds the addresses of a name, but not, for
+example, the mail servers of a domain. If programs need this, set another server with the property `dns`.
+
+Services in the Tor network have names that end with `.onion`. Programs can connect to them as to any other server, but
+only with the DNS server of the hop, so this does not work together with the property `dns`. Some programs refuse such
+names, among them `curl`. In Firefox, set `network.dns.blockDotOnion` to `false` on the page `about:config`.
 
 ### WireGuard
 

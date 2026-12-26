@@ -99,7 +99,7 @@ of the row:
 | PRF-07 | A session is the set of namespaces created by `run`. It lives as long as its command | `README.md:205` | `pallium/profiles.py`, `pallium/sandbox.py` | `internal/session` | `integration.TestRun/session_lifetime` | pass |
 | PRF-08 | Sessions are numbered from 0, and commands use session 0 by default | `README.md:209` | `pallium/profiles.py` | `internal/session` | `integration.TestSessions/indexes` | pass |
 | PRF-09 | Running a profile again without `--new-session` is an error ([F22](#findings)) | `README.md:208`, `pallium/profiles.py:649` | `pallium/profiles.py` | `internal/session` | `integration.TestSessions/already_running` | pass |
-| PRF-10 | One session corresponds to one Tor circuit | `doc/overview.md:9` | `pallium/hops/tor.py` | `internal/hops` | `integration.TestTor/separate_sessions` | todo T08 |
+| PRF-10 | One session corresponds to one Tor circuit | `doc/overview.md:9` | `pallium/hops/tor.py` | `internal/tunnel` | `integration.TestTor/root/separate_sessions`, `integration.TestTor/tester/separate_sessions` | pass |
 | PRF-11 | Runtime directory: `/run/pallium` for root, otherwise `pallium` in `$XDG_RUNTIME_DIR` or `/run/user/<uid>`, or else `/dev/shm/pallium-<uid>` | `pallium/runtime.py:10` | `pallium/runtime.py` | `internal/config` | `TestRuntimeDir` | pass |
 | PRF-12 | The names of profiles and sessions in the runtime directory are derived from a hash of the profile path | `pallium/profiles.py:298` | `pallium/profiles.py` | `internal/session` | `TestSessionID` | pass |
 | PRF-13 | Session directory with `pid`, `mounts`, `state` and `netns/{fds,etc,pids}`, all with restricted permissions. Go needs no `mounts`, `netns/fds` and `netns/pids`. Instead, the `state` contains the paths of the network namespaces. New files are `lock`, which exists as long as the session, and the socket `control` | `pallium/profiles.py:640` | `pallium/profiles.py` | `internal/session` | `TestSessionFiles` | pass |
@@ -108,7 +108,7 @@ of the row:
 | PRF-16 | pallium works without root privileges | `README.md:11`, `doc/FAQ.md:17` | `pallium/netns.py`, `pallium/sandbox.py` | `internal/netns`, `internal/supervisor` | `integration.TestUnprivileged/run` | pass |
 | PRF-17 | Expected errors print `Error: <message>` and exit with 1 ([F12](#findings)) | `pallium/cmd.py:365` | `pallium/cmd.py`, `pallium/exceptions.py` | `internal/cli` | `TestCommandLine/user_error` | pass |
 | PRF-18 | `paths` in `/etc/pallium/global.json` overrides the location of external programs. The file must belong to root and must not be writable by others | `pallium/util.py:584` | `pallium/util.py` | `internal/config`, `internal/sysutil` | `TestGlobalConfig`, `TestLookupTool/global_config`, `integration.TestSlirp/global_config` | pass |
-| PRF-19 | Temporary files are kept in a directory that is removed on exit | `pallium/util.py:466` | `pallium/util.py` | `internal/sysutil` | `TestTempDir`, `integration.TestCleanup` | ported T08 |
+| PRF-19 | Temporary files are kept in a directory that is removed on exit | `pallium/util.py:466` | `pallium/util.py` | `internal/session`, `internal/tunnel` | `integration.TestCleanup`, `integration.TestTor/root/user`, `integration.TestTor/tester/user` | pass |
 | PRF-20 | Everything is cleaned up after a normal exit, `SIGINT`, `SIGTERM` and a failed setup ([F46](#findings)) | `pallium/onexit.py:27`, `pallium/profiles.py:1277` | `pallium/onexit.py`, `pallium/profiles.py` | `internal/sysutil`, `internal/netns`, `internal/supervisor`, `internal/session` | `integration.TestCleanup`, `integration.TestSupervisorCleanup` | pass |
 | PRF-21 | By default, only the network is isolated. Host files and the X11 socket stay available | `README.md:282`, `doc/examples.md:129` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestDefaultIsolation` | todo T10 |
 | PRF-22 | With `Profile.debug`, `tcpdump` records the traffic of every interface. In Go, this is the command `capture` of `debug --pyshell`, or the option `CaptureDir` of the Go package. It does not need `tcpdump` | `pallium/debugging.py:17` | `pallium/debugging.py`, `pallium/profiles.py` | `internal/session`, `internal/capture` | `integration.TestDebugCapture`, `integration.TestCapture` | pass |
@@ -301,7 +301,7 @@ of the row:
 | HOP-04 | `dns` with IP addresses, which override the servers of the hop ([F55](#findings)) | `doc/overview.md:29` | `pallium/hops/hop.py`, `pallium/resolvconf.py` | `internal/session`, `internal/dns` | `TestChooseServers`, `integration.TestDNS/root/udp`, `integration.TestDNS/tester/udp` | pass |
 | HOP-05 | `dns` with `tcp://<ip>`, optionally with a port: queries are forwarded over TCP ([F32](#findings)) | `doc/overview.md:29` | `pallium/hops/hop.py`, `pallium/dnsproxy.py` | `internal/session`, `internal/dns` | `TestTCPProxy`, `integration.TestDNS/root/tcp`, `integration.TestDNS/tester/tcp` | pass |
 | HOP-06 | `dns` with both kinds of servers | `pallium/hops/hop.py:119` | `pallium/hops/hop.py`, `pallium/dnsproxy.py` | `internal/session`, `internal/dns` | `integration.TestDNS/root/mixed`, `integration.TestDNS/tester/mixed` | pass |
-| HOP-07 | Without `dns`, the servers provided by a hop are used in the next namespace | `doc/overview.md:29`, `pallium/hops/hop.py:312` | `pallium/hops/hop.py`, `pallium/resolvconf.py` | `internal/dns` | `integration.TestDNS/propagation` | todo T08 |
+| HOP-07 | Without `dns`, the servers provided by a hop are used in the next namespace | `doc/overview.md:29`, `pallium/hops/hop.py:312` | `pallium/hops/hop.py`, `pallium/resolvconf.py` | `internal/session`, `internal/dns` | `integration.TestTor/root/dns/propagation`, `integration.TestTor/tester/dns/propagation` | pass |
 | HOP-08 | `quiet` for a single hop | `pallium/hops/hop.py:95` | `pallium/hops/hop.py` | `internal/hops`, `internal/tunnel` | `TestParseHop/quiet`, `integration.TestSOCKS/root/quiet`, `integration.TestSOCKS/tester/quiet` | pass |
 | HOP-09 | `providing_routes` ([F07](#findings)) | `pallium/hops/hop.py:104` | `pallium/hops/hop.py` | `internal/hops` | `TestParseHop/providing_routes` | pass |
 | HOP-10 | Several hops form a chain: the last hop is reached through all previous ones | `README.md:139` | `pallium/profiles.py`, `pallium/hops/hop.py` | `internal/session` | `integration.TestChain/root/order`, `integration.TestChain/tester/order` | pass |
@@ -349,15 +349,15 @@ of the row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| HOP-35 | `tor` | `doc/overview.md:74` | `pallium/hops/tor.py`, `pallium/tor.py` | `internal/hops` | `integration.TestTor/exit_address` | todo T08 |
-| HOP-36 | `user` ([F33](#findings)) | `doc/overview.md:75` | `pallium/hops/tor.py`, `pallium/sysutil.py` | `internal/hops` | `integration.TestTor/user` | todo T08 |
-| HOP-37 | `tor_args` | `doc/overview.md:76` | `pallium/hops/tor.py` | `internal/hops` | `TestTorCommand/args` | todo T08 |
-| HOP-38 | `tor_path` | `doc/overview.md:77` | `pallium/hops/tor.py` | `internal/hops` | `TestTorCommand/path` | todo T08 |
-| HOP-39 | The next namespace gets a DNS server that resolves `.onion` names | `doc/overview.md:79` | `pallium/hops/tor.py` | `internal/hops` | `integration.TestTor/onion_service` | todo T08 |
-| HOP-40 | `timeout` in seconds (default 300) | `pallium/hops/tor.py:37` | `pallium/hops/tor.py`, `pallium/tor.py` | `internal/hops` | `TestTorReadiness/timeout` | todo T08 |
-| HOP-41 | `circuit_build_timeout` in seconds (default 60) | `pallium/hops/tor.py:37` | `pallium/hops/tor.py`, `pallium/tor.py` | `internal/hops` | `TestTorReadiness/circuit_build_timeout` | todo T08 |
-| HOP-42 | `builtin_dns` (default `true`) | `pallium/hops/tor.py:37` | `pallium/hops/tor.py` | `internal/hops` | `TestTorCommand/builtin_dns` | todo T08 |
-| HOP-43 | `onion_support` (default `true`) | `pallium/hops/tor.py:37` | `pallium/hops/tor.py` | `internal/hops` | `TestTorCommand/onion_support` | todo T08 |
+| HOP-35 | `tor` | `doc/overview.md:74` | `pallium/hops/tor.py`, `pallium/tor.py` | `internal/tunnel` | `integration.TestTor/root/exit_address`, `integration.TestTor/tester/exit_address` | pass |
+| HOP-36 | `user` ([F33](#findings)) | `doc/overview.md:75` | `pallium/hops/tor.py`, `pallium/sysutil.py` | `internal/tunnel` | `integration.TestTor/root/user`, `integration.TestTor/tester/user` | pass |
+| HOP-37 | `tor_args` | `doc/overview.md:76` | `pallium/hops/tor.py` | `internal/tunnel` | `TestTorCommand/args`, `integration.TestTor/root/unreachable_network/wrong_argument`, `integration.TestTor/tester/unreachable_network/wrong_argument` | pass |
+| HOP-38 | `tor_path` | `doc/overview.md:77` | `pallium/hops/tor.py` | `internal/tunnel` | `integration.TestTor/root/tor_path`, `integration.TestTor/tester/tor_path` | pass |
+| HOP-39 | The next namespace gets a DNS server that resolves `.onion` names | `doc/overview.md:79` | `pallium/hops/tor.py` | `internal/tunnel`, `internal/session`, `internal/dns` | `integration.TestTor/root/onion_service`, `integration.TestTor/tester/onion_service` | pass |
+| HOP-40 | `timeout` in seconds (default 300) | `pallium/hops/tor.py:37` | `pallium/hops/tor.py`, `pallium/tor.py` | `internal/tunnel` | `TestTorReadiness/timeout`, `integration.TestTor/root/unreachable_network/timeout`, `integration.TestTor/tester/unreachable_network/timeout` | pass |
+| HOP-41 | `circuit_build_timeout` in seconds (default 60) | `pallium/hops/tor.py:37` | `pallium/hops/tor.py`, `pallium/tor.py` | `internal/tunnel` | `TestTorReadiness/circuit_build_timeout`, `integration.TestTor/root/unreachable_network/timeout`, `integration.TestTor/tester/unreachable_network/timeout` | pass |
+| HOP-42 | `builtin_dns` (default `true`) | `pallium/hops/tor.py:37` | `pallium/hops/tor.py` | `internal/tunnel` | `TestTorCommand/builtin_dns`, `integration.TestTor/root/dns/builtin_dns`, `integration.TestTor/tester/dns/builtin_dns` | pass |
+| HOP-43 | `onion_support` (default `true`) | `pallium/hops/tor.py:37` | `pallium/hops/tor.py` | `internal/tunnel` | `TestTorCommand/onion_support`, `integration.TestTor/root/onion_service`, `integration.TestTor/tester/onion_service` | pass |
 
 ### SSH
 
@@ -535,8 +535,8 @@ options `-device` and `-proxy` on with two dashes ([F59](#findings)).
 | PYT-01 | `test_pyroute` | `tests/test_api.py:160` | `pallium/nftables.py` | `internal/nft` | `integration.TestNftRules/table_lifecycle` | pass |
 | PYT-02 | `test_no_chain_no_dns` | `tests/test_api.py:178` | `pallium/profiles.py` | `internal/session` | `integration.TestNoChain/root/without_dns`, `integration.TestNoChain/tester/without_dns` | pass |
 | PYT-03 | `test_no_chain` | `tests/test_api.py:187` | `pallium/profiles.py` | `internal/session` | `integration.TestNoChain/root/with_dns`, `integration.TestNoChain/tester/with_dns` | pass |
-| PYT-04 | `test_tor_simple` | `tests/test_api.py:203` | `pallium/hops/tor.py` | `internal/hops` | `integration.TestTor/exit_address` | todo T13 |
-| PYT-05 | `test_tor_onion_url` | `tests/test_api.py:220` | `pallium/hops/tor.py` | `internal/hops` | `integration.TestTor/onion_service` | todo T13 |
+| PYT-04 | `test_tor_simple` | `tests/test_api.py:203` | `pallium/hops/tor.py` | `internal/tunnel` | `integration.TestTor/root/exit_address`, `integration.TestTor/tester/exit_address` | pass |
+| PYT-05 | `test_tor_onion_url` | `tests/test_api.py:220` | `pallium/hops/tor.py` | `internal/tunnel` | `integration.TestTor/root/onion_service`, `integration.TestTor/tester/onion_service` | pass |
 | PYT-06 | `test_ssh_no_dns` | `tests/test_api.py:272` | `pallium/hops/ssh.py` | `internal/tunnel` | `integration.TestSSH/root/without_dns`, `integration.TestSSH/tester/without_dns` | pass |
 | PYT-07 | `test_ssh_dns` | `tests/test_api.py:277` | `pallium/hops/ssh.py`, `pallium/dnsproxy.py` | `internal/tunnel`, `internal/dns` | `integration.TestSSH/root/tcp_dns`, `integration.TestSSH/tester/tcp_dns` | pass |
 | PYT-08 | `test_openvpn` | `tests/test_api.py:282` | `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestOpenVPN/tcp` | todo T13 |
@@ -637,7 +637,7 @@ Where the code of each file goes, and in which step.
 | `pallium/hops/socks.py` | `internal/hops`, `internal/tunnel`, `internal/proxy`, `internal/netstack` | T08 | pallium contains the client for proxies. `tun2socks` is optional |
 | `pallium/hops/socksapp.py` | `internal/tunnel` | T08 | What the SSH hop and the Tor hop have in common |
 | `pallium/hops/ssh.py` | `internal/hops`, `internal/tunnel`, `internal/supervisor`, `internal/terminal` | T08 | Including questions in the terminal, for example for a password |
-| `pallium/hops/tor.py` | `internal/hops` | T08 |  |
+| `pallium/hops/tor.py` | `internal/hops`, `internal/tunnel`, `internal/session`, `internal/dns` | T08 | Including the DNS server for the programs |
 | `pallium/hops/wireguard.py` | `internal/hops` | T09 |  |
 | `pallium/netns.py` | `internal/netns`, `internal/reexec`, `internal/ipc`, `internal/supervisor` | T04 | A Go process cannot enter other namespaces. [`architecture.md`](architecture.md) describes the replacement |
 | `pallium/nft/__init__.py` | – | T05 | Empty |
@@ -652,7 +652,7 @@ Where the code of each file goes, and in which step.
 | `pallium/security.py` | `internal/security` | T03 |  |
 | `pallium/slirp.py` | `internal/slirp`, `internal/forward` | T07 | By default, `internal/netstack` replaces the external programs |
 | `pallium/sysutil.py` | `internal/sysutil`, `internal/netns`, `internal/ipc`, `internal/network` | T04, T05 | The standard library and `golang.org/x/sys/unix` replace the calls of the C library |
-| `pallium/tor.py` | `internal/hops` | T08 | Client for the control protocol of Tor |
+| `pallium/tor.py` | `internal/tunnel` | T08 | Client for the control protocol of Tor |
 | `pallium/typeinfo.py` | – | T03 | Replaced by the types of `net/netip` |
 | `pallium/util.py` | `internal/sysutil`, `internal/network`, `internal/netaddr`, `internal/config` | T03, T04, T05 | Processes, address pools, parsing of addresses, `global.json` |
 | `pallium/virtuser.py` | `internal/sandbox` | T10 |  |

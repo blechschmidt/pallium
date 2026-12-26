@@ -126,6 +126,17 @@ func testSOCKS(t *testing.T, c palliumClient) {
 			}
 		}
 	})
+	t.Run("loopback_address", func(t *testing.T) {
+		// The user means a proxy on the same computer, but the session cannot reach it.
+		c.logLevel = "WARNING"
+		for _, quiet := range []bool{false, true} {
+			network := chainOf(object{"type": "socks", "address": "127.0.0.1", "quiet": quiet, "dns": []string{}})
+			got := c.pallium(t, "exec", "--one-shot", object{"network": network}.String(), "curl", "-s", "http://"+public4)
+			if got.status != cannotConnect || strings.Contains(got.stderr, "The proxy has a loopback address.") == quiet {
+				t.Errorf("got %+v, want a warning: %v", got, !quiet)
+			}
+		}
+	})
 }
 
 func TestHTTPProxy(t *testing.T) {
