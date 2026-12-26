@@ -309,32 +309,29 @@ func (s *server) prepareThread(request programRequest, newUserNamespace bool) er
 	return nil
 }
 
-// fork starts a program on a thread for which the given function has been called.
+// fork starts a program on a new thread for which the given function has been called. This is never the main thread, whose root
+// directory is that of the process for others, see [Namespace.OpenRoot].
 func (s *server) fork(path string, args []string, attributes *syscall.ProcAttr, prepare func() error) (*runningProgram, error) {
 	program := &runningProgram{server: s, done: make(chan struct{})}
-	result := make(chan error)
-	go func() {
-		result <- func() error {
-			runtime.LockOSThread() // Without a call of UnlockOSThread, the thread ends together with the goroutine.
-			if err := prepare(); err != nil {
-				return err
-			}
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			if s.ending {
-				return errInitEnded
-			}
-			pid, err := syscall.ForkExec(path, args, attributes)
-			if err != nil {
-				return err
-			}
-			program.pid = pid
-			s.programs[pid] = program
-			s.reports.Add(1)
-			return nil
-		}()
-	}()
-	if err := <-result; err != nil {
+	err := sysutil.OnNewThread(func() error {
+		if err := prepare(); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.ending {
+			return errInitEnded
+		}
+		pid, err := syscall.ForkExec(path, args, attributes)
+		if err != nil {
+			return err
+		}
+		program.pid = pid
+		s.programs[pid] = program
+		s.reports.Add(1)
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	return program, nil

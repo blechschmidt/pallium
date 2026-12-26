@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -65,6 +66,30 @@ func init() {
 			}
 			clients.Go(func() { s.serve(client) })
 		}
+	})
+}
+
+func init() {
+	// This role starts a program while its main goroutine runs on the main thread, and fails if the program starts there as well.
+	const role = "test-fork"
+	if slices.Contains(os.Args, role) {
+		runtime.LockOSThread() // During the initialization, this keeps the main goroutine on the main thread.
+	}
+	reexec.Register(role, func([]string) int {
+		s := newServer(false, Restrictions{})
+		runtime.UnlockOSThread()
+		program, err := s.fork("/bin/true", []string{"true"}, &syscall.ProcAttr{}, func() error {
+			if unix.Gettid() == unix.Getpid() {
+				return errors.New("the program starts on the main thread")
+			}
+			return nil
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		<-program.done
+		return 0
 	})
 }
 
@@ -321,6 +346,17 @@ func testProgramUmask(t *testing.T, n *Namespace) {
 	// The setting must not affect other programs.
 	if after, _ := run(t, n, Program{Args: []string{"sh", "-c", "umask"}}); after != before {
 		t.Errorf("got the umask %q for the next program, want %q", after, before)
+	}
+}
+
+// TestMainThread checks that programs do not start on the main thread of the init process. In contrast to other threads, it would remain
+// in the state that is meant for the program. Pallium opens the root directory of the namespaces through it, see [Namespace.OpenRoot].
+func TestMainThread(t *testing.T) {
+	cmd := reexec.Command("test-fork")
+	// With a single thread for Go code, a new goroutine gets the thread of the one that waits for it.
+	cmd.Env = append(os.Environ(), "GOMAXPROCS=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("%s (%v)", out, err)
 	}
 }
 
