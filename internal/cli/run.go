@@ -233,11 +233,16 @@ func (p *process) execute(e execution) (int, error) {
 					return nil, fmt.Errorf("cannot write the PID file: %w", err)
 				}
 			}
-			program, err := s.NewProgram(e.command, e.root, foreground)
+			program, err := s.NewProgram(e.hop, e.command, e.root, foreground)
 			if err != nil {
 				return nil, err
 			}
-			return s.StartProgram(ctx, e.hop, program)
+			process, err := s.StartProgram(ctx, e.hop, program)
+			if err == nil && process.Dir != program.Dir {
+				slog.Info("The program starts in the root directory, because the usual one does not exist in the sandbox. Set another one "+
+					"with the property \"workdir\".", "directory", program.Dir)
+			}
+			return process, err
 		})
 	if own != nil {
 		// If the session has ended before the program, this is the reason for all other errors.

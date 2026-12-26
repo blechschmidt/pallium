@@ -80,11 +80,15 @@ func TestCheckSupport(t *testing.T) {
 			},
 		},
 		"port forwarding": {document: `{"network": {"port_forwarding": {"local": ["tcp://127.0.0.1:1:127.0.0.1:2"]}}}`},
-		"sandbox": {
-			document: `{"sandbox": {"virtuser": "a", "paths": {}, "gui": true, "audio": true, "gvisor": true, "unpriv_user_ns": false}}`,
+		"sandbox":         {document: `{"sandbox": {"virtuser": "a", "paths": {}, "unpriv_user_ns": false}}`},
+		"real user":       {document: `{"sandbox": {"user": "nobody", "virtuser": "a"}}`, root: true},
+		"real user without root privileges": {
+			document: `{"sandbox": {"user": "nobody"}}`, want: []string{"sandbox.user: requires root privileges"},
+		},
+		"unsupported": {
+			document: `{"sandbox": {"gui": true, "audio": true, "gvisor": true}}`,
 			want: []string{
-				"sandbox.virtuser: is not supported yet", "sandbox.paths: is not supported yet", "sandbox.gui: is not supported yet",
-				"sandbox.audio: is not supported yet", "sandbox.gvisor: is not supported yet", "sandbox.unpriv_user_ns: is not supported yet",
+				"sandbox.gui: is not supported yet", "sandbox.audio: is not supported yet", "sandbox.gvisor: is not supported yet",
 			},
 		},
 	} {

@@ -36,6 +36,18 @@
     "user": "tester"
   },
   {
+    "name": "sandbox-root",
+    "description": "Virtual users, rules for the file system and other users, as root",
+    "tests": "^(TestDefaultIsolation|TestVirtualUser|TestPaths|TestUserNamespaceFilter|TestRealUser)$",
+    "user": "root"
+  },
+  {
+    "name": "sandbox-user",
+    "description": "The same without root privileges, and ways out of the sandbox",
+    "tests": "^(TestDefaultIsolation|TestVirtualUser|TestPaths|TestUserNamespaceFilter|TestRealUser)$",
+    "user": "tester"
+  },
+  {
     "name": "namespaces-root",
     "description": "Namespaces, mounts, programs, terminals and joining sessions, as root",
     "tests": "^(TestNamespaces|TestNetworkAccess|TestMounts|TestRootMount|TestResolvConfOverlay|TestCreateCancelled|TestPrivileged|TestPrograms|TestJoin|TestTerminal|TestSignals)$",

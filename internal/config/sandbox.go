@@ -16,7 +16,8 @@ import (
 
 const (
 	defaultHostname = "pallium"
-	defaultSkeleton = "/etc/skel"
+	// DefaultSkeleton is the directory with the files that new users of the system get.
+	DefaultSkeleton = "/etc/skel"
 )
 
 // Sandbox describes how a session is isolated from the rest of the system.
@@ -26,6 +27,9 @@ type Sandbox struct {
 	VirtualUser *VirtualUser
 	// Paths restricts the access to the file system. If it and VirtualUser are nil, all files are accessible.
 	Paths *Paths
+	// User is the name of the user of the system who runs the applications. This requires root privileges. By default, the
+	// user who starts the session also runs the applications.
+	User string
 	// GUI isolates graphical applications from each other. By default, there are no changes for them.
 	GUI GUI
 	// Audio makes the sound server available even if the file system is restricted.
@@ -54,6 +58,7 @@ func readSandbox(v jsonconf.Value) (Sandbox, error) {
 			}
 			return setPaths(files)
 		},
+		"user":           jsonconf.Set(&sandbox.User, jsonconf.Value.NonEmptyText),
 		"gui":            jsonconf.Set(&sandbox.GUI, readGUI),
 		"audio":          jsonconf.Set(&sandbox.Audio, jsonconf.Value.Bool),
 		"gvisor":         jsonconf.Set(&sandbox.GVisor, jsonconf.Value.Bool),
@@ -200,7 +205,7 @@ func (u VirtualUser) complete(at jsonconf.Location) (*VirtualUser, error) {
 	if u.NoSkeleton {
 		u.Skeleton = ""
 	} else if u.Skeleton == "" {
-		u.Skeleton = defaultSkeleton
+		u.Skeleton = DefaultSkeleton
 	}
 	if u.Name == "" {
 		return nil, at.Errorf("the property %q is required", "name")

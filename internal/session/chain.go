@@ -21,6 +21,7 @@ import (
 	"github.com/blechschmidt/pallium/internal/netaddr"
 	"github.com/blechschmidt/pallium/internal/netns"
 	"github.com/blechschmidt/pallium/internal/network"
+	"github.com/blechschmidt/pallium/internal/sandbox"
 	"github.com/blechschmidt/pallium/internal/slirp"
 	"github.com/blechschmidt/pallium/internal/supervisor"
 	"github.com/blechschmidt/pallium/internal/sysutil"
@@ -50,6 +51,7 @@ type chain struct {
 	runtimeDir string
 	directory  Dir
 	hops       []hops.Hop
+	sandbox    *sandbox.Sandbox // for the last hop
 	// end ends the session, for the given reason.
 	end     context.CancelCauseFunc
 	cleanup *sysutil.Cleanup
@@ -371,8 +373,13 @@ func (c *chain) createNamespaces(ctx context.Context, index int) (*netns.Namespa
 	settings := netns.Config{
 		UserNamespace: !c.Root, EtcDir: etcDir, RuntimeDir: c.runtimeDir, Hostname: c.Config.Sandbox.Hostname,
 	}
-	if c.resolvConf != nil {
+	isLast := index == len(c.hops)-1
+	// The rules of a sandbox require that the file exists, although the DNS servers can be unknown until a hop provides some.
+	if c.resolvConf != nil || isLast && sandbox.RestrictsFiles(c.Config.Sandbox) {
 		settings.Files = resolvConfFile(c.resolvConf)
+	}
+	if isLast {
+		c.sandbox.Configure(&settings)
 	}
 	set, err := netns.Create(ctx, settings)
 	if err != nil {
@@ -384,7 +391,13 @@ func (c *chain) createNamespaces(ctx context.Context, index int) (*netns.Namespa
 			return nil, err
 		}
 	}
-	return set, c.nameServices.hideFrom(ctx, set)
+	if err := c.nameServices.hideFrom(ctx, set); err != nil {
+		return nil, err
+	}
+	if isLast {
+		return set, c.sandbox.Complete(ctx, set)
+	}
+	return set, nil
 }
 
 // link connects the last set of namespaces with the one before it, or with the host.

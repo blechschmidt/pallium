@@ -107,6 +107,8 @@ help to write them:
 | `newTerminalUser` | Opens a terminal. The method `enter` presses keys, and `expect` waits for output. Wait for a prompt before you enter something. Otherwise, a shell can lose it. |
 | `stateOf` | Returns the process IDs and network namespaces of a session |
 | `newSessionCheck` | Compares the processes, namespaces, mounts, network interfaces and files before and after sessions |
+| `inSandbox`, `execIn` | Run a script in a session with a certain sandbox, or in a running session, and return its output |
+| `virtualUser` | Returns the directory of a virtual user, and deletes it before and after the test |
 | `newPalliumClient` | Starts a [lab](#the-service-lab) with a client. Its method `start` starts a session with certain properties of the network, and `exec` runs programs in it. The test requires root privileges, but the sessions do not: `forEachUser` runs a function as `root` and as `tester`. |
 
 `TestCleanup` ends sessions in all possible ways and checks that nothing is left of them. Extend it if pallium creates

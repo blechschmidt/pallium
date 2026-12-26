@@ -2,10 +2,12 @@ package session
 
 import (
 	"errors"
+	"runtime"
 
 	"github.com/blechschmidt/pallium/internal/config"
 	"github.com/blechschmidt/pallium/internal/hops"
 	"github.com/blechschmidt/pallium/internal/jsonconf"
+	"github.com/blechschmidt/pallium/internal/netns"
 )
 
 // checkSupport returns an error for every setting that a session cannot fulfill. If pallium ignored one, the session
@@ -48,11 +50,14 @@ func checkSupport(c config.Config, root bool) error {
 	}
 
 	sandbox := at.Property("sandbox")
-	missing(sandbox.Property("virtuser"), c.Sandbox.VirtualUser != nil)
-	missing(sandbox.Property("paths"), c.Sandbox.Paths != nil)
+	if c.Sandbox.User != "" && !root {
+		errs = append(errs, sandbox.Property("user").Errorf("requires root privileges"))
+	}
+	if c.Sandbox.DisableUserNamespaces && !netns.CanDisableUserNamespaces() {
+		errs = append(errs, sandbox.Property("unpriv_user_ns").Errorf("cannot be false on the architecture %s", runtime.GOARCH))
+	}
 	missing(sandbox.Property("gui"), c.Sandbox.GUI != config.GUIUnchanged)
 	missing(sandbox.Property("audio"), c.Sandbox.Audio)
 	missing(sandbox.Property("gvisor"), c.Sandbox.GVisor)
-	missing(sandbox.Property("unpriv_user_ns"), c.Sandbox.DisableUserNamespaces)
 	return errors.Join(errs...)
 }

@@ -2,9 +2,9 @@
 
 This document describes the processes, namespaces, mounts and network links of the Go version of pallium: who creates
 them, who may use them, and who removes them. Read it before you change `internal/session`, `internal/netns`,
-`internal/network`, `internal/tunnel`, `internal/netstack`, `internal/slirp`, `internal/forward`, `internal/transfer`,
-`internal/supervisor`, `internal/terminal` or `internal/sysutil`, or if you want to run something in the namespaces of a
-session.
+`internal/sandbox`, `internal/network`, `internal/tunnel`, `internal/netstack`, `internal/slirp`, `internal/forward`,
+`internal/transfer`, `internal/supervisor`, `internal/terminal` or `internal/sysutil`, or if you want to run something in
+the namespaces of a session.
 
 - [Processes](#processes)
 - [Why pallium starts itself again](#why-pallium-starts-itself-again)
@@ -25,6 +25,7 @@ session.
 - [Port forwarding](#port-forwarding)
 - [Services of the host](#services-of-the-host)
 - [Mounts](#mounts)
+- [Sandbox](#sandbox)
 - [Terminal and signals](#terminal-and-signals)
 - [Cleanup](#cleanup)
 - [Trust boundaries](#trust-boundaries)
@@ -177,7 +178,8 @@ owner can write to it.
   killed, its files remain until the user starts the next session of any profile. All commands ignore them.
 - **State:** The file `state` exists as soon as the session is ready. Nobody ever sees it incomplete, because it is
   written with another name first. Scripts can use it, too. For example, `jq '.chain[-1].netns.pid' state` prints the
-  process ID of the init process in the last set.
+  process ID of the init process in the last set. It also contains the user as whom the programs of the user run
+  (`account`), so that `exec` and `shell` do the same as `run`, even if the profile has changed in the meantime.
 - **Changes to `/etc`:** Other users of the host have access to the directory of a session with root privileges, because
   programs in the session can belong to them. Every file in it therefore has a mode (`netns.File`). If a program of a hop
   needs a changed copy of its configuration file, only root can read it, since such files can contain passwords and keys.
@@ -196,6 +198,10 @@ namespace nor outside of it.
 | without root privileges | Starts in the user namespace of the set | Starts in a nested user namespace: real ID → 0 |
 | with root privileges | Starts as root of the host | `setgroups`, `setgid` and `setuid` before the start |
 
+A [virtual user](#sandbox) has the ID of the real one. Only the names and the home directory are different. With root
+privileges, a profile can select another user of the system with the property `user`. `sandbox.FindAccount` determines
+this user before the session starts, because `/etc/passwd` can be different in it.
+
 `security.IsRoot` returns true in a user namespace. Only the front end may call it.
 
 ## Running programs
@@ -206,7 +212,7 @@ messages:
 | Direction | Message | Content |
 |---|---|---|
 | → init | `program` | Arguments, environment, working directory, umask, user, size of the terminal. File descriptors for standard input, output and error, and further files |
-| ← init | `started` or `error` | Process ID and, if requested, the terminal |
+| ← init | `started` or `error` | Process ID, the working directory and, if requested, the terminal |
 | → init | `signal` | A signal for the process group of the program |
 | ← init | `exited` | Exit status |
 
@@ -215,9 +221,14 @@ messages:
 - If the connection is closed before the program has ended, the init process ends the process group: first with
   `SIGTERM`, and after two seconds with `SIGKILL`. A client that has crashed does not leave its program behind.
 - The init process looks up the program in the `PATH` of the program, because it sees the same files.
+- The client can permit another working directory (`OptionalDir`). If the desired one does not exist in the set, the
+  program starts in the root directory, and the client learns about it. This is necessary for the current directory of
+  the user, which is often not available in a [sandbox](#sandbox).
 - The init process collects all ended processes in its PID namespace, including those whose parents have ended. For
   this, it calls `wait4` for any child. This must not happen while a program is being started, because the Go standard
   library waits for the new process itself if the start fails. A lock ensures this.
+- The restrictions in the configuration of the set apply to every program in it, whoever starts it, see
+  [Sandbox](#sandbox).
 
 ## Access from other processes
 
@@ -852,14 +863,16 @@ The init process does the following in its mount namespace:
 
 1. It sets the propagation of all mounts to `slave`. New mounts on the host still appear in the namespace, for example a
    USB drive, but the host does not see those of the namespace.
-2. It mounts an overlay on `/etc`. The lower layer is the `/etc` of the host. The changes are stored in the directory of
+2. It opens the sources of those mounts that need the files of the host (`Mount.Original`), because the next steps hide
+   some of them. For example, the home directory of a virtual user of root is in `/etc/pallium`.
+3. It mounts an overlay on `/etc`. The lower layer is the `/etc` of the host. The changes are stored in the directory of
    the session.
-3. It replaces the files in `/etc` that the configuration contains, such as `resolv.conf`.
-4. It mounts `/proc` for the new PID namespace.
-5. It opens the sources of the mounts in the configuration.
+4. It replaces the files in `/etc` that the configuration contains, such as `resolv.conf`.
+5. It mounts `/proc` for the new PID namespace.
 6. It covers the runtime directory of pallium with an empty file system, so that programs cannot see the state of the
    sessions.
-7. It carries out the mounts.
+7. It opens the sources of all other mounts.
+8. It carries out the mounts.
 
 The overlay is the reason that every set has its own `/etc/resolv.conf`. A bind mount of this single file would not be
 enough: it disappears when a program on the host replaces the file, as NetworkManager does. On many systems, the file is
@@ -867,14 +880,71 @@ a symbolic link to a file outside of `/etc`. pallium always replaces the file in
 root privileges, it would otherwise change the file of the host. Without root privileges, the changed files belong to
 the user, so programs can change them as well. This affects only their own set.
 
-A mount has a source, a target, a type and options. It is a recursive bind mount if it has no type. Missing targets are
-created, also in directories of the host if nothing is mounted there. All sources are opened before the first mount, so
-a mount never hides the source of another. Sources can be *in* the runtime directory. If a source contains the whole
-runtime directory, as `/run` does, the runtime directory remains hidden at the target, too.
+A profile can make single files of `/etc` available in a sandbox, or mount something on them. After that, a new file in
+the overlay would not appear in the sandbox. `etc` in `internal/netns` therefore remembers the paths of all mounts, and
+writes to these files instead of replacing them. By then, they are already those of the set.
+
+A `Mount` has a source, a target, a type and options. It is a recursive bind mount if it has no type. All sources are
+opened before the first mount, so a mount never hides the source of another. This also means that a source in the runtime
+directory does not exist, unless it is an original one. If a source contains the whole runtime directory, as `/run` does,
+the runtime directory remains hidden at the target, too. Two kinds are not mounts in the strict sense:
+
+- **Links** (`Mount.Link`) are symbolic links that the init process creates, such as `/bin` for `/usr/bin`.
+- **Denied paths** (`Mount.Deny`) are covered with an empty file or directory without permissions. If the path does not
+  exist, there is nothing to do.
+
+`openTarget` finds the place of a mount and creates what does not exist on the way to it, also in directories of the host
+if nothing is mounted there. If the init process is not allowed to do so, for example in `/usr`, it mounts a new directory
+with the same entries on this one (`substitute`) and creates the rest in there. The function follows symbolic links
+itself, because the init process has files of the host open. A program could have prepared a link to `/proc/self/fd` in a
+previous session, for example in the home directory of a virtual user, and the mount would otherwise be somewhere on the
+host.
 
 A new file system for the root directory needs an additional step, because it does not take effect for processes that
 are already running. The init process mounts it elsewhere and then exchanges it for the old one with `pivot_root`. The
 old root directory is only detached after all other mounts, because it contains their sources.
+
+## Sandbox
+
+`internal/sandbox` converts the property `sandbox` of a profile to a configuration for the last set of the session. The
+supervisor calls it before it creates the first set, so mistakes in a profile have no consequences.
+
+| Restriction | Implementation |
+|---|---|
+| File system | A new, empty root directory, in which only the permitted files are mounted |
+| Virtual user | A home directory of their own, and new versions of `/etc/passwd`, `/etc/group` and `/etc/hostname` |
+| Another user of the system | The identity of the programs, see [User and group IDs](#user-and-group-ids) |
+| No new privileges | `PR_SET_NO_NEW_PRIVS` for all programs of every sandbox, including those that run as root of the set |
+| No user namespaces | A filter for system calls |
+
+**Rules for the file system.** `rules.go` creates a tree of all paths for which there is a rule. A rule is always at the
+real path of a file, without symbolic links, and the links on the way to it become part of the tree as well. Otherwise, a
+file that a profile excludes could remain available under a second name, such as `/lib` and `/usr/lib`. The function
+`mounts` walks through the tree from top to bottom and converts it to a list of mounts. It omits those that change
+nothing, for example that of a directory in another one that is already available. The tests of the rules compare the
+result with a simulation of the mounts, which looks up every path like the kernel.
+
+**Order.** A directory always comes before what is in it. Otherwise, its mount would cover the others. The order in the
+profile has no influence.
+
+**New files on the host.** Only the target of a mount can create files on the host, see [Mounts](#mounts). The home
+directory of a new virtual user has another name until the skeleton has been copied, and a lock makes a second session
+wait. Otherwise, the rest of the skeleton would be missing forever if the user interrupted the first start. A temporary
+home directory is a `tmpfs` in the set. The supervisor copies the skeleton to it with `internal/transfer` before the first
+program starts.
+
+**User namespaces.** The filter refuses the system calls `unshare` and `setns` for namespaces and `clone` for user
+namespaces. It cannot examine the arguments of `clone3`, so that this system call seems to be missing, and C libraries use
+`clone` instead. The numbers of system calls depend on the architecture. On those that are not in the list, the property
+is an error, and programs for an architecture that the filter does not know cannot run. The init process cannot install
+the filter in the thread that starts the program, because it would prevent the nested user namespace of the program. That
+is why it starts `pallium internal launch` in place of the program. This process installs the filter, reports success and
+becomes the program. If something fails, it reports the reason. Its environment is that of the program, but it does not
+use it. If another user has no access to the executable file of pallium, `reexec.Executable` provides a copy in memory.
+
+**The environment** of a program is that of the user, apart from the variables that describe the user, and those that lead
+to their home directory (`Account.Environment`). Another user of the system also gets no `XDG_RUNTIME_DIR` and no address
+of the D-Bus, because they have no access to them.
 
 ## Terminal and signals
 
@@ -1023,9 +1093,22 @@ Root of a set can also remove the mounts of the init process. What they have cov
 of the host and the state of the sessions. Only a [new root directory](#mounts) prevents this, because nothing is below
 it. Without one, all programs can access the files of the user on the host anyway.
 
-With root privileges, programs that run as root are not confined by any of this: they are root of the host.
+With root privileges, programs that run as root are not confined by any of this: they are root of the host. For example,
+they can mount a disk or load a module of the kernel. This also applies to a sandbox, so pallium shows a warning, unless
+the profile contains the property `user`.
 
-The isolation of the file system and restrictions of system calls are the task of the sandbox, not of the namespaces.
+In a [sandbox](#sandbox), the following applies in addition:
+
+- Files that are not permitted are not only hidden: there is no mount below which they could appear again. Paths that a
+  profile excludes in a permitted directory are the only exception. As the programs cannot remove mounts, this is no
+  difference for them, but it is one for programs that run as root of the set.
+- A program that runs as root of the set belongs to the same user namespace as the init process, and can control it. The
+  init process therefore closes all files outside of the sandbox after the mounts. It only keeps its own version of
+  `/etc`, because the DNS servers can change later.
+- The home directory of a virtual user and all permitted files of the user can have been changed by the programs. pallium
+  does not trust them in the next session.
+- The programs can use the terminal of the user only through pallium, which passes on the data, see [Terminal and
+  signals](#terminal-and-signals). They cannot simulate input for the shell of the user.
 
 ## External programs
 
@@ -1080,6 +1163,7 @@ start any.
 | `internal/sysutil` | Cleanup, processes in the background, their output, external programs, kernel parameters |
 | `internal/supervisor` | Both sides of the connection between front end and supervisor, including questions to the user |
 | `internal/netns` | Sets of namespaces, the init process, mounts, starting programs and joining sessions |
+| `internal/sandbox` | Restrictions of the file system, virtual users, and the identity and environment of programs |
 | `internal/network` | Links between namespaces, addresses, routes, forwarding, the bridge, TUN and TAP devices, the state of the host, and waiting until data has been delivered |
 | `internal/netstack` | The network stack in user space. This is the only package that uses gVisor |
 | `internal/tunnel` | The tunnels of the hops: their network interfaces and the programs at their other end |

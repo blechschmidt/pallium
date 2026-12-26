@@ -126,6 +126,15 @@ func TestDocumentedProfiles(t *testing.T) {
 			servers := []hops.DNSServer{{Address: netip.MustParseAddrPort("9.9.9.9:53")}}
 			c.Network.Chain = []hops.Hop{&hops.Dummy{Options: hops.Options{DNS: servers}}}
 		},
+		"doc/overview.md: File System": func(c *Config) {
+			c.Sandbox.Paths = &Paths{
+				Mode: PathModeAppend, Whitelist: []string{"/home/you/project", "/dev/video*"}, Blacklist: []string{"/etc/ssh"},
+				Bind: []BindMount{{"/mnt", "/home/you/Downloads"}},
+			}
+		},
+		"doc/overview.md: Real Users": func(c *Config) {
+			c.Sandbox.User, c.Sandbox.VirtualUser = "john", &VirtualUser{Name: "browser", Skeleton: "/etc/skel"}
+		},
 		"README.md: Hardened browser": hardenedBrowser,
 		"README.md: Network Chaining": func(c *Config) {
 			c.Sandbox.GUI, c.Sandbox.Audio = GUIXpra, true
@@ -180,7 +189,7 @@ func TestDocumentedProfiles(t *testing.T) {
 // TestDocumentedProperties makes sure that every property in the tables of the documentation is known.
 func TestDocumentedProperties(t *testing.T) {
 	const script = "doc/overview.md: Script"
-	// Each document contains the unknown property "?". The warning about it lists all known ones.
+	// Each document contains the unknown property "?". The warning or error about it lists all known ones.
 	documents := map[string]string{
 		script: "", // It gets all unknown properties, so there is no warning.
 		"doc/overview.md: General properties for hops": `{"chain": [{"type": "dummy", "?": 0}]}`,
@@ -192,7 +201,9 @@ func TestDocumentedProperties(t *testing.T) {
 		"doc/overview.md: WireGuard":                   `{"chain": [{"type": "wireguard", "config": "a", "?": 0}]}`,
 		"doc/overview.md: PPP":                         `{"chain": [{"type": "ppp", "?": 0}]}`,
 		"doc/overview.md: Network":                     `{"network": {"?": 0}}`,
+		"doc/overview.md: Sandbox":                     `{"sandbox": {"?": 0}}`,
 		"doc/overview.md: Virtual Users":               `{"sandbox": {"virtuser": {"name": "a", "?": 0}}}`,
+		"doc/overview.md: File System":                 `{"sandbox": {"paths": {"?": 0}}}`,
 		"doc/overview.md: Bridging":                    `{"network": {"bridge": {"?": 0}}}`,
 	}
 	for _, section := range readSections(t) {
@@ -215,11 +226,18 @@ func TestDocumentedProperties(t *testing.T) {
 			continue
 		}
 		profile, err := Parse([]byte(document))
-		if err != nil || len(profile.Warnings) != 1 {
-			t.Errorf("%s: got (%+v, %v), want a warning", section.name, profile, err)
+		var message string
+		switch {
+		case err != nil:
+			message = err.Error()
+		case len(profile.Warnings) == 1:
+			message = profile.Warnings[0]
+		}
+		_, list, ok := strings.Cut(strings.TrimSuffix(message, ")"), "(supported: ")
+		if !ok {
+			t.Errorf("%s: got (%+v, %v), want a list of the supported properties", section.name, profile, err)
 			continue
 		}
-		_, list, _ := strings.Cut(strings.TrimSuffix(profile.Warnings[0], ")"), "(supported: ")
 		for _, property := range section.properties {
 			if !slices.Contains(strings.Split(list, ", "), property) {
 				t.Errorf("%s: the property %q is unknown", section.name, property)

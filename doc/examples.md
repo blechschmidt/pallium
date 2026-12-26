@@ -24,7 +24,7 @@ You can now run the profile:
 file1 file2
 [you@computer /]$ pallium run john
 [johndoe@pallium ~]$ id
-uid=1000(johndoe) gid=1000(johndoe) groups=1000(johndoe),65534(nobody)
+uid=1000(johndoe) gid=1000(johndoe) groups=1000(johndoe),65534
 [johndoe@pallium ~]$ pwd
 /home/johndoe
 [johndoe@pallium ~]$ ls /mnt

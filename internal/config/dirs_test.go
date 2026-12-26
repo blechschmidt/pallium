@@ -64,6 +64,9 @@ func TestProfilePath(t *testing.T) {
 		if got, want := dirs.VirtualUsers(), "/etc/pallium/virtuser"; got != want {
 			t.Errorf("got the directory %q for virtual users, want %q", got, want)
 		}
+		if got, want := dirs.Config(), "/etc/pallium"; got != want {
+			t.Errorf("got the directory %q for the configuration, want %q", got, want)
+		}
 	})
 	t.Run("file", func(t *testing.T) {
 		t.Chdir(t.TempDir())

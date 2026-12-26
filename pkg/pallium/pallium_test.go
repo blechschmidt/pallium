@@ -21,7 +21,7 @@ func TestLoadProfile(t *testing.T) {
 	const document = `{"chain": [{"type": "tor", "user": "debian-tor"}], "sandbox": {"gvisorr": true}}`
 	want := &pallium.Tor{User: "debian-tor", Timeout: 5 * time.Minute, CircuitBuildTimeout: time.Minute}
 	warnings := []string{"sandbox.gvisorr: unknown property (supported: audio, files, gui, gvisor, hostname, paths, " +
-		"unpriv_user_ns, virtuser, workdir)"}
+		"unpriv_user_ns, user, virtuser, workdir)"}
 	path := filepath.Join(t.TempDir(), "tor.json")
 	if err := os.WriteFile(path, []byte(document), 0o600); err != nil {
 		t.Fatal(err)

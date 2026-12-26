@@ -81,6 +81,9 @@ func findRuntime(s system) string {
 	return filepath.Join(s.sharedMemory, fmt.Sprintf("%s-%d", appName, s.uid))
 }
 
+// Config returns the directory with the whole configuration. It does not have to exist.
+func (d Dirs) Config() string { return d.config }
+
 // Profiles returns the directory with the profiles that can be selected by name. It does not have to exist.
 func (d Dirs) Profiles() string { return filepath.Join(d.config, "profiles") }
 

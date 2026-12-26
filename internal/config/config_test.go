@@ -507,6 +507,7 @@ func TestParseSandbox(t *testing.T) {
 			"default workdir":  {document: `{"sandbox": {"workdir": null}}`},
 			"current workdir":  {document: `{"sandbox": {"workdir": ""}}`, change: func(c *Config) { c.Sandbox.Workdir = "." }},
 			"hostname":         {document: `{"sandbox": {"hostname": "my-pc"}}`, change: func(c *Config) { c.Sandbox.Hostname = "my-pc" }},
+			"user":             {document: `{"sandbox": {"user": "nobody"}}`, change: func(c *Config) { c.Sandbox.User = "nobody" }},
 			"64 letters":       {document: `{"sandbox": {"hostname": "` + longName + longName + `"}}`, change: func(c *Config) { c.Sandbox.Hostname = longName + longName }},
 			"empty":            {document: `{"sandbox": {}}`},
 		},
@@ -562,6 +563,7 @@ func TestParseSandbox(t *testing.T) {
 					"spaces",
 			},
 			"empty hostname": {document: `{"sandbox": {"hostname": ""}}`, wantErr: "sandbox.hostname: must not be empty"},
+			"empty user":     {document: `{"sandbox": {"user": ""}}`, wantErr: "sandbox.user: must not be empty"},
 			"no object":      {document: `{"sandbox": []}`, wantErr: "sandbox: must be an object, not an array"},
 		},
 	} {
@@ -602,7 +604,7 @@ func TestParseProfile(t *testing.T) {
 				warnings: []string{
 					"network.kil_switch: unknown property (supported: bridge, chain, force_slirp, kill_switch, " +
 						"outbound_interface, port_forwarding, routes, slirp_backend)",
-					"sandbox.gvisorr: unknown property (supported: audio, files, gui, gvisor, hostname, paths, unpriv_user_ns, " +
+					"sandbox.gvisorr: unknown property (supported: audio, files, gui, gvisor, hostname, paths, unpriv_user_ns, user, " +
 						"virtuser, workdir)",
 					"run.cmd: unknown property (supported: command, quiet)",
 				},
@@ -703,6 +705,7 @@ func testWrongTypes(t *testing.T) {
 		{`{"sandbox": {"unpriv_user_ns": %s}}`, "boolean"},
 		{`{"sandbox": {"workdir": %s}}`, "null string"},
 		{`{"sandbox": {"hostname": %s}}`, "string"},
+		{`{"sandbox": {"user": %s}}`, "string"},
 
 		{`{"chain": [{"type": %s}]}`, ""}, // Only some strings are valid.
 		{`{"chain": [{"type": "dummy", "dns": %s}]}`, "array"},

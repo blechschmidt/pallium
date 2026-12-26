@@ -365,4 +365,5 @@ This particularly affects GUI programs that detect running program instances and
 As an example, consider a web browser running normally as your main user in the default network namespace.
 When you then instruct the browser to open a URL from a pallium profile that is running as your main user as well,
 it will likely open that URL inside the instance running in the default network namespace.
-To overcome this problem, you can make use of the virtual user feature or use real user isolation with root privileges.
+To overcome this problem, you can make use of [virtual users](/doc/overview.md#virtual-users) or, with root privileges, of
+[another real user](/doc/overview.md#real-users).

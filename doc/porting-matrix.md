@@ -110,7 +110,7 @@ of the row:
 | PRF-18 | `paths` in `/etc/pallium/global.json` overrides the location of external programs. The file must belong to root and must not be writable by others | `pallium/util.py:584` | `pallium/util.py` | `internal/config`, `internal/sysutil` | `TestGlobalConfig`, `TestLookupTool/global_config`, `integration.TestSlirp/global_config` | pass |
 | PRF-19 | Temporary files are kept in a directory that is removed on exit | `pallium/util.py:466` | `pallium/util.py` | `internal/session`, `internal/tunnel` | `integration.TestCleanup`, `integration.TestTor/root/user`, `integration.TestTor/tester/user` | pass |
 | PRF-20 | Everything is cleaned up after a normal exit, `SIGINT`, `SIGTERM` and a failed setup ([F46](#findings)) | `pallium/onexit.py:27`, `pallium/profiles.py:1277` | `pallium/onexit.py`, `pallium/profiles.py` | `internal/sysutil`, `internal/netns`, `internal/supervisor`, `internal/session` | `integration.TestCleanup`, `integration.TestSupervisorCleanup` | pass |
-| PRF-21 | By default, only the network is isolated. Host files and the X11 socket stay available | `README.md:282`, `doc/examples.md:129` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestDefaultIsolation` | todo T10 |
+| PRF-21 | By default, only the network is isolated. Host files and the X11 socket stay available | `README.md:282`, `doc/examples.md:129` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestDefaultIsolation` | pass |
 | PRF-22 | With `Profile.debug`, `tcpdump` records the traffic of every interface. In Go, this is the command `capture` of `debug --pyshell`, or the option `CaptureDir` of the Go package. It does not need `tcpdump` | `pallium/debugging.py:17` | `pallium/debugging.py`, `pallium/profiles.py` | `internal/session`, `internal/capture` | `integration.TestDebugCapture`, `integration.TestCapture` | pass |
 | PRF-23 | Other systems than Linux are rejected | `pallium/cmd.py:355` | `pallium/cmd.py` | `cmd/pallium` | ci | ported T14 |
 
@@ -268,26 +268,27 @@ of the row:
 |---|---|---|---|---|---|---|
 | CFG-34 | `virtuser` as a string | `doc/overview.md:104` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/config` | `TestParseSandbox/virtuser_string` | pass |
 | CFG-35 | `virtuser.name` | `doc/overview.md:108` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/config` | `TestParseSandbox/virtuser_object` | pass |
-| CFG-36 | `virtuser.skeleton` (default `/etc/skel`) | `doc/overview.md:109` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/sandbox` | `integration.TestVirtualUser/skeleton` | todo T10 |
-| CFG-37 | `"skeleton": false` creates an empty home | `pallium/virtuser.py:27`, `tests/test_cli.py:109` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/sandbox` | `integration.TestVirtualUser/no_skeleton` | todo T10 |
-| CFG-38 | `virtuser` with the value `$tmp`: the home exists only in memory ([F38](#findings)) | `doc/overview.md:119` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/sandbox` | `integration.TestVirtualUser/temporary` | todo T10 |
+| CFG-36 | `virtuser.skeleton` (default `/etc/skel`) | `doc/overview.md:109` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/sandbox` | `integration.TestVirtualUser/skeleton` | pass |
+| CFG-37 | `"skeleton": false` creates an empty home | `pallium/virtuser.py:27`, `tests/test_cli.py:109` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/sandbox` | `integration.TestVirtualUser/no_skeleton`, `TestPrepareHome` | pass |
+| CFG-38 | `virtuser` with the value `$tmp`: the home exists only in memory, and also contains the skeleton ([F38](#findings)) | `doc/overview.md:119` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/sandbox` | `integration.TestVirtualUser/temporary` | pass |
 | CFG-39 | `gui` with `true` | `README.md:262` | `pallium/sandbox.py`, `pallium/xpra.py` | `internal/gui` | `integration.TestGUI/xpra` | todo T11 |
 | CFG-40 | `gui` with `"xpra"`, the same as `true` | `pallium/sandbox.py:445` | `pallium/sandbox.py`, `pallium/xpra.py` | `internal/gui` | `TestParseSandbox/gui` | todo T11 |
 | CFG-41 | `gui` with `"expose"`: make the X11 socket of the host available ([F43](#findings)) | `pallium/sandbox.py:448` | `pallium/sandbox.py` | `internal/gui` | `integration.TestGUI/expose` | todo T11 |
 | CFG-42 | `audio` ([F34](#findings)) | `README.md:262` | `pallium/sandbox.py`, `pallium/audio.py` | `internal/audio` | `integration.TestAudio` | stub T11 |
 | CFG-43 | `gvisor` | `README.md:112` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestGVisor/kernel` | todo T10 |
-| CFG-44 | `paths.mode` with `"append"` (default): rules extend the default rules of a virtual user | `pallium/sandbox.py:586` | `pallium/sandbox.py` | `internal/sandbox` | `TestPathRules/append` | todo T10 |
-| CFG-45 | `paths.mode` with `"base"`: rules start with an empty file system | `pallium/sandbox.py:587` | `pallium/sandbox.py` | `internal/sandbox` | `TestPathRules/base`, `integration.TestPaths/base_mode` | todo T10 |
-| CFG-46 | `paths.bind`: list of `[target, source]` | `README.md:117`, `doc/examples.md:98` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/bind` | todo T10 |
-| CFG-47 | `paths.whitelist`, also with patterns such as `/dev/video*` | `doc/examples.md:74` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/whitelist` | todo T10 |
-| CFG-48 | `paths.blacklist` ([F37](#findings)) | `pallium/sandbox.py:59` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/blacklist` | stub T10 |
-| CFG-49 | `paths.fsmount`: list of `[target, file system type]` | `pallium/sandbox.py:104` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/fsmount` | todo T10 |
+| CFG-44 | `paths.mode` with `"append"` (default): rules extend the default rules of a virtual user | `pallium/sandbox.py:586` | `pallium/sandbox.py` | `internal/sandbox` | `TestPathRules/append` | pass |
+| CFG-45 | `paths.mode` with `"base"`: rules start with an empty file system | `pallium/sandbox.py:587` | `pallium/sandbox.py` | `internal/sandbox` | `TestPathRules/base`, `integration.TestPaths/base_mode` | pass |
+| CFG-46 | `paths.bind`: list of `[target, source]` | `README.md:117`, `doc/examples.md:98` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/bind` | pass |
+| CFG-47 | `paths.whitelist`, also with patterns such as `/dev/video*` | `doc/examples.md:74` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/whitelist`, `TestFind` | pass |
+| CFG-48 | `paths.blacklist`, for files, too ([F37](#findings)) | `pallium/sandbox.py:59` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/blacklist` | pass |
+| CFG-49 | `paths.fsmount`: list of `[target, file system type]` | `pallium/sandbox.py:104` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/fsmount` | pass |
 | CFG-50 | Invalid values of `gui` and `paths.mode`, unknown kinds of path rules and malformed rules are errors ([F56](#findings)) | `pallium/sandbox.py:449`, `pallium/sandbox.py:591`, `pallium/sandbox.py:607`, `pallium/sandbox.py:86` | `pallium/sandbox.py` | `internal/config` | `TestParseSandbox/invalid` | pass |
 | CFG-51 | `files`, the documented name of `paths` ([F01](#findings)) | `doc/overview.md:94`, `doc/examples.md:12` | `pallium/sandbox.py` | `internal/config` | `TestParseSandbox/files` | pass |
-| CFG-52 | `unpriv_user_ns` (default `true`): `false` prevents the creation of user namespaces with seccomp ([F41](#findings)) | `pallium/sandbox.py:619`, `pallium/sandbox.py:539` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestUserNamespaceFilter` | todo T10 |
-| CFG-53 | `workdir` | `pallium/sandbox.py:620` | `pallium/sandbox.py` | `internal/session`, `internal/sandbox` | `integration.TestExec/workdir`, `integration.TestPaths/workdir` | ported T10 |
-| CFG-54 | `hostname` (default `pallium`) | `pallium/sandbox.py:621` | `pallium/sandbox.py` | `internal/session`, `internal/sandbox` | `integration.TestExec/inline_json`, `integration.TestVirtualUser/hostname` | ported T10 |
+| CFG-52 | `unpriv_user_ns` (default `true`): `false` prevents the creation of user namespaces with seccomp ([F41](#findings)) | `pallium/sandbox.py:619`, `pallium/sandbox.py:539` | `pallium/sandbox.py` | `internal/netns`, `internal/sandbox` | `integration.TestUserNamespaceFilter` | pass |
+| CFG-53 | `workdir` | `pallium/sandbox.py:620` | `pallium/sandbox.py` | `internal/session`, `internal/sandbox` | `integration.TestExec/workdir`, `integration.TestPaths/workdir` | pass |
+| CFG-54 | `hostname` (default `pallium`) | `pallium/sandbox.py:621` | `pallium/sandbox.py` | `internal/session`, `internal/sandbox` | `integration.TestExec/inline_json`, `integration.TestVirtualUser/hostname` | pass |
 | CFG-55 | The application inherits the environment. Only the Python API can change this, with `env` and `inherit_env`. In Go, the field `Env` of the command does so | `pallium/sandbox.py:407` | `pallium/sandbox.py` | `internal/session`, `pkg/pallium` | `integration.TestExec/command`, `integration.TestAPI/run` | pass |
+| CFG-56 | `user`: the user of the system who runs the applications. The Python version has only an attribute for it, but no property ([F36](#findings)) | `README.md:287`, `pallium/profiles.py:113` | `pallium/profiles.py`, `pallium/sandbox.py` | `internal/config`, `internal/sandbox` | `TestParseSandbox/other/user`, `integration.TestRealUser/identity` | pass |
 
 ## Hops
 
@@ -415,16 +416,16 @@ of the row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| SBX-01 | The file system is restricted if `virtuser` or `paths` is set | `doc/overview.md:94`, `pallium/sandbox.py:593` | `pallium/sandbox.py` | `internal/sandbox` | `TestPathRules/defaults` | todo T10 |
-| SBX-02 | File system restrictions work without a virtual user | `README.md:10` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/without_virtuser` | todo T10 |
-| SBX-03 | A virtual user gets its own mount and PID namespaces and fresh file systems at `/tmp`, `/run` and similar locations ([F39](#findings)) | `doc/overview.md:98`, `pallium/sandbox.py:124` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestVirtualUser/isolation` | todo T10 |
-| SBX-04 | The home of a virtual user is kept at `~/.config/pallium/virtuser/<name>/home` | `doc/overview.md:101` | `pallium/virtuser.py` | `internal/sandbox` | `integration.TestVirtualUser/persistent_home` | todo T10 |
-| SBX-05 | A nested user namespace prevents the application from changing the administrative namespaces | `doc/overview.md:111`, `pallium/sandbox.py:803` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestVirtualUser/administrative_namespace` | todo T10 |
-| SBX-06 | `/etc/passwd`, `/etc/group` and `/etc/hostname` contain only the virtual user and host name | `doc/examples.md:38`, `pallium/sandbox.py:456` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestVirtualUser/identity` | todo T10 |
-| SBX-07 | The application starts in the home of the virtual user | `doc/examples.md:40`, `pallium/sandbox.py:521` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestVirtualUser/working_directory` | todo T10 |
-| SBX-08 | Blacklisted paths are covered by files and directories without permissions | `pallium/sandbox.py:264` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/blacklist` | todo T10 |
-| SBX-09 | Missing mount points are created | `pallium/sandbox.py:181` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/missing_target` | todo T10 |
-| SBX-10 | Rules for nested paths apply from the root down, and exact paths take precedence over patterns | `pallium/sandbox.py:205` | `pallium/sandbox.py` | `internal/sandbox` | `TestPathRules/precedence` | todo T10 |
+| SBX-01 | The file system is restricted if `virtuser` or `paths` is set | `doc/overview.md:94`, `pallium/sandbox.py:593` | `pallium/sandbox.py` | `internal/sandbox` | `TestPathRules/defaults` | pass |
+| SBX-02 | File system restrictions work without a virtual user | `README.md:10` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/without_virtuser` | pass |
+| SBX-03 | A virtual user gets its own mount and PID namespaces and fresh file systems at `/tmp`, `/run` and similar locations ([F39](#findings)) | `doc/overview.md:98`, `pallium/sandbox.py:124` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestVirtualUser/isolation` | pass |
+| SBX-04 | The home of a virtual user is kept at `~/.config/pallium/virtuser/<name>/home` | `doc/overview.md:101` | `pallium/virtuser.py` | `internal/sandbox` | `integration.TestVirtualUser/persistent_home` | pass |
+| SBX-05 | A nested user namespace prevents the application from changing the administrative namespaces | `doc/overview.md:111`, `pallium/sandbox.py:803` | `pallium/sandbox.py` | `internal/netns`, `internal/sandbox` | `integration.TestVirtualUser/administrative_namespace` | pass |
+| SBX-06 | `/etc/passwd`, `/etc/group` and `/etc/hostname` contain only the virtual user and host name | `doc/examples.md:38`, `pallium/sandbox.py:456` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestVirtualUser/identity` | pass |
+| SBX-07 | The application starts in the home of the virtual user | `doc/examples.md:40`, `pallium/sandbox.py:521` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestVirtualUser/working_directory` | pass |
+| SBX-08 | Blacklisted paths are covered by files and directories without permissions | `pallium/sandbox.py:264` | `pallium/sandbox.py` | `internal/netns`, `internal/sandbox` | `integration.TestPaths/blacklist`, `integration.TestRootMount/denied` | pass |
+| SBX-09 | Missing mount points are created. If this is not permitted in a directory, a new one with the same content takes its place, where the Python version failed | `pallium/sandbox.py:181` | `pallium/sandbox.py` | `internal/netns` | `integration.TestPaths/missing_target`, `integration.TestMounts/substitute` | pass |
+| SBX-10 | Rules for nested paths apply from the root down, and exact paths take precedence over patterns | `pallium/sandbox.py:205` | `pallium/sandbox.py` | `internal/sandbox` | `TestPathRules/precedence` | pass |
 | SBX-11 | With gVisor, system calls are handled by the gVisor kernel | `README.md:8`, `doc/FAQ.md:3` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestGVisor/kernel` | todo T10 |
 | SBX-12 | With gVisor, `exec` and `shell` join the running container | `pallium/sandbox.py:661` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestGVisor/exec` | todo T10 |
 | SBX-13 | With gVisor, interactive programs can use the terminal | `pallium/sandbox.py:737` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestGVisor/terminal` | todo T10 |
@@ -434,7 +435,7 @@ of the row:
 | SBX-17 | With `gui`, applications use a nested X11 server and cannot reach the one of the host | `README.md:263`, `pallium/xpra.py:33` | `pallium/xpra.py`, `pallium/xlib.py` | `internal/gui` | `integration.TestGUI/host_socket` | todo T11 |
 | SBX-18 | X11 access for programs that run as another user ([F35](#findings)) | `README.md:261`, `pallium/graphics.py:96` | `pallium/graphics.py`, `pallium/xlib.py` | `internal/gui` | `integration.TestGUI/other_user` | stub T11 |
 | SBX-19 | A Unix socket proxy relays audio to the PulseAudio daemon of the calling user ([F34](#findings)) | `README.md:266`, `pallium/audio.py:119` | `pallium/audio.py` | `internal/audio` | `integration.TestAudio/proxy` | stub T11 |
-| SBX-20 | As root, the application can run as another real user ([F36](#findings)) | `README.md:287`, `pallium/profiles.py:113` | `pallium/profiles.py`, `pallium/sandbox.py` | `internal/sandbox` | `integration.TestRealUser` | stub T10 |
+| SBX-20 | As root, the application can run as another real user, which the property `user` selects ([F36](#findings)) | `README.md:287`, `pallium/profiles.py:113` | `pallium/profiles.py`, `pallium/sandbox.py` | `internal/sandbox` | `integration.TestRealUser` | pass |
 | SBX-21 | With gVisor, a program in any other namespace than the last one, which `--namespace` selects, runs without gVisor | `README.md:225`, `pallium/sandbox.py:635` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestGVisor/namespace` | todo T10 |
 
 ## Networking behavior
@@ -560,8 +561,8 @@ options `-device` and `-proxy` on with two dashes ([F59](#findings)).
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| PYT-22 | `test_virtuser` | `tests/test_cli.py:104` | `pallium/virtuser.py`, `pallium/sandbox.py` | `internal/sandbox` | `integration.TestVirtualUser/identity` | todo T10 |
-| PYT-23 | `test_mv` | `tests/test_cli.py:115` | `pallium/cmd.py` | `internal/cli` | `integration.TestMove/to_sandbox`, `integration.TestMove/from_sandbox`, `integration.TestCopy/recursive` | ported T10 |
+| PYT-22 | `test_virtuser` | `tests/test_cli.py:104` | `pallium/virtuser.py`, `pallium/sandbox.py` | `internal/sandbox` | `integration.TestVirtualUser/identity` | pass |
+| PYT-23 | `test_mv` | `tests/test_cli.py:115` | `pallium/cmd.py` | `internal/cli`, `internal/transfer` | `integration.TestVirtualUser/transfer`, `integration.TestMove/to_sandbox`, `integration.TestMove/from_sandbox`, `integration.TestCopy/recursive` | pass |
 | PYT-24 | `test_port_forwarding` | `tests/test_cli.py:156` | `pallium/slirp.py`, `pallium/profiles.py` | `internal/forward` | `integration.TestPortForwarding/tcp` | pass |
 
 ### `tests/test_config.py` ([F50](#findings))
@@ -577,10 +578,10 @@ options `-device` and `-proxy` on with two dashes ([F59](#findings)).
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
 | PYT-28 | `test_gvisor` | `tests/test_sandbox.py:28` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestGVisor/kernel` | todo T10 |
-| PYT-29 | `test_virtuser` | `tests/test_sandbox.py:43` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/sandbox` | `integration.TestVirtualUser/identity` | todo T10 |
-| PYT-30 | `test_minimal_filesystem` | `tests/test_sandbox.py:56` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/base_mode` | todo T10 |
-| PYT-31 | `test_blacklist` | `tests/test_sandbox.py:75` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/blacklist` | todo T10 |
-| PYT-32 | `test_mount` | `tests/test_sandbox.py:95` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/bind`, `integration.TestPaths/missing_target` | todo T10 |
+| PYT-29 | `test_virtuser` | `tests/test_sandbox.py:43` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/sandbox` | `integration.TestVirtualUser/identity` | pass |
+| PYT-30 | `test_minimal_filesystem` | `tests/test_sandbox.py:56` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/base_mode` | pass |
+| PYT-31 | `test_blacklist` | `tests/test_sandbox.py:75` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/blacklist` | pass |
+| PYT-32 | `test_mount` | `tests/test_sandbox.py:95` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/bind`, `integration.TestPaths/missing_target` | pass |
 
 ### `tests/test_unprivileged.py`
 

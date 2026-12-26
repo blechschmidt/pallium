@@ -353,38 +353,181 @@ property `dns` of a hop. If you do not need any other hop, use one of the type `
 
 ## Sandbox
 
-The sandbox feature is currently in an early stage of development. It is **unstable and details may change**.
-The sandbox is either used when a virtual user is configured or when the `paths` property is defined.
+By default, pallium only isolates the network. The programs in a session run as you and can access all of your files. The
+object `sandbox` changes this:
+
+| Name | Value |
+|---|---|
+| virtuser | A [virtual user](#virtual-users), who has a home directory of their own. |
+| paths | [Restrictions of the file system](#file-system). The name `files` has the same meaning. |
+| user | The name of the [user of the system](#real-users) who runs the programs. This requires root privileges. |
+| unpriv_user_ns | If set to `false`, the programs cannot create [user namespaces](#user-namespaces). |
+| workdir | The directory in which programs start. (Default: the home directory of the virtual or real user in the sandbox. If there is no such user, the current directory.) |
+| hostname | The name of the computer inside the session. (Default: `pallium`) |
+| gui | Access to the screen, see [GUI Commands and Audio](/README.md#gui-commands-and-audio). |
+| audio | Access to the sound server, see [GUI Commands and Audio](/README.md#gui-commands-and-audio). |
+
+A session with one of the properties `virtuser`, `paths`, `user` or `unpriv_user_ns` is a sandbox. In a sandbox, no
+program can gain privileges. For example, `sudo` and `su` do not work there, not even in a shell that
+`pallium shell --root` has opened.
+
+The programs get the environment variables of the shell in which you start pallium. If one of them contains a secret,
+such as a password or an access token, remove it before you start a program that you do not trust, for example with
+`env -u GITHUB_TOKEN pallium run my_profile`.
+
+A sandbox does not limit how much memory, processor time and disk space the programs use, and it does not protect the
+system from programs that exploit vulnerabilities of the Linux kernel. The programs can also use the network, including
+the [services of the host](#access-to-the-host), unless you restrict it with `routes`.
 
 ### Virtual Users
-In unprivileged mode, pallium allows you to make use of virtual users. A virtual user is identified by a username.
-When making use of a virtual user, mount and pid namespaces are used in an effort to isolate the virtual user by
-mounting tempfs or special file systems over commonly shared locations, such as `/tmp`, `/var/cache`, `/dev/shm`,
-`/run`, etc. In addition, a persistent home directory for the virtual user is created at
-`~/.config/pallium/virtuser/<virtuser-name>/home`, which is mounted over the original user's home.
 
-To make use of a virtual user, define an object called `virtuser` with the desired username as `name` property inside a
-`sandbox` object as described in the table below. Alternatively, you can simply supply a username as a string.
+A virtual user only exists inside a sandbox. The programs find their files in the home directory `/home/<name>`, and do
+not see your own home directory or the files of other programs. No root privileges are necessary for this. The
+[restrictions of the file system](#file-system) apply even if there is no property `paths`.
 
-| Name     | Value                                                                                                |
-|----------|------------------------------------------------------------------------------------------------------|
-| **name** | User name of the virtual user.                                                                       |
-| skeleton | Path to directory which is copied to the user's home directory upon creation. (Default: `/etc/skel`) |
+The property `virtuser` is an object with the following properties. Instead of an object, you can also specify just the
+name as a string, such as `"virtuser": "johndoe"`.
 
-The virtual user feature makes use of unprivileged user namespaces and user namespace nesting. First, an unprivileged
-user namespace is created, in which the original user is mapped to UID 0 to serve as an administrative user namespace.
-Inside this administrative user namespace, network, mount and
-pid namespaces are set up to isolate everything running inside.
-In a second step, another user namespace is created inside these namespaces as a child of the administrative namespace
-and UID 0 is mapped back to the UID of the original user. This ensures that code inside the child namespace cannot
-tamper with the configuration of the administrative namespace.
+| Name | Value |
+|---|---|
+| **name** | The name of the user. It can consist of up to 32 lower-case letters, digits, underscores and hyphens, and must not start with a digit or a hyphen. |
+| skeleton | The directory whose content the home directory has at the beginning. With `false`, it is empty. (Default: `/etc/skel`) |
 
-If you supply the special value `$tmp` as the name of the virtual user, the virtual user will be temporary.
-In this came, no persistent home directory will be created at `~/.config/pallium/virtuser/`. Instead, a `tmpfs` file
-system will be used as the user's home inside the container.
+When you use a virtual user for the first time, pallium creates their home directory. It is stored at
+`~/.config/pallium/virtuser/<name>/home`, or at `/etc/pallium/virtuser/<name>/home` if you run pallium as root. All
+sessions with the same virtual user share it. To remove a virtual user, delete the directory
+`~/.config/pallium/virtuser/<name>`.
+
+The special name `$tmp` stands for a temporary user. The home directory `/home/tmp` is only stored in memory, and its
+files are lost at the end of the session.
+
+A virtual user has the same user ID as you, so the files in the home directory belong to you on the host. In the sandbox,
+`/etc/passwd` and `/etc/group` contain nobody but the virtual user. If you are a member of several groups, programs such
+as `id` therefore show only a number for the other ones. The variables `HOME`, `USER` and `LOGNAME` describe the virtual
+user, and variables such as `XDG_CONFIG_HOME`, which refer to your own home directory, do not exist.
+
+The feature makes use of unprivileged user namespaces and user namespace nesting. First, an unprivileged user namespace is
+created, in which you are mapped to UID 0, to serve as an administrative user namespace. Inside this administrative user
+namespace, network, mount and pid namespaces are set up to isolate everything running inside. In a second step, another
+user namespace is created inside these namespaces as a child of the administrative namespace, and UID 0 is mapped back to
+your UID. This ensures that code inside the child namespace cannot tamper with the configuration of the administrative
+namespace, for example with the mounts. `pallium shell --root` and `pallium exec --root` start programs in the
+administrative namespace, so only use them for programs that you trust.
 
 ### File System
-TODO
+
+With a virtual user or the property `paths`, programs can only access the following files:
+
+| Path | Content |
+|---|---|
+| `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/etc` | The files of the host. Changes of files directly in `/etc` are lost at the end of the session. |
+| `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`, `/dev/tty` | The devices of the host |
+| `/tmp`, `/var/tmp`, `/run`, `/dev/shm` | Empty directories in memory |
+| `/proc`, `/sys`, `/dev/pts`, `/dev/mqueue` | New file systems with the processes, the network interfaces, the terminals and the message queues of the session |
+| `/home/<name>` | The home directory of the virtual user, if there is one |
+
+Everything else does not exist. For example, there are no home directories, no `/var/lib`, no `/opt` and no `/mnt`. The
+usual permissions apply in addition, so a program cannot read any file that you cannot read yourself.
+
+The directory with your profiles and the home directories of all virtual users is never available, not even if it is in a
+directory that is, such as `/etc/pallium` for root. It can contain passwords. Only a rule for exactly this directory or
+for something in it changes this, and `bind`, which makes a directory available with everything in it.
+
+The object `paths` changes this selection:
+
+| Name | Value |
+|---|---|
+| mode | With `append`, the rules of the profile are added to the table above. With `base`, they replace it, so there is nothing at first but `/proc` and the files that describe the virtual user. (Default: `append`) |
+| whitelist | Array of files and directories of the host that programs can access. |
+| blacklist | Array of files and directories that programs cannot access. |
+| bind | Array of pairs `[<path in the sandbox>, <path on the host>]`. They make a file or directory of the host available at another place. |
+| fsmount | Array of pairs `[<path in the sandbox>, <type>]`. Each of them stands for a new file system, such as `["/scratch", "tmpfs"]` for an empty directory in memory. |
+
+For example, this profile gives programs access to one project and to the cameras, but not to the configuration of SSH.
+They also find your downloads in `/mnt`:
+
+```json
+{
+  "sandbox": {
+    "paths": {
+      "whitelist": ["/home/you/project", "/dev/video*"],
+      "blacklist": ["/etc/ssh"],
+      "bind": [["/mnt", "/home/you/Downloads"]]
+    }
+  }
+}
+```
+
+The programs can also change these files. If they should only get a copy, use [`pallium cp`](/README.md#cp) while the
+session is running.
+
+#### Patterns
+
+The paths in `whitelist` and `blacklist` can be patterns. `*` stands for any number of characters, `?` for one, `[abc]`
+for one of these characters, and `[!abc]` for any other one. Like in a shell, they do not match a dot at the beginning of
+a name, so `/home/you/*` does not include hidden files. `**` stands for any number of directories, for example in
+`/usr/**/test`. A path with a slash at the end only stands for a directory.
+
+Files that do not exist when the session starts are ignored. This also means that a rule in `blacklist` has no effect on
+files that appear later. It is therefore better to specify a directory than a pattern for the files in it.
+
+#### Which rule applies
+
+- A rule for a directory applies to everything in it for which there is no other rule. In this way, you can exclude a
+  directory in one that is available, and the other way around.
+- For the same path, a rule of the profile takes precedence over the table above. Among the rules of the profile, one for
+  the path itself takes precedence over a pattern.
+- If two rules of the profile contradict each other, pallium reports an error and does not start any program.
+- If a path is a symbolic link, or contains one, the rule applies to the file to which it leads. If this file is
+  excluded, it is not available under any other path either.
+- Programs always see `/proc` with the processes of the session. It cannot be excluded, because pallium needs it itself.
+  You can exclude files in it, such as `/proc/sys`.
+
+#### Mount points
+
+The path on the host in `bind` can be relative to the directory in which you start pallium. The path in the sandbox does
+not have to exist. If it is in a directory of the host, pallium creates it there, so `["/home/you/project/data", …]`
+leaves an empty file or directory `data` in your project. If you are not allowed to create it, such as in `/usr`, programs
+see a new directory with the same content instead. They cannot create files in it.
+
+Without `/etc/resolv.conf`, programs cannot look up any names. Remember to add it to `whitelist` if you use the mode
+`base`. All programs in the sandbox, and the libraries that they need, have to be in `whitelist` in this mode, too.
+
+If the sandbox contains neither the current directory nor a home directory, programs start in the root directory. The
+property `workdir` selects another one.
+
+The programs can read the original paths of all directories that you have made available in `/proc/self/mountinfo`. If the
+names of your directories are a secret, do not use them in a sandbox.
+
+### Real Users
+
+If you run pallium as root, the programs in the sandbox run as root, too. Root can circumvent restrictions of the file
+system, which is why pallium shows a warning. Specify another user of the system with the property `user`. The programs
+then have the user ID and the groups of this user, and no privileges:
+
+```json
+{
+  "sandbox": {
+    "user": "john",
+    "virtuser": "browser"
+  }
+}
+```
+
+In this example, there is also a virtual user. Their home directory belongs to John. Without a virtual user, the programs
+can access all files that John can access.
+
+If the programs are supposed to run as root, `"user": "root"` turns off the warning.
+
+### User Namespaces
+
+On most systems, every user can create user namespaces, in which programs have root privileges. This gives them access to
+parts of the kernel that are otherwise reserved for root, and many vulnerabilities of the kernel can only be exploited in
+this way. With `"unpriv_user_ns": false`, programs in the sandbox cannot create any. As a consequence, programs that have
+a sandbox of their own no longer work, for example Chromium and Flatpak. Do not turn off the sandbox of a browser in order
+to use this property, because this would remove more protection than it adds.
+
+The property is available on the architectures amd64, 386, arm64 and arm.
 
 ## Bridging
 

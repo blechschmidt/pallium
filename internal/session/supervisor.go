@@ -15,6 +15,7 @@ import (
 	"github.com/blechschmidt/pallium/internal/ipc"
 	"github.com/blechschmidt/pallium/internal/logging"
 	"github.com/blechschmidt/pallium/internal/netns"
+	"github.com/blechschmidt/pallium/internal/sandbox"
 	"github.com/blechschmidt/pallium/internal/security"
 	"github.com/blechschmidt/pallium/internal/supervisor"
 	"github.com/blechschmidt/pallium/internal/tunnel"
@@ -50,6 +51,12 @@ type (
 		// Config is the configuration of the profile without the chain, which is encoded separately.
 		Config config.Config
 		Chain  json.RawMessage
+		// Account is the identity of the programs in the sandbox.
+		Account sandbox.Account
+		// Homes is the directory with the home directories of the virtual users.
+		Homes ipc.Bytes
+		// ConfigDir contains the whole configuration of pallium.
+		ConfigDir ipc.Bytes
 		// Programs comes from the global configuration.
 		Programs map[string]string
 		LogLevel slog.Level
@@ -111,9 +118,15 @@ func runSession(ctx context.Context, end context.CancelCauseFunc, p plan, resour
 		return err
 	}
 	slog.Debug("the session starts", "index", index, "directory", string(directory))
+	restrictions, err := sandbox.New(ctx, sandbox.Settings{
+		Config: p.Config.Sandbox, Account: p.Account, Homes: string(p.Homes), ConfigDir: string(p.ConfigDir),
+	})
+	if err != nil {
+		return err
+	}
 
 	c := &chain{
-		plan: p, runtimeDir: runtimeDir, directory: directory, hops: completeChain(hopsOfProfile),
+		plan: p, runtimeDir: runtimeDir, directory: directory, hops: completeChain(hopsOfProfile), sandbox: restrictions,
 		end: end, cleanup: &resources.Cleanup, input: resources.Input,
 	}
 	if p.CanAsk {
@@ -123,7 +136,7 @@ func runSession(ctx context.Context, end context.CancelCauseFunc, p plan, resour
 		return err
 	}
 	ready.set(c.sets)
-	s := state{PID: os.Getpid(), Profile: string(p.Location), Workdir: p.Config.Sandbox.Workdir}
+	s := state{PID: os.Getpid(), Profile: string(p.Location), Workdir: p.Config.Sandbox.Workdir, Account: p.Account}
 	for i, set := range c.sets {
 		s.Chain = append(s.Chain, hopState{netnsState{PID: set.PID(), FD: fmt.Sprintf("/proc/%d/ns/net", set.PID()), Etc: c.etcDir(i)}})
 	}

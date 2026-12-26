@@ -17,6 +17,7 @@ import (
 	"github.com/blechschmidt/pallium/internal/ipc"
 	"github.com/blechschmidt/pallium/internal/logging"
 	"github.com/blechschmidt/pallium/internal/netns"
+	"github.com/blechschmidt/pallium/internal/sandbox"
 	"github.com/blechschmidt/pallium/internal/security"
 	"github.com/blechschmidt/pallium/internal/supervisor"
 	"github.com/blechschmidt/pallium/internal/sysutil"
@@ -66,6 +67,10 @@ func Start(ctx context.Context, dirs config.Dirs, profile *config.Profile, optio
 	if err := checkSupport(profile.Config, root); err != nil {
 		return nil, &config.InvalidError{Path: profile.Path(), Err: err}
 	}
+	if s := profile.Config.Sandbox; root && sandbox.RestrictsFiles(s) && s.User == "" && !s.GVisor {
+		slog.Warn("The programs run as root, so the sandbox does not protect the system from them. Set the property \"user\" of the " +
+			"sandbox, or start pallium without root privileges.")
+	}
 	global, err := config.LoadGlobal()
 	if err != nil {
 		return nil, err
@@ -85,6 +90,10 @@ func Start(ctx context.Context, dirs config.Dirs, profile *config.Profile, optio
 	p.CaptureDir, p.CanAsk = ipc.Bytes(options.CaptureDir), options.Ask != nil
 	p.Another, p.Root, p.Programs, p.LogLevel = options.Another, root, global.Programs, logging.CurrentLevel()
 	p.User = security.User{UID: os.Getuid(), GID: os.Getgid()}
+	p.ConfigDir, p.Homes = ipc.Bytes(dirs.Config()), ipc.Bytes(dirs.VirtualUsers())
+	if p.Account, err = sandbox.FindAccount(profile.Config.Sandbox); err != nil {
+		return nil, err
+	}
 	if !root {
 		p.TrustedFiles = tunnel.TrustedFiles(profile.Config.Network.Chain)
 	}
@@ -314,18 +323,30 @@ func (s *Session) Hops() []Hop {
 	return hops
 }
 
-// NewProgram returns a program that runs in the environment and with the identity of the user. As root, it has all
-// privileges in its namespaces, but on the host only if the user has them, too. The standard files, the terminal and the
+// NewProgram returns a program for the namespaces of the hop with the given index, see [Session.StartProgram]. It runs in the
+// environment and with the identity of the user. In the last namespaces, the sandbox can change both. As root, a program has
+// all privileges in its namespaces, but on the host only if the user has them, too. The standard files, the terminal and the
 // umask are those of the template, which [netns.RunInForeground] provides.
-func (s *Session) NewProgram(args []string, root bool, template netns.Program) (netns.Program, error) {
-	directory, err := filepath.Abs(s.state.Workdir)
-	if err != nil {
-		return netns.Program{}, fmt.Errorf("cannot determine the current directory: %w", err)
-	}
-	program := template
-	program.Args, program.Env, program.Dir = args, os.Environ(), directory
+func (s *Session) NewProgram(hop int, args []string, root bool, template netns.Program) (netns.Program, error) {
+	program, directory := template, s.state.Workdir
+	program.Args, program.Env = args, os.Environ()
 	if !root && !security.IsRoot() {
 		program.User = &netns.User{UID: os.Getuid(), GID: os.Getgid()}
+	}
+	if hop == -1 || hop == len(s.state.Chain)-1 {
+		account := s.state.Account
+		if !root && account.User != nil {
+			program.User = account.User
+		}
+		program.Env = account.Environment(program.Env)
+		if directory == "" {
+			// The current directory may not exist in the sandbox.
+			directory, program.OptionalDir = account.Home, true
+		}
+	}
+	var err error
+	if program.Dir, err = filepath.Abs(directory); err != nil {
+		return netns.Program{}, fmt.Errorf("cannot determine the current directory: %w", err)
 	}
 	return program, nil
 }

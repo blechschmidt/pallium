@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/blechschmidt/pallium/internal/netns"
+	"github.com/blechschmidt/pallium/internal/sandbox"
 	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
@@ -274,6 +275,8 @@ type (
 		Chain []hopState `json:"chain"`
 		// Workdir is the property of the profile with this name.
 		Workdir string `json:"workdir,omitempty"`
+		// Account is the identity of the programs in the namespaces of the last hop.
+		Account sandbox.Account `json:"account"`
 	}
 
 	hopState struct {
