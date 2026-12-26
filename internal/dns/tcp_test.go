@@ -2,14 +2,17 @@ package dns
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -294,6 +297,65 @@ func TestIdleConnections(t *testing.T) {
 	}
 }
 
+// TestIdleTimeout checks that the relay closes a connection by itself if there are no further queries.
+func TestIdleTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		idle := &idleConnections{}
+		conn, server := net.Pipe()
+		defer conn.Close()
+		start := time.Now()
+		idle.put(netip.AddrPort{}, conn)
+		server.SetReadDeadline(start.Add(time.Hour))
+		if _, err := server.Read(make([]byte, 1)); err != io.EOF || time.Since(start) != idleTimeout {
+			t.Errorf("The connection has ended after %v with the error %v.", time.Since(start), err)
+		}
+	})
+}
+
+// TestExchangeMessages checks the messages in a connection. The server can still send the answer to an earlier query that
+// has taken too long.
+func TestExchangeMessages(t *testing.T) {
+	query, other := newQuery(t, 1), newQuery(t, 2)
+	var sent, received bytes.Buffer
+	want := longAnswer(t, query, 3)
+	for _, message := range [][]byte{longAnswer(t, other, 1), query, nil, want, longAnswer(t, other, 2)} {
+		writeMessage(&received, message)
+	}
+	conn := struct {
+		io.Reader
+		io.Writer
+	}{&received, &sent}
+	if got, err := exchangeMessages(conn, query); err != nil || !bytes.Equal(got, want) {
+		t.Errorf("got the answer %q (%v), want %q", got, err, want)
+	}
+	if want := string([]byte{0, byte(len(query))}) + string(query); sent.String() != want {
+		t.Errorf("the server gets %q, want %q", sent.String(), want)
+	}
+	if got, err := exchangeMessages(conn, query); err != io.EOF {
+		t.Errorf("got the answer %q (%v) from a server that has closed the connection", got, err)
+	}
+}
+
+// TestQueryTimeout checks that a query over TCP ends together with its context.
+func TestQueryTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn, server := net.Pipe()
+		defer server.Close()
+		go io.Copy(io.Discard, server)
+		time.AfterFunc(time.Hour, func() { server.Close() })
+		ctx, cancel := context.WithTimeout(t.Context(), 7*time.Second)
+		defer cancel()
+		start, f := time.Now(), &forwarder{idle: &idleConnections{}}
+		_, err := f.exchangeOver(ctx, conn, netip.AddrPort{}, newQuery(t, 1))
+		if !errors.Is(err, os.ErrDeadlineExceeded) || time.Since(start) != 7*time.Second {
+			t.Errorf("got the error %v after %v", err, time.Since(start))
+		}
+		if _, err := conn.Write([]byte("x")); err != io.ErrClosedPipe {
+			t.Errorf("the connection is still open (%v)", err)
+		}
+	})
+}
+
 // TestTCPProxyEnd checks that nothing delays the end of the relay.
 func TestTCPProxyEnd(t *testing.T) {
 	silent := startTCPServer(t, "127.0.0.1:0", func([]byte) []byte { return nil })
@@ -313,6 +375,42 @@ func TestTCPProxyEnd(t *testing.T) {
 	}
 	if conn, err := net.Dial("tcp", relay.String()); !errors.Is(err, syscall.ECONNREFUSED) {
 		t.Errorf("got (%v, %v), although the relay has ended", conn, err)
+	}
+}
+
+// lateConn is a connection to a server that answers at the moment when the time for the query is over.
+type lateConn struct {
+	net.Conn
+	end    context.CancelFunc
+	answer bytes.Buffer
+	closed bool
+}
+
+func (c *lateConn) Write(data []byte) (int, error) {
+	c.end()
+	return len(data), nil
+}
+
+func (c *lateConn) Read(data []byte) (int, error) { return c.answer.Read(data) }
+
+func (c *lateConn) SetDeadline(time.Time) error { return nil }
+
+func (c *lateConn) Close() error {
+	c.closed = true
+	return nil
+}
+
+// TestLateAnswer checks that the client can use an answer that has arrived just in time.
+func TestLateAnswer(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	query, conn, f := newQuery(t, 1), &lateConn{end: cancel}, &forwarder{idle: &idleConnections{}}
+	writeMessage(&conn.answer, longAnswer(t, query, 100))
+	answer, err := f.exchangeOver(ctx, conn, netip.AddrPort{}, query)
+	if err != nil || !isAnswerTo(answer, query) || len(answer) > minimumSize {
+		t.Errorf("got an answer with a length of %d (%v)", len(answer), err)
+	}
+	if !conn.closed || len(f.idle.connections) != 0 {
+		t.Error("other queries can use the connection, although it has no time left")
 	}
 }
 

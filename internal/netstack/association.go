@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
@@ -25,13 +26,19 @@ const (
 	datagramOverhead = 64
 	// quoteLength is the length of the data in an error message for a program.
 	quoteLength = 8
+	// associationPatience is the time after which a datagram from a program that has ended is not worth waiting for the proxy
+	// any longer.
+	associationPatience = 3 * time.Second
+	// settlingTime is what a proxy needs to pass on a datagram. It does not do so after the end of the association.
+	settlingTime = 100 * time.Millisecond
 )
 
 // association is the socket for the datagrams of a program that pass through a SOCKS proxy. The proxy receives them at an
 // address that it announces, as long as another connection to it exists.
 type association struct {
 	*net.UDPConn
-	end context.CancelFunc
+	end        context.CancelFunc
+	deliveries *deliveries
 
 	mu sync.Mutex
 	// relay is the address at which the proxy receives the datagrams. It is not valid until the proxy has announced it.
@@ -59,7 +66,11 @@ func (f *flows) sendToProxy(from flow, to netip.AddrPort, data []byte) error {
 		return err
 	}
 	flow.Use(to.Port())
-	return flow.Conn.send(datagram{to, data})
+	err = flow.Conn.send(datagram{to, data})
+	if err != nil && to.Port() == dnsPort { // The association has failed before, so this query was not among those that wait.
+		f.problems.note(err)
+	}
+	return err
 }
 
 // associate starts to establish an association for the socket of a program. The datagrams wait for this.
@@ -70,37 +81,45 @@ func (f *flows) associate(from flow) (*association, error) {
 		return nil, err
 	}
 	ctx, end := context.WithCancel(context.Background())
-	a := &association{UDPConn: conn.(*net.UDPConn), end: end}
+	a := &association{UDPConn: conn.(*net.UDPConn), end: end, deliveries: &f.deliveries}
+	f.deliveries.begin()
 	go func() {
 		defer a.Close()
-		if err := f.maintain(ctx, a); err != nil {
-			f.rejectWaiting(from, a, err)
+		control, err := f.establish(ctx, a)
+		f.deliveries.end()
+		if err != nil {
+			if ctx.Err() == nil { // Otherwise, nobody needs the association any more.
+				f.rejectWaiting(from, a, err)
+			}
+			return
 		}
+		f.problems.solve(true)
+		defer control.Close()
+		defer context.AfterFunc(ctx, func() { control.Close() })()
+		io.Copy(io.Discard, control) // The proxy does not send anything any more.
 	}()
 	return a, nil
 }
 
-// maintain establishes an association and waits until it ends. The error is the reason if it has never existed.
-func (f *flows) maintain(ctx context.Context, a *association) error {
-	dialer := f.config.dialer()
-	attempt, cancel := context.WithTimeout(ctx, connectTimeout)
+// establish asks the proxy for an association and sends the waiting datagrams. The association exists as long as the
+// resulting connection.
+func (f *flows) establish(ctx context.Context, a *association) (*net.TCPConn, error) {
+	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
-	control, address, err := f.config.Proxy.Associate(attempt, &dialer)
+	dialer := f.config.dialer()
+	control, address, err := f.config.Proxy.Associate(ctx, &dialer)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer control.Close()
-	defer context.AfterFunc(ctx, func() { control.Close() })()
 	if err := a.connect(address); err != nil {
 		// The proxy has announced an address that cannot be reached. Usually, it is another one of the same computer.
 		slog.Debug("cannot use the address of the proxy for datagrams", "address", address, "error", err)
 		if err := a.connect(netip.AddrPortFrom(f.config.Proxy.Address.Addr(), address.Port())); err != nil {
-			return err
+			control.Close()
+			return nil, err
 		}
 	}
-	f.problems.note(nil)
-	io.Copy(io.Discard, control) // The proxy does not send anything any more.
-	return nil
+	return control, nil
 }
 
 // rejectWaiting tells the program why its datagrams do not reach their destinations.
@@ -125,7 +144,9 @@ func (f *flows) receiveFromProxy(to flow, socket *relay.Flow[*association]) erro
 			return err != unix.EAGAIN
 		}
 		from, data := proxy.ParseDatagram(buffer[:size])
-		if from = f.config.source(from); from.IsValid() && socket.Conn.isRelay(fromSockaddr(sender)) {
+		from = f.config.source(from)
+		sameVersion := from.Addr().Is4() == to.program.Addr().Is4()
+		if from.IsValid() && sameVersion && socket.Conn.isRelay(fromSockaddr(sender)) {
 			socket.Continue()
 			f.deliver(from, to, data)
 		}
@@ -181,6 +202,7 @@ func (a *association) send(d datagram) error {
 	}
 	if size := a.waitingSize + len(d.data) + datagramOverhead; size <= maxWaiting {
 		a.waiting, a.waitingSize = append(a.waiting, d), size
+		a.deliveries.note()
 	}
 	return nil
 }
@@ -189,6 +211,7 @@ func (a *association) send(d datagram) error {
 func (a *association) write(d datagram) error {
 	buffer := relay.TakeBuffer()
 	defer relay.ReturnBuffer(buffer)
+	a.deliveries.note()
 	return relay.Send(a, proxy.AppendDatagram(buffer[:0], d.to, d.data), netip.AddrPort{})
 }
 
@@ -199,4 +222,43 @@ func (a *association) fail(err error) []datagram {
 	waiting := a.waiting
 	a.err, a.waiting = err, nil
 	return waiting
+}
+
+// deliveries says whether the proxy can still have datagrams that it has not passed on yet. The zero value is ready to use.
+type deliveries struct {
+	mu sync.Mutex
+	// pending is the number of associations that do not exist yet.
+	pending int
+	// last is the time at which the last datagram has begun to wait for its association, or has been sent to the proxy.
+	last time.Time
+}
+
+// begin notes that datagrams have to wait for an association from now on.
+func (d *deliveries) begin() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.pending++
+}
+
+// end notes that an association exists, or that there is not going to be one.
+func (d *deliveries) end() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.pending--
+}
+
+// note processes a further datagram.
+func (d *deliveries) note() {
+	now := time.Now()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.last = now
+}
+
+// complete says whether there is no reason to keep the associations any longer if the programs have ended.
+func (d *deliveries) complete() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	passed := time.Since(d.last)
+	return d.pending == 0 && passed >= settlingTime || passed >= associationPatience
 }

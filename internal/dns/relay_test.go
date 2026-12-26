@@ -115,7 +115,7 @@ func readMessage(conn net.Conn) ([]byte, error) {
 	return message, err
 }
 
-func writeMessage(conn net.Conn, message []byte) {
+func writeMessage(conn io.Writer, message []byte) {
 	conn.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(message))), message...))
 }
 

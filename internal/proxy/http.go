@@ -41,7 +41,7 @@ func (s Server) connectHTTP(conn io.ReadWriter, destination netip.AddrPort) erro
 }
 
 // readHeader reads an answer up to the empty line. The rest already belongs to the destination, so this must not read more
-// than necessary.
+// than necessary. The result is empty if the line does not follow within a reasonable length.
 func readHeader(conn io.Reader) ([]byte, error) {
 	var header []byte
 	var next [1]byte
@@ -51,10 +51,10 @@ func readHeader(conn io.Reader) ([]byte, error) {
 		}
 		header = append(header, next[0])
 		if next[0] == '\n' && (bytes.HasSuffix(header, []byte("\n\r\n")) || bytes.HasSuffix(header, []byte("\n\n"))) {
-			break
+			return header, nil
 		}
 	}
-	return header, nil
+	return nil, nil
 }
 
 // parseStatus returns the status from the first line of an answer, for example that of "HTTP/1.1 200 Connection

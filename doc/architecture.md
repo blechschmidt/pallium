@@ -540,7 +540,7 @@ The network stack for a proxy has some differences to that for the host:
 - `internal/proxy` connects to the servers. The program gets the same error as without a proxy, as far as the proxy
   tells the reason.
 - With SOCKS 5, every UDP socket of a program has an association with the proxy. If the proxy does not support UDP, the
-  program gets the message that nobody uses the port, so that it does not wait for an answer.
+  program gets the message that this is prohibited, so that it does not wait for an answer.
 - If a problem concerns all connections, such as a wrong password, the user gets a message. The next one follows only
   after the proxy has worked again in the meantime.
 - The username and the password are part of the configuration, which goes through a socket. They never appear in a
@@ -828,6 +828,10 @@ are not running. This is not always sufficient:
 - The relays of the Tor network discard the data that they have not passed on yet as soon as `tor` ends. They do not
   confirm what has arrived at the server. The supervisor therefore only ends `tor` when it has not sent anything for one
   second.
+
+Nobody confirms the receipt of datagrams. A SOCKS proxy stops passing them on when its association ends. The network
+stack therefore only ends when it has not sent it any for 100 milliseconds. If an association is still being
+established, the datagrams for it get up to three seconds.
 
 In each step, the supervisor stops waiting if other computers have not confirmed anything for two seconds, or after ten
 seconds at the latest, and warns the user that data has been lost. In the case of Tor, these are five seconds instead of

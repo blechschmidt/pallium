@@ -47,12 +47,12 @@ func (f *forwarder) askOverTCP(ctx context.Context, server netip.AddrPort, query
 func (f *forwarder) exchangeOver(ctx context.Context, conn net.Conn, server netip.AddrPort, query []byte) ([]byte, error) {
 	stop := context.AfterFunc(ctx, func() { conn.SetDeadline(time.Now()) })
 	answer, err := exchangeMessages(conn, query)
-	if !stop() || err != nil {
-		conn.Close()
-		return answer, err
+	if stop() && err == nil {
+		f.idle.put(server, conn)
+	} else {
+		conn.Close() // it can have a deadline or the rest of an answer
 	}
-	f.idle.put(server, conn)
-	return fit(answer, query), nil
+	return fit(answer, query), err
 }
 
 // exchangeMessages sends a query and waits for the answer. In a connection, the length precedes each message.

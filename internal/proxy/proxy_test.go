@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +64,34 @@ func startProxy(t *testing.T, steps ...step) (netip.AddrPort, <-chan string) {
 		received <- string(rest)
 	}()
 	return listener.Addr().(*net.TCPAddr).AddrPort(), received
+}
+
+// startClosingProxy starts a proxy for a single connection, which ends after the last answer.
+func startClosingProxy(t *testing.T, steps ...step) netip.AddrPort {
+	t.Helper()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(testTimeout))
+		for _, step := range steps {
+			request := make([]byte, len(step.request))
+			if _, err := io.ReadFull(conn, request); err != nil || string(request) != step.request {
+				t.Errorf("got the request %q instead of %q: %v", request, step.request, err)
+			}
+			io.WriteString(conn, step.answer)
+		}
+		conn.(*net.TCPConn).CloseWrite()
+		io.Copy(io.Discard, conn)
+	}()
+	return listener.Addr().(*net.TCPAddr).AddrPort()
 }
 
 func (s Server) testConnect(t *testing.T, server netip.AddrPort) (*net.TCPConn, error) {
@@ -162,9 +191,8 @@ func TestConnectErrors(t *testing.T) {
 	socks5 := func(code string) []step {
 		return []step{greeting, {"\x05\x01\x00" + address4, "\x05" + code + "\x00\x01"}}
 	}
-	http := func(answer string) []step {
-		return []step{{"CONNECT 192.0.2.80:443 HTTP/1.1\r\nHost: 192.0.2.80:443\r\n\r\n", answer + "\r\n\r\n"}}
-	}
+	const connect = "CONNECT 192.0.2.80:443 HTTP/1.1\r\nHost: 192.0.2.80:443\r\n\r\n"
+	http := func(answer string) []step { return []step{{connect, answer + "\r\n\r\n"}} }
 	for _, test := range []struct {
 		name    string
 		proxy   Server
@@ -203,9 +231,11 @@ func TestConnectErrors(t *testing.T) {
 
 		{"SOCKS 4", Server{Protocol: SOCKS4}, []step{{"\x04\x01\x01\xbb\xc0\x00\x02\x50\x00", "\x00\x5b\x00\x00\x00\x00\x00\x00"}}, unix.EHOSTUNREACH, false, "has failed"},
 		{"SOCKS 4 identity", Server{Protocol: SOCKS4}, []step{{"\x04\x01\x01\xbb\xc0\x00\x02\x50\x00", "\x00\x5c\x00\x00\x00\x00\x00\x00"}}, unix.EACCES, true, "username"},
+		{"SOCKS 4 other identity", Server{Protocol: SOCKS4}, []step{{"\x04\x01\x01\xbb\xc0\x00\x02\x50\x00", "\x00\x5d\x00\x00\x00\x00\x00\x00"}}, unix.EACCES, true, "username"},
 		{"SOCKS 4 other version", Server{Protocol: SOCKS4}, []step{{"\x04\x01\x01\xbb\xc0\x00\x02\x50\x00", "HTTP/1.1"}}, unix.ENETUNREACH, true, "not a SOCKS 4 proxy"},
 
 		{"HTTP forbidden", Server{Protocol: HTTP}, http("HTTP/1.1 403 Forbidden"), unix.EACCES, false, `403 "Forbidden"`},
+		{"HTTP redirect", Server{Protocol: HTTP}, http("HTTP/1.1 302 Found\r\nLocation: /"), unix.EACCES, false, `302 "Found"`},
 		{"HTTP failure", Server{Protocol: HTTP}, http("HTTP/1.1 503 Service Unavailable"), unix.EHOSTUNREACH, false, `503 "Service Unavailable"`},
 		{"HTTP password required", Server{Protocol: HTTP}, http("HTTP/1.1 407 Proxy Authentication Required"), unix.EACCES, true, "requires a username"},
 		{
@@ -217,36 +247,16 @@ func TestConnectErrors(t *testing.T) {
 		{"other protocol", Server{Protocol: HTTP}, http("SSH-2.0-OpenSSH_9.6"), unix.ENETUNREACH, true, "not an HTTP proxy"},
 		{"HTTP 2", Server{Protocol: HTTP}, http("HTTP/2 200 OK"), unix.ENETUNREACH, true, "not an HTTP proxy"},
 		{"HTTP invalid status", Server{Protocol: HTTP}, http("HTTP/1.1 OK"), unix.ENETUNREACH, true, "not an HTTP proxy"},
-		{"HTTP endless", Server{Protocol: HTTP}, http(strings.Repeat("x", maxHeader)), unix.ENETUNREACH, true, "not an HTTP proxy"},
+		{"HTTP endless", Server{Protocol: HTTP}, []step{{connect, strings.Repeat("x", maxHeader)}}, unix.ENETUNREACH, true, "not an HTTP proxy"},
+		{
+			"HTTP long header", Server{Protocol: HTTP}, http("HTTP/1.1 200 OK\r\nVia: " + strings.Repeat("x", maxHeader)), unix.ENETUNREACH, true,
+			"not an HTTP proxy",
+		},
 		{"HTTP incomplete", Server{Protocol: HTTP}, []step{{"CONNECT 192.0.2.80:443 HTTP/1.1\r\n", "HTTP/1.1 200 OK\r\n"}}, unix.EHOSTUNREACH, false, "instead of answering"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			// The connection ends after the last answer.
-			listener, err := net.Listen("tcp4", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer listener.Close()
-			go func() {
-				conn, err := listener.Accept()
-				if err != nil {
-					return
-				}
-				defer conn.Close()
-				conn.SetDeadline(time.Now().Add(testTimeout))
-				for _, step := range test.steps {
-					if request := make([]byte, len(step.request)); true {
-						if _, err := io.ReadFull(conn, request); err != nil || string(request) != step.request {
-							t.Errorf("got the request %q instead of %q: %v", request, step.request, err)
-						}
-					}
-					io.WriteString(conn, step.answer)
-				}
-				conn.(*net.TCPConn).CloseWrite()
-				io.Copy(io.Discard, conn)
-			}()
-			test.proxy.Address = listener.Addr().(*net.TCPAddr).AddrPort()
-			_, err = test.proxy.testConnect(t, server4)
+			test.proxy.Address = startClosingProxy(t, test.steps...)
+			_, err := test.proxy.testConnect(t, server4)
 			if err == nil {
 				t.Fatal("there is a connection")
 			}
@@ -260,6 +270,22 @@ func TestConnectErrors(t *testing.T) {
 				t.Errorf("the error contains the password: %v", err)
 			}
 		})
+	}
+}
+
+// TestFailureEnds checks that the proxy does not have to keep a connection that the client does not use.
+func TestFailureEnds(t *testing.T) {
+	address, received := startProxy(t, step{"\x05\x01\x00", "\x04\x00"})
+	if _, err := (Server{Protocol: SOCKS5, Address: address}).testConnect(t, server4); err == nil {
+		t.Fatal("there is a connection")
+	}
+	select {
+	case got := <-received:
+		if got != "" {
+			t.Errorf("the proxy has also received %q", got)
+		}
+	case <-time.After(testTimeout / 2):
+		t.Error("the client has not closed the connection")
 	}
 }
 
@@ -285,6 +311,34 @@ func TestUnreachableProxy(t *testing.T) {
 	}
 	if want := fmt.Sprintf("cannot connect to the proxy socks5://%s: connection refused", address); err.Error() != want {
 		t.Errorf("got the error %q, want %q", err, want)
+	}
+}
+
+// TestExplainDial checks the errors for a proxy that cannot be reached.
+func TestExplainDial(t *testing.T) {
+	server := Server{Protocol: HTTP, Address: server4}
+	wrap := func(err error) error {
+		return &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", err)}
+	}
+	for err, want := range map[error]struct {
+		text  string
+		errno unix.Errno
+	}{
+		wrap(unix.EHOSTUNREACH): {"cannot connect to the proxy http://192.0.2.80:443: no route to host", unix.ENETUNREACH},
+		wrap(unix.EACCES):       {"cannot connect to the proxy http://192.0.2.80:443: permission denied", unix.ENETUNREACH},
+		wrap(unix.ETIMEDOUT):    {"the proxy http://192.0.2.80:443 does not answer", 0},
+		&net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}: {"the proxy http://192.0.2.80:443 does not answer", 0},
+		&net.OpError{Op: "dial", Net: "tcp", Err: context.Canceled}:         {"the proxy http://192.0.2.80:443 does not answer", 0},
+	} {
+		got := server.explainDial(err)
+		var errno unix.Errno
+		errors.As(got, &errno)
+		if details, ok := errors.AsType[*Error](got); !ok || !details.Lasting || got.Error() != want.text || errno != want.errno {
+			t.Errorf("got the error %v (%v) for %v, want %s (%v)", got, errno, err, want.text, want.errno)
+		}
+	}
+	if err := wrap(unix.EMFILE); server.explainDial(err) != err {
+		t.Error("an error of the own computer has been changed")
 	}
 }
 
@@ -331,31 +385,50 @@ func TestAssociate(t *testing.T) {
 			t.Errorf("the proxy has also received %q", got)
 		}
 	})
+	refusal := func(code string) []step {
+		return []step{greeting, {request, "\x05" + code + "\x00\x01\x00\x00\x00\x00\x00\x00"}}
+	}
 	for name, test := range map[string]struct {
-		proxy   Server
-		answer  string
-		lasting bool
-		text    string
+		proxy Server
+		steps []step
+		noUDP bool
+		errno unix.Errno
+		text  string
 	}{
-		"not supported": {Server{Protocol: SOCKS5}, "\x05\x07\x00\x01\x00\x00\x00\x00\x00\x00", true, "does not support UDP"},
-		"forbidden":     {Server{Protocol: SOCKS5}, "\x05\x02\x00\x01\x00\x00\x00\x00\x00\x00", false, "does not permit"},
-		"without port":  {Server{Protocol: SOCKS5}, "\x05\x00\x00\x01\xc6\x33\x64\x0a\x00\x00", true, "does not say where"},
-		"SOCKS 4":       {Server{Protocol: SOCKS4}, "", true, "does not support UDP"},
-		"HTTP":          {Server{Protocol: HTTP}, "", true, "does not support UDP"},
-		"known":         {Server{Protocol: SOCKS5, NoUDP: true}, "", true, "does not support UDP"},
+		"not supported":     {Server{Protocol: SOCKS5}, refusal("\x07"), true, unix.EACCES, "does not support UDP"},
+		"forbidden":         {Server{Protocol: SOCKS5}, refusal("\x02"), true, unix.EACCES, "does not permit UDP"},
+		"failure":           {Server{Protocol: SOCKS5}, refusal("\x01"), true, unix.EACCES, "refuses to pass on datagrams (UDP, code 1)"},
+		"closed connection": {Server{Protocol: SOCKS5}, []step{greeting, {request, ""}}, true, unix.EACCES, "has closed the connection instead"},
+		"incomplete answer": {Server{Protocol: SOCKS5}, []step{greeting, {request, "\x05\x00\x00\x01"}}, true, unix.EACCES, "has closed the connection instead"},
+		"without port": {
+			Server{Protocol: SOCKS5}, []step{greeting, {request, "\x05\x00\x00\x01\xc6\x33\x64\x0a\x00\x00"}}, false, unix.EACCES, "does not say where",
+		},
+		"other version": {
+			Server{Protocol: SOCKS5}, []step{greeting, {request, "\x04\x00\x00\x01\x00\x00\x00\x00\x12\x34"}}, false, unix.ENETUNREACH, "not a SOCKS 5 proxy",
+		},
+		"password required": {Server{Protocol: SOCKS5}, []step{{greeting.request, "\x05\xff"}}, false, unix.EACCES, "requires a username"},
+		"SOCKS 4":           {Server{Protocol: SOCKS4}, nil, true, unix.EACCES, "does not support UDP"},
+		"HTTP":              {Server{Protocol: HTTP}, nil, true, unix.EACCES, "does not support UDP"},
+		"known":             {Server{Protocol: SOCKS5, NoUDP: true}, nil, true, unix.EACCES, "does not support UDP"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			test.proxy.Address, _ = startProxy(t, greeting, step{request, test.answer})
+			test.proxy.Address = startClosingProxy(t, test.steps...)
 			_, _, err := test.proxy.Associate(t.Context(), &net.Dialer{})
 			details, ok := errors.AsType[*Error](err)
-			if !ok || details.Lasting != test.lasting || !errors.Is(err, unix.EACCES) || !strings.Contains(err.Error(), test.text) {
-				t.Errorf("got the error %v", err)
-			}
-			if want := strings.Contains(test.text, "UDP"); ok && details.NoUDP != want {
-				t.Errorf("the error says that UDP is missing: %t, want %t", details.NoUDP, want)
+			if !ok || !details.Lasting || details.NoUDP != test.noUDP || !errors.Is(err, test.errno) || !strings.Contains(err.Error(), test.text) {
+				t.Errorf("got the error %v (%+v)", err, details)
 			}
 		})
 	}
+	t.Run("silent", func(t *testing.T) {
+		address, _ := startProxy(t, greeting)
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		_, _, err := Server{Protocol: SOCKS5, Address: address}.Associate(ctx, &net.Dialer{})
+		if details, ok := errors.AsType[*Error](err); !ok || !details.NoUDP || !strings.Contains(err.Error(), "does not answer the request") {
+			t.Errorf("got the error %v", err)
+		}
+	})
 }
 
 func TestRelayAddress(t *testing.T) {
@@ -368,6 +441,13 @@ func TestRelayAddress(t *testing.T) {
 		{"198.51.100.10:1080", "169.254.1.1:5000", "198.51.100.10:5000"},
 		{"198.51.100.10:1080", "[2001:db8::1]:5000", "198.51.100.10:5000"},
 		{"10.0.0.2:1080", "10.0.0.1:5000", "10.0.0.1:5000"},
+		{"10.0.0.2:1080", "127.0.0.1:5000", "10.0.0.2:5000"},
+		{"10.0.0.2:1080", "169.254.1.1:5000", "10.0.0.2:5000"},
+		{"10.0.0.2:1080", "198.51.100.10:5000", "198.51.100.10:5000"},
+		{"169.254.1.2:1080", "127.0.0.1:5000", "169.254.1.2:5000"},
+		{"169.254.1.2:1080", "169.254.1.1:5000", "169.254.1.1:5000"},
+		{"127.0.0.1:1080", "127.0.0.2:5000", "127.0.0.2:5000"},
+		{"127.0.0.1:1080", "10.0.0.1:5000", "10.0.0.1:5000"},
 		{"[2001:db8::1]:1080", "[::]:5000", "[2001:db8::1]:5000"},
 		{"[2001:db8::1]:1080", "198.51.100.10:5000", "[2001:db8::1]:5000"},
 	} {
@@ -401,7 +481,8 @@ func TestDatagram(t *testing.T) {
 		}
 	}
 	for _, message := range []string{
-		"\x00\x00\x01" + address4 + "fragment", "\x00\x00\x00\x03\x04name\x00\x50data", "\x00\x00\x00\x05\x00\x00\x00\x00\x00\x00data",
+		"\x00\x00\x01" + address4 + "fragment", "\x00\x00\x00\x03\x10name.of.a.server\x00\x50data",
+		"\x00\x00\x00\x05an.unknown.kind.of.address\x00\x50data",
 	} {
 		if sender, _ := ParseDatagram([]byte(message)); sender.IsValid() {
 			t.Errorf("got the sender %v of the message %q", sender, message)

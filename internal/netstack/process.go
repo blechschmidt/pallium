@@ -226,6 +226,7 @@ func (s *server) finish() {
 	ctx, cancel := context.WithTimeout(context.Background(), finishTimeout)
 	defer cancel()
 	sysutil.WaitFor(ctx, idleInterval, s.device.idle)
+	sysutil.WaitFor(ctx, idleInterval, s.stack.deliveries.complete)
 	if !s.stack.uploads.Complete(ctx) {
 		slog.Warn("Servers have not received everything that the programs have sent.")
 	}

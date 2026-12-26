@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -20,6 +21,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 
 	"github.com/blechschmidt/pallium/internal/proxy"
+	"github.com/blechschmidt/pallium/internal/relay"
 )
 
 // testProxy is a SOCKS 5 proxy that plays the role of all servers: they send back what they receive. If the port of a server
@@ -27,8 +29,13 @@ import (
 type testProxy struct {
 	t       *testing.T
 	address netip.AddrPort
-	// noUDP makes the proxy reject datagrams.
-	noUDP bool
+	// refusal is the code with which the proxy refuses to pass on datagrams, unless it is zero.
+	refusal byte
+	// associationDelay and datagramDelay are the times that the proxy needs for an association and for each datagram.
+	associationDelay, datagramDelay time.Duration
+	// announced is the address at which the proxy claims to receive datagrams. By default, it does not know its address. The
+	// proxy itself uses a loopback address of the same version.
+	announced netip.Addr
 
 	mu sync.Mutex // protects the following fields
 	// password is that of the user "alice". If it is empty, everybody can use the proxy.
@@ -38,13 +45,24 @@ type testProxy struct {
 	// controls contains the connections of the associations, and ended the number of those that the client has closed.
 	controls []net.Conn
 	ended    int
+	// passed is the number of datagrams that the proxy has passed on.
+	passed int
 }
+
+// closing is the refusal of a proxy that closes the connection instead of answering.
+const closing = 0xff
 
 func startTestProxy(t *testing.T, p *testProxy) *testProxy {
 	t.Helper()
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	address := "127.0.0.1:0"
+	if !p.announced.IsValid() {
+		p.announced = netip.IPv4Unspecified()
+	} else if p.announced.Is6() {
+		address = "[::1]:0"
+	}
+	listener, err := net.Listen("tcp", address)
 	if err != nil {
-		t.Fatal(err)
+		t.Skipf("cannot use the address %s: %v", address, err)
 	}
 	p.t, p.address = t, listener.Addr().(*net.TCPAddr).AddrPort()
 	t.Cleanup(func() { listener.Close() })
@@ -87,10 +105,15 @@ func (p *testProxy) serve(conn net.Conn) {
 		conn.Write([]byte{1, 0})
 	}
 	request := read(4)
-	server := parseTestAddress(read(map[byte]int{1: 6, 4: 18}[request[3]]))
+	size := map[byte]int{1: 6, 4: 18}[request[3]]
+	if size == 0 {
+		return // The client does not need the proxy any more.
+	}
+	server := parseTestAddress(read(size))
 	switch {
-	case request[1] == 3 && p.noUDP:
-		conn.Write([]byte{5, 7, 0, 1, 0, 0, 0, 0, 0, 0})
+	case request[1] == 3 && p.refusal == closing:
+	case request[1] == 3 && p.refusal != 0:
+		conn.Write([]byte{5, p.refusal, 0, 1, 0, 0, 0, 0, 0, 0})
 	case request[1] == 3:
 		p.associate(conn)
 	case server.Port() < 100:
@@ -130,7 +153,8 @@ func parseTestAddress(data []byte) netip.AddrPort {
 
 // associate sends all datagrams back until the client closes the connection.
 func (p *testProxy) associate(conn net.Conn) {
-	relay, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	time.Sleep(p.associationDelay)
+	relay, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.AddrPortFrom(p.address.Addr(), 0)))
 	if err != nil {
 		p.t.Error(err)
 		return
@@ -143,14 +167,24 @@ func (p *testProxy) associate(conn net.Conn) {
 			if err != nil {
 				return
 			}
-			relay.WriteToUDPAddrPort(buffer[:size], client)
+			time.Sleep(p.datagramDelay)
+			if _, err := relay.WriteToUDPAddrPort(buffer[:size], client); err != nil {
+				return // The client has already closed the connection.
+			}
+			p.mu.Lock()
+			p.passed++
+			p.mu.Unlock()
 		}
 	}()
 	p.mu.Lock()
 	p.controls = append(p.controls, conn)
 	p.mu.Unlock()
 	port := relay.LocalAddr().(*net.UDPAddr).Port
-	conn.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, byte(port >> 8), byte(port)})
+	kind := byte(1)
+	if p.announced.Is6() {
+		kind = 4
+	}
+	conn.Write(binary.BigEndian.AppendUint16(append([]byte{5, 0, 0, kind}, p.announced.AsSlice()...), uint16(port)))
 	io.Copy(io.Discard, conn)
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -245,7 +279,7 @@ func TestProxyErrors(t *testing.T) {
 		network := icmp(header.ICMPv4NetUnreachable, header.ICMPv6NetworkUnreachable)
 		host := icmp(header.ICMPv4HostUnreachable, header.ICMPv6AddressUnreachable)
 
-		p := startTestProxy(t, &testProxy{noUDP: true})
+		p := startTestProxy(t, &testProxy{refusal: 7})
 		device := p.newDevice()
 		request := func(protocol int, port uint16) (*stack.PacketBuffer, netip.AddrPort) {
 			program, server := netip.AddrPortFrom(v.program.Addr(), 10_000+port), netip.AddrPortFrom(proxiedServers[v.name], port)
@@ -270,10 +304,14 @@ func TestProxyErrors(t *testing.T) {
 			t.Error("The program does not get to know that the server has refused the connection.")
 		}
 		// The first datagram waits for the answer of the proxy.
-		for range 3 {
-			got, _ := request(int(header.UDPProtocolNumber), 443)
-			if start := got.TransportHeader().Slice()[:2]; int(got.TransportProtocolNumber) != prohibited.protocol || !bytes.Equal(start, prohibited.start) {
-				t.Errorf("The answer to a datagram has the protocol %d and starts with %v, want %v.", got.TransportProtocolNumber, start, prohibited)
+		for _, refusal := range []byte{7, 2, 1, closing} {
+			device = startTestProxy(t, &testProxy{refusal: refusal}).newDevice()
+			for range 3 {
+				got, _ := request(int(header.UDPProtocolNumber), 443)
+				if start := got.TransportHeader().Slice()[:2]; int(got.TransportProtocolNumber) != prohibited.protocol || !bytes.Equal(start, prohibited.start) {
+					t.Errorf("The answer to a datagram has the protocol %d and starts with %v, want %v (refusal %d).",
+						got.TransportProtocolNumber, start, prohibited, refusal)
+				}
 			}
 		}
 	})
@@ -331,17 +369,98 @@ func TestProxyUDP(t *testing.T) {
 
 // TestProxyUDPQueue sends several datagrams before the association exists.
 func TestProxyUDPQueue(t *testing.T) {
-	v, p := versions[0], startTestProxy(t, &testProxy{})
-	device := p.newDevice()
-	program, server := netip.AddrPortFrom(v.program.Addr(), 1234), netip.AddrPortFrom(proxiedServers[v.name], 443)
-	const count = 5
-	for i := range count {
-		device.inject(newPacket(header.UDPProtocolNumber, program, server, []byte{byte(i)}), program, server)
+	for name, announced := range map[string]netip.Addr{
+		"usual": {},
+		// The kernel does not know which interface leads to a link-local address. The proxy also receives the datagrams at its
+		// own address.
+		"unreachable": netip.MustParseAddr("fe80::1"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, p := versions[0], startTestProxy(t, &testProxy{announced: announced})
+			device := p.newDevice()
+			program, server := netip.AddrPortFrom(v.program.Addr(), 1234), netip.AddrPortFrom(proxiedServers[v.name], 443)
+			const count = 5
+			for i := range count {
+				device.inject(newPacket(header.UDPProtocolNumber, program, server, []byte{byte(i)}), program, server)
+			}
+			for i := range count {
+				if got := device.read(t).Data().AsRange().ToSlice(); !bytes.Equal(got, []byte{byte(i)}) {
+					t.Errorf("got the datagram %v, want that with the number %d", got, i)
+				}
+			}
+		})
 	}
-	for i := range count {
-		if got := device.read(t).Data().AsRange().ToSlice(); !bytes.Equal(got, []byte{byte(i)}) {
-			t.Errorf("got the datagram %v, want that with the number %d", got, i)
+}
+
+// TestWaitingDatagrams checks that programs cannot use much memory while a proxy does not answer.
+func TestWaitingDatagrams(t *testing.T) {
+	for _, size := range []int{0, 1000} {
+		a := &association{deliveries: &deliveries{}}
+		for range maxWaiting {
+			if err := a.send(datagram{testQuery, make([]byte, size)}); err != nil {
+				t.Fatal(err)
+			}
 		}
+		if got, want := len(a.waiting), maxWaiting/(size+64); got != want {
+			t.Errorf("%d datagrams with %d bytes are waiting, want %d", got, size, want)
+		}
+	}
+}
+
+// TestForeignDatagram checks that only the proxy can send something to a program, even before its association exists.
+func TestForeignDatagram(t *testing.T) {
+	control, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	var sockets [2]*net.UDPConn // that of the proxy and that of somebody else
+	for i := range sockets {
+		if sockets[i], err = net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}); err != nil {
+			t.Fatal(err)
+		}
+		defer sockets[i].Close()
+	}
+	p := &testProxy{t: t, address: control.Addr().(*net.TCPAddr).AddrPort()}
+	device := testDevice{channel.New(queueSize, testMTU, "")}
+	s, err := newStack(device, p.config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.stack.Close)
+	f := newFlows(s)
+	if err := f.sendToProxy(testFlow, testQuery, []byte("query")); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := control.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	flow, err := f.associations.Get(testFlow, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), flow.Conn.LocalAddr().(*net.UDPAddr).AddrPort().Port())
+	send := func(from *net.UDPConn, text string) {
+		t.Helper()
+		if _, err := from.WriteToUDPAddrPort(proxy.AppendDatagram(nil, testQuery, []byte(text)), client); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(sockets[1], "foreign")
+	time.Sleep(20 * time.Millisecond)
+	io.ReadFull(conn, make([]byte, 3))
+	conn.Write([]byte{5, 0})
+	io.ReadFull(conn, make([]byte, 10))
+	conn.Write(binary.BigEndian.AppendUint16([]byte{5, 0, 0, 1, 0, 0, 0, 0}, sockets[0].LocalAddr().(*net.UDPAddr).AddrPort().Port()))
+	sockets[0].SetReadDeadline(time.Now().Add(testTimeout))
+	if _, _, err := sockets[0].ReadFromUDPAddrPort(make([]byte, 100)); err != nil {
+		t.Fatal(err)
+	}
+	send(sockets[0], "answer")
+	if got := string(device.read(t).Data().AsRange().ToSlice()); got != "answer" {
+		t.Errorf("The program has got the datagram %q.", got)
 	}
 }
 
@@ -384,6 +503,187 @@ func TestAssociationEnd(t *testing.T) {
 	closed()
 }
 
+// TestCancelledAssociation checks that the user gets no message if a program does not need an association any more before it
+// exists.
+func TestCancelledAssociation(t *testing.T) {
+	log := recordLog(t)
+	silent, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	f := newTestFlows(t, &testProxy{address: silent.Addr().(*net.TCPAddr).AddrPort()})
+	if err := f.sendToProxy(testFlow, testQuery, []byte("query")); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := silent.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	f.associations.Close()
+	waitFor(t, func() bool {
+		f.deliveries.mu.Lock()
+		defer f.deliveries.mu.Unlock()
+		return f.deliveries.pending == 0
+	})
+	time.Sleep(20 * time.Millisecond)
+	if strings.Contains(log.String(), "level=WARN") {
+		t.Errorf("got the messages\n%s", log)
+	}
+}
+
+// testFlow is the socket of a program that sends testQuery.
+var (
+	testFlow  = flow{header.UDPProtocolNumber, netip.AddrPortFrom(versions[0].program.Addr(), 1234)}
+	testQuery = netip.AddrPortFrom(proxiedServers["IPv4"], dnsPort)
+)
+
+// newTestFlows returns flows that use a proxy, but no device.
+func newTestFlows(t *testing.T, p *testProxy) *flows {
+	t.Helper()
+	p.t = t
+	s, err := newStack(testDevice{channel.New(queueSize, testMTU, "")}, p.config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.stack.Close)
+	return newFlows(s)
+}
+
+// TestLateQuery checks that the user also gets to know about a query that a program sends when its association has already
+// failed.
+func TestLateQuery(t *testing.T) {
+	log := recordLog(t)
+	f := newTestFlows(t, startTestProxy(t, &testProxy{}))
+	_, err := f.associations.Get(testFlow, func() (*association, error) {
+		a, err := f.associate(testFlow)
+		if err == nil {
+			_, _, reason := proxy.Server{Protocol: proxy.SOCKS5, NoUDP: true}.Associate(t.Context(), nil)
+			a.fail(reason)
+		}
+		return a, err
+	}, func(*relay.Flow[*association]) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.sendToProxy(testFlow, netip.AddrPortFrom(testQuery.Addr(), 443), nil); err == nil {
+		t.Error("no error for a datagram")
+	}
+	if strings.Contains(log.String(), "level=WARN") {
+		t.Errorf("got a warning for a datagram that is not a query:\n%s", log)
+	}
+	if err := f.sendToProxy(testFlow, testQuery, nil); err == nil || !strings.Contains(log.String(), "prefix tcp://") {
+		t.Errorf("got the error %v and the messages\n%s", err, log)
+	}
+}
+
+// TestProxySenders checks that a program only gets datagrams with an address of its own IP version.
+func TestProxySenders(t *testing.T) {
+	control, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	datagrams, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer datagrams.Close()
+	go func() {
+		for {
+			conn, err := control.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			io.ReadFull(conn, make([]byte, 3))
+			conn.Write([]byte{5, 0})
+			io.ReadFull(conn, make([]byte, 10))
+			conn.Write(binary.BigEndian.AppendUint16([]byte{5, 0, 0, 1, 0, 0, 0, 0}, datagrams.LocalAddr().(*net.UDPAddr).AddrPort().Port()))
+		}
+	}()
+	forEachVersion(t, func(t *testing.T, v version) {
+		device := (&testProxy{t: t, address: control.Addr().(*net.TCPAddr).AddrPort()}).newDevice()
+		program, server := netip.AddrPortFrom(v.program.Addr(), 1234), netip.AddrPortFrom(proxiedServers[v.name], 443)
+		device.inject(newPacket(header.UDPProtocolNumber, program, server, []byte("request")), program, server)
+		datagrams.SetDeadline(time.Now().Add(testTimeout))
+		_, client, err := datagrams.ReadFromUDPAddrPort(make([]byte, 100))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The first bytes of the IPv6 address are those of 127.0.0.1.
+		for _, address := range []string{"[7f00:1::1]:443", "127.0.0.1:443", "[2001:db8:1::99]:443", "198.51.100.99:443", server.String()} {
+			datagrams.WriteToUDPAddrPort(proxy.AppendDatagram(nil, netip.MustParseAddrPort(address), []byte(address)), client)
+		}
+		var got []string
+		for last := ""; last != server.String(); got = append(got, last) {
+			last = string(device.read(t).Data().AsRange().ToSlice())
+		}
+		want := []string{"198.51.100.99:443", server.String()}
+		if !v.loopback.Is4() {
+			want = []string{"[7f00:1::1]:443", "[2001:db8:1::99]:443", server.String()}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("The program has got datagrams from %q, want %q.", got, want)
+		}
+	})
+}
+
+// TestDeliveries checks how long the associations have to exist after the end of the programs.
+func TestDeliveries(t *testing.T) {
+	for name, test := range map[string]struct {
+		use  func(d *deliveries)
+		want time.Duration
+	}{
+		"unused":   {func(*deliveries) {}, 0},
+		"datagram": {func(d *deliveries) { d.note() }, settlingTime},
+		"waiting datagram": {func(d *deliveries) {
+			d.begin()
+			d.note()
+			time.AfterFunc(time.Second, func() {
+				d.note()
+				d.end()
+			})
+		}, time.Second + settlingTime},
+		"failed association": {func(d *deliveries) {
+			d.begin()
+			d.note()
+			time.AfterFunc(time.Second, d.end)
+		}, time.Second},
+		"silent proxy": {func(d *deliveries) {
+			d.begin()
+			d.note()
+		}, associationPatience},
+		"silent proxy without a recent datagram": {func(d *deliveries) {
+			d.begin()
+			d.note()
+			time.Sleep(time.Hour)
+		}, 0},
+		"one of two associations": {func(d *deliveries) {
+			d.begin()
+			d.begin()
+			d.note()
+			d.end()
+		}, associationPatience},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := &deliveries{}
+				test.use(d)
+				start := time.Now()
+				for !d.complete() && time.Since(start) < time.Minute {
+					time.Sleep(time.Millisecond)
+				}
+				// If two timers end at the same time, their order is not defined.
+				if got := time.Since(start); got < test.want || got > test.want+time.Millisecond {
+					t.Errorf("this takes %v, want %v", got, test.want)
+				}
+			})
+		})
+	}
+}
+
 // recordLog collects the messages of a test.
 func recordLog(t *testing.T) *lockedBuffer {
 	t.Helper()
@@ -414,7 +714,7 @@ func (b *lockedBuffer) String() string {
 // TestProxyWarnings checks that the user gets to know about a problem with the proxy, but only once.
 func TestProxyWarnings(t *testing.T) {
 	log := recordLog(t)
-	p := startTestProxy(t, &testProxy{password: "secret", noUDP: true})
+	p := startTestProxy(t, &testProxy{password: "secret", refusal: 7})
 	programs := p.newPrograms()
 	v := versions[0]
 	server := netip.AddrPortFrom(proxiedServers[v.name], 443)
@@ -451,6 +751,12 @@ func TestProxyWarnings(t *testing.T) {
 	program = dialUDP(t, programs, netip.AddrPortFrom(server.Addr(), dnsPort))
 	program.Write([]byte("query"))
 	waitFor(t, func() bool { return strings.Contains(log.String(), "prefix tcp://") })
+	expect(3, "")
+	try(server, true) // This does not mean that the proxy supports UDP.
+	failures := strings.Count(log.String(), "cannot send")
+	program.Write([]byte("query"))
+	waitFor(t, func() bool { return strings.Count(log.String(), "cannot send") > failures })
+	time.Sleep(20 * time.Millisecond)
 	expect(3, "")
 	for _, secret := range []string{"alice", "secret"} {
 		if strings.Contains(log.String(), secret) {

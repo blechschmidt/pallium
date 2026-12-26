@@ -38,6 +38,13 @@ const (
 	otherIdentity = 93
 )
 
+// The following results are possible in SOCKS 5, in addition to those that only concern a certain server.
+const (
+	succeeded    = 0
+	notPermitted = 2
+	notSupported = 7
+)
+
 // maxCredentials is the largest length of a username or a password in SOCKS 5.
 const maxCredentials = 255
 
@@ -86,36 +93,33 @@ func (s Server) exchange(conn io.ReadWriter, message, answer []byte) error {
 	return nil
 }
 
-// request sends a command of SOCKS 5 and returns the address in the answer. It is not valid if it is a name.
-func (s Server) request(conn io.ReadWriter, command byte, address netip.AddrPort) (netip.AddrPort, error) {
-	_, err := conn.Write(appendAddress([]byte{version5, command, 0}, address))
+// request sends a command of SOCKS 5 and returns the result and the address in the answer. The address is not valid if it is
+// a name, or if the proxy has not carried out the command.
+func (s Server) request(conn io.ReadWriter, command byte, address netip.AddrPort) (code byte, bound netip.AddrPort, err error) {
+	_, err = conn.Write(appendAddress([]byte{version5, command, 0}, address))
 	var answer [4]byte
 	if err == nil {
 		_, err = io.ReadFull(conn, answer[:])
 	}
 	if err != nil {
-		return netip.AddrPort{}, s.explainRequest(err)
+		return 0, bound, err
 	}
 	if answer[0] != version5 {
-		return netip.AddrPort{}, lastingFailure(unix.ENETUNREACH, "the server at %s is not a SOCKS 5 proxy", s.Address)
+		return 0, bound, lastingFailure(unix.ENETUNREACH, "the server at %s is not a SOCKS 5 proxy", s.Address)
 	}
-	if err := s.reply(answer[1], command); err != nil {
-		return netip.AddrPort{}, err
+	if code = answer[1]; code == succeeded {
+		bound, err = readAddress(conn, answer[3])
 	}
-	bound, err := readAddress(conn, answer[3])
-	if err != nil {
-		return netip.AddrPort{}, s.explainRequest(err)
-	}
-	return bound, nil
+	return code, bound, err
 }
 
-// reply returns the error for the answer to a command, or nil if it was successful.
-func (s Server) reply(code, command byte) error {
-	const notSupported = 7
+// explainReply returns the error for the answer to the request for a connection, or nil if the proxy is connected with the
+// destination.
+func (s Server) explainReply(code byte) error {
 	switch code {
-	case 0:
+	case succeeded:
 		return nil
-	case 2:
+	case notPermitted:
 		return failure(unix.EACCES, "the proxy %s does not permit the connection", s)
 	case 3:
 		return failure(unix.ENETUNREACH, "the proxy %s cannot reach the network of the server", s)
@@ -126,9 +130,6 @@ func (s Server) reply(code, command byte) error {
 	case 6:
 		return failure(unix.EHOSTUNREACH, "the server has not answered the proxy %s in time", s)
 	case notSupported:
-		if command == commandAssociate {
-			return s.noUDP()
-		}
 		return lastingFailure(unix.ENETUNREACH, "the proxy %s does not support connections to servers", s)
 	case 8:
 		return failure(unix.ENETUNREACH, "the proxy %s does not support this kind of address", s)
@@ -137,8 +138,29 @@ func (s Server) reply(code, command byte) error {
 	}
 }
 
-func (s Server) noUDP() error {
-	return &Error{message: fmt.Sprintf("the proxy %s does not support UDP", s), errno: unix.EACCES, Lasting: true, NoUDP: true}
+// explainAssociation returns the error for the answer to the request to pass on datagrams, or nil if the proxy does so. The
+// reason is never a certain server, because the proxy does not know any at this time. Some proxies, such as ssh, close the
+// connection if they do not know the command.
+func (s Server) explainAssociation(code byte, err error) error {
+	switch {
+	case isTimeout(err):
+		return s.noUDP("does not answer the request to pass on datagrams (UDP)")
+	case isInterruption(err):
+		return s.noUDP("has closed the connection instead of passing on datagrams (UDP)")
+	case err != nil || code == succeeded:
+		return err
+	case code == notPermitted:
+		return s.noUDP("does not permit UDP")
+	case code == notSupported:
+		return s.noUDP("does not support UDP")
+	default:
+		return s.noUDP("refuses to pass on datagrams (UDP, code %d)", code)
+	}
+}
+
+// noUDP returns the error for a proxy that does not pass on datagrams.
+func (s Server) noUDP(format string, args ...any) error {
+	return &Error{message: fmt.Sprintf("the proxy %s "+format, append([]any{s}, args...)...), errno: unix.EACCES, Lasting: true, NoUDP: true}
 }
 
 // Associate asks a SOCKS 5 proxy to pass on datagrams, as long as the resulting connection exists. The address is that to
@@ -146,7 +168,7 @@ func (s Server) noUDP() error {
 // the same port.
 func (s Server) Associate(ctx context.Context, dialer *net.Dialer) (*net.TCPConn, netip.AddrPort, error) {
 	if s.Protocol != SOCKS5 || s.NoUDP {
-		return nil, netip.AddrPort{}, s.noUDP()
+		return nil, netip.AddrPort{}, s.noUDP("does not support UDP")
 	}
 	var bound netip.AddrPort
 	conn, err := s.open(ctx, dialer, func(conn *net.TCPConn) (err error) {
@@ -154,7 +176,9 @@ func (s Server) Associate(ctx context.Context, dialer *net.Dialer) (*net.TCPConn
 			return err
 		}
 		// The proxy would only accept datagrams from this address if it was not zero. Because of NAT, it is unknown.
-		if bound, err = s.request(conn, commandAssociate, netip.AddrPortFrom(s.unspecified(), 0)); err != nil {
+		var code byte
+		code, bound, err = s.request(conn, commandAssociate, netip.AddrPortFrom(s.unspecified(), 0))
+		if err := s.explainAssociation(code, err); err != nil {
 			return err
 		}
 		if bound.Port() == 0 {
@@ -178,14 +202,25 @@ func (s Server) unspecified() netip.Addr {
 // relayAddress returns the address for datagrams. A proxy can announce one that only exists in its own network, for
 // example if it is behind NAT.
 func (s Server) relayAddress(bound netip.AddrPort) netip.AddrPort {
-	isInternal := func(address netip.Addr) bool {
-		return address.IsPrivate() || address.IsLoopback() || address.IsLinkLocalUnicast()
-	}
 	own, address := s.Address.Addr(), bound.Addr()
-	if !address.IsValid() || address.IsUnspecified() || address.Is4() != own.Is4() || isInternal(address) && !isInternal(own) {
+	if !address.IsValid() || address.IsUnspecified() || address.Is4() != own.Is4() || rangeOf(address) < rangeOf(own) {
 		address = own
 	}
 	return netip.AddrPortFrom(address, bound.Port())
+}
+
+// rangeOf returns a number that is the larger, the farther away the computers are that can use an address.
+func rangeOf(address netip.Addr) int {
+	switch {
+	case address.IsLoopback():
+		return 0
+	case address.IsLinkLocalUnicast():
+		return 1
+	case address.IsPrivate():
+		return 2
+	default:
+		return 3
+	}
 }
 
 // AppendDatagram adds the header for a destination and the data to a message for a SOCKS 5 proxy.

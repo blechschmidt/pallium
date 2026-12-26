@@ -127,10 +127,11 @@ func (c *connections) dial(server netip.AddrPort) (*relay.TCP, error) {
 		connect = func() (*net.TCPConn, error) { return c.config.Proxy.Connect(ctx, &c.dialer, server) }
 	}
 	conn, err := connect()
-	c.problems.note(err)
 	if err != nil {
+		c.problems.note(err)
 		return nil, err
 	}
+	c.problems.solve(false)
 	return relay.NewTCP(conn)
 }
 

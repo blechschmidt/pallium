@@ -295,6 +295,47 @@ func TestProcessDatagrams(t *testing.T) {
 	}
 }
 
+// TestProcessDatagramsWithProxy does the same with a proxy. It only passes the datagrams on as long as the process exists.
+func TestProcessDatagramsWithProxy(t *testing.T) {
+	for name, test := range map[string]struct {
+		association, datagram time.Duration // what the proxy needs
+		before                bool          // whether there are other datagrams some time before the last one
+	}{
+		"fast proxy":           {},
+		"slow proxy":           {association: 2 * settlingTime, datagram: settlingTime / 3},
+		"existing association": {datagram: settlingTime / 3, before: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := startTestProxy(t, &testProxy{associationDelay: test.association, datagramDelay: test.datagram})
+			_, device, cleanup, err := startProcess(t, t.Context(), p.config())
+			if err != nil {
+				t.Fatal(err)
+			}
+			program := dialUDP(t, newProgramsAt(t, device), netip.AddrPortFrom(proxiedServers["IPv4"], 514))
+			want := 1
+			if test.before {
+				program.Write([]byte("message"))
+				if _, err := program.Read(make([]byte, 100)); err != nil {
+					t.Fatal(err)
+				}
+				want++
+				time.Sleep(2 * settlingTime)
+			}
+			if _, err := program.Write([]byte("last message")); err != nil {
+				t.Fatal(err)
+			}
+			if err := cleanup.Run(); err != nil {
+				t.Error(err)
+			}
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if p.passed != want {
+				t.Errorf("The proxy has passed on %d datagrams instead of %d.", p.passed, want)
+			}
+		})
+	}
+}
+
 // TestFinish checks that the stack does not end before it has read and passed on the last packets of the programs.
 func TestFinish(t *testing.T) {
 	destination, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})

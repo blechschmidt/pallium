@@ -77,7 +77,7 @@ because they would not use the chain. This also applies to names that only they 
 | tun2socks_path | Path of the program [tun2socks](https://github.com/xjasonlyu/tun2socks). It then connects to the server in place of the client in pallium. |
 
 pallium contains a client for SOCKS and HTTP proxies, so no other program is necessary. Version 5 of SOCKS supports TCP
-and UDP. If the server does not support UDP, programs get an error, just as if nobody received their packets.
+and UDP. If the server does not support UDP, programs get an error at once.
 
 A server on the same computer can only be used if it does not listen at a loopback address such as `127.0.0.1`, see
 [Access to the host](#access-to-the-host).

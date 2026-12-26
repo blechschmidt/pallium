@@ -73,7 +73,7 @@ type Error struct {
 	// Lasting says that the reason is the proxy itself or the way it is used, and not the destination. Other connections
 	// probably fail as well.
 	Lasting bool
-	// NoUDP says that the proxy does not support UDP.
+	// NoUDP says that the proxy does not pass on datagrams. It can still be possible to connect to servers.
 	NoUDP bool
 }
 
@@ -107,8 +107,11 @@ func (s Server) Connect(ctx context.Context, dialer *net.Dialer, destination net
 			if err := s.authenticate(conn); err != nil {
 				return err
 			}
-			_, err := s.request(conn, commandConnect, destination)
-			return err
+			code, _, err := s.request(conn, commandConnect, destination)
+			if err != nil {
+				return s.explainRequest(err)
+			}
+			return s.explainReply(code)
 		case SOCKS4:
 			return s.connectSOCKS4(conn, destination)
 		case HTTP:
