@@ -126,6 +126,41 @@ func testSOCKS(t *testing.T, c palliumClient) {
 			}
 		}
 	})
+	t.Run("closed_output", func(t *testing.T) {
+		// The program that has started pallium does not read its messages any more. This must not end any process.
+		check := c.newSessionCheck(t)
+		c.logLevel = "WARNING"
+		s := clientSession{c, newProfile(t, chainOf(hop.with("password", "wrong").with("dns", []string{})).String()), nil}
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.frontEnd = startProcess(t, c.command("run", s.profile), func(cmd *exec.Cmd) { cmd.Stderr = writer })
+		t.Cleanup(s.end)
+		s.waitForText("ready\n")
+		relay := s.relay(t, 0)
+		reader.Close()
+		writer.Close()
+		for range 2 {
+			if got := c.pallium(t, "exec", s.profile, "curl", "-s", "http://"+public4); got.status != cannotConnect {
+				t.Errorf("got %+v, want an error", got)
+			}
+		}
+		if now := s.relay(t, 0); now != relay {
+			t.Errorf("the process of the tunnel is now %d instead of %d", now, relay)
+		}
+		kill(t, relay, syscall.SIGKILL) // The next message is from the supervisor.
+		eventually(t, func() error {
+			if out := s.exec(t, 0, "ip link show tun0 2>&1 || true"); !strings.Contains(out, "does not exist") {
+				return fmt.Errorf("the interface still exists: %s", out)
+			}
+			return nil
+		})
+		s.exec(t, 1, "sleep 1")
+		c.pallium(t, "exec", s.profile, "echo", "still running").expect(t, 0, "still running\n", "")
+		s.end()
+		check.nothingRemains()
+	})
 	t.Run("loopback_address", func(t *testing.T) {
 		// The user means a proxy on the same computer, but the session cannot reach it.
 		c.logLevel = "WARNING"

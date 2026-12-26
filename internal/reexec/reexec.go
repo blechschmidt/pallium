@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -70,6 +71,7 @@ func Init() {
 	if setuid, err := security.IsSetuid(); err != nil || setuid {
 		exit(errors.Join(err, errors.New("internal commands are not available to a set-user-ID program")))
 	}
+	survivePipes()
 	if named != nil {
 		os.Exit(named(os.Args[1:]))
 	}
@@ -79,6 +81,11 @@ func Init() {
 	os.WriteFile("/proc/self/comm", []byte(programName), 0) // This only makes the output of ps more readable.
 	os.Exit(roles[os.Args[2]](os.Args[3:]))
 }
+
+// survivePipes makes sure that the process does not end if nobody can read its messages any more, for example because the
+// user has closed the terminal. Otherwise, Go would end it when it writes the next one, so nothing would clean up. In
+// contrast to an ignored signal, other programs do not inherit this.
+func survivePipes() { signal.Notify(make(chan os.Signal, 1), unix.SIGPIPE) }
 
 func exit(err error) {
 	fmt.Fprintln(os.Stderr, "Error:", err)

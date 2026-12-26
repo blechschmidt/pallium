@@ -805,6 +805,7 @@ order, each of them once, and all of them even if some fail. Signals do not inte
 | An error during the setup | The supervisor cleans up and reports the error |
 | `SIGTERM` to the supervisor | It cleans up. The init processes end their programs, so the front end ends as well |
 | `SIGKILL` to the front end | The kernel closes the connection. The supervisor cleans up, and reports errors itself |
+| Nobody reads the messages any more, for example because the terminal has been closed | The front end can end because of this. All other processes ignore it, so that they can still clean up |
 | `SIGKILL` to the supervisor | The kernel closes the connections to the init processes and sends them and the helpers `SIGKILL` (`PR_SET_PDEATHSIG`). Processes, namespaces and their interfaces disappear. Only files, [changes to the network of the host](#network-of-the-host) and processes that a helper has started on the host remain |
 
 At the end of a session, the init process sends `SIGTERM` to all processes in its PID namespace, and `SIGKILL` if some

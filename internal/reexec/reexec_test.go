@@ -37,6 +37,17 @@ func init() {
 		fmt.Printf("%s %v", strings.Fields(string(out)), err)
 		return 0
 	})
+	Register("test-pipes", func([]string) int {
+		if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+			return 1
+		}
+		fmt.Fprintln(os.Stderr, "Nobody reads this.")
+		fmt.Println("the process continues")
+		// Other programs still end in this case.
+		cmd := exec.Command("sh", "-c", "kill -s PIPE $$")
+		fmt.Println(cmd.Run())
+		return 0
+	})
 	Register("test-sealed", func([]string) int {
 		if err := checkSealed(); err != nil {
 			fmt.Println(err)
@@ -100,6 +111,29 @@ func TestFilesAreNotInherited(t *testing.T) {
 	// ls does not open further files at a number below that of the directory, so that is one more than the standard ones.
 	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "[0 1 2] <nil>" {
 		t.Errorf("got %q (%v), want only the standard files", out, err)
+	}
+}
+
+// TestClosedPipe checks that a process does not end if nobody reads its messages any more.
+func TestClosedPipe(t *testing.T) {
+	cmd := Command("test-pipes")
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	messages.Close()
+	input.Close()
+	if err := cmd.Wait(); err != nil || output.String() != "the process continues\nsignal: broken pipe\n" {
+		t.Errorf("got %q and the error %v", output.String(), err)
 	}
 }
 
