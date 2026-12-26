@@ -71,6 +71,7 @@ func testSSH(t *testing.T, c palliumClient) {
 			t.Errorf("got %+v after %v, want an error that begins with %q", got, duration, want)
 		}
 	})
+	const background = "ssh has ended without an error. It must not go into the background, see ForkAfterAuthentication in ssh_config(5)"
 	t.Run("error_output", func(t *testing.T) {
 		created := filepath.Join(c.ownDir(t), "created")
 		for name, test := range map[string]struct {
@@ -84,16 +85,40 @@ func testSSH(t *testing.T, c palliumClient) {
 				hop.withArgs("-o", "PubkeyAuthentication=no", "-o", "BatchMode=yes"),
 				"alice@198.51.100.30: Permission denied (publickey,password).",
 			},
+			"background": {hop.withArgs("-f"), background},
 			// This is a strange name of a server, but not an option.
 			"destination": {hop.with("destination", "-oProxyCommand=touch "+created), "hostname contains invalid characters"},
 		} {
 			got := c.pallium(t, "exec", "--one-shot", object{"network": chainOf(test.hop)}.String(), "true")
-			if want := "Error: cannot set up hop 0 (ssh): ssh has ended: exit status 255\n" + test.want + "\n"; got.status != 1 || got.stderr != want {
+			want := "Error: cannot set up hop 0 (ssh): "
+			if !strings.HasPrefix(test.want, "ssh has ended") {
+				want += "ssh has ended: exit status 255\n"
+			}
+			if want += test.want + "\n"; got.status != 1 || got.stderr != want {
 				t.Errorf("%s: got %+v, want the error %q", name, got, want)
 			}
 		}
 		if _, err := os.Stat(created); err == nil {
 			t.Error("ssh has executed a part of the destination")
+		}
+	})
+	t.Run("background", func(t *testing.T) {
+		// ssh goes there after the local command, but it is a proxy before that. The session has already started then.
+		started := filepath.Join(c.ownDir(t), "started")
+		wait := fmt.Sprintf("LocalCommand=until test -e %s; do sleep 0.1; done", started)
+		s := c.start(t, chainOf(hop.withArgs("-f", "-o", "PermitLocalCommand=yes", "-o", wait)).String())
+		writeFile(t, started, "")
+		s.waitForText(fmt.Sprintf("The hop does not work any more, so its traffic is blocked. hop=0 reason=%q", background))
+		s.last(t).expectUnreachable(t, public4+":80")
+	})
+	t.Run("other forwardings", func(t *testing.T) {
+		// Settings of the user have no effect on what pallium needs, and vice versa.
+		c.useHome(t, c.owner(t))
+		c.writeHome(t, c.owner(t), ".ssh/config", "ClearAllForwardings yes\nDynamicForward 1081\n")
+		s := c.start(t, chainOf(hop).String())
+		s.last(t).expectSeenAs(t, public4, server.IPv4)
+		if s.exec(t, 0, "ss -Hltn sport = 1081") == "" {
+			t.Error("ssh ignores the forwarding of the user")
 		}
 	})
 	t.Run("messages", func(t *testing.T) {
@@ -474,7 +499,8 @@ func (c palliumClient) testMasterConnection(t *testing.T) {
 	c.useHome(t, owner)
 	// The jump host is the same computer as the server.
 	jump := strings.ReplaceAll(c.sshAlias(t, "jump"), server.IPv4.String(), server.IPv6.String())
-	c.writeHome(t, owner, ".ssh/config", "ControlMaster auto\nControlPath ~/.ssh/master-%n\n"+c.sshAlias(t, "server")+jump)
+	c.writeHome(t, owner, ".ssh/config", "ControlMaster auto\nControlPath ~/.ssh/master-%n\n"+c.sshAlias(t, "server")+jump+
+		`Match exec "getent hosts `+services.WebName+`"`)
 	startMaster := func(t *testing.T, name string) (stop func()) {
 		t.Helper()
 		p := startProcess(t, c.lab.Client.CommandAs(context.Background(), owner, "ssh", "-N", name), nil)
@@ -522,9 +548,16 @@ func (c palliumClient) testMasterConnection(t *testing.T) {
 		capture.CheckLeaks(t, c.lab.SOCKS.IPv4)
 
 		defer startMaster(t, "jump")()
-		c.pallium(t, "exec", "--one-shot", object{"network": chainOf(socks, hop)}.String(), "true").expect(t, 1, "",
-			"Error: cannot set up hop 1 (ssh): ssh uses a connection that does not go through the previous hop, for example the "+
-				"master connection of another process with a jump host. See ControlPath in ssh_config(5)\n")
+		for want, network := range map[string]object{
+			// Connections of pallium itself, which looks up names over TCP here, do not count.
+			"hop 1 (ssh): ssh uses a connection that does not go through the previous hop": chainOf(
+				socks.with("dns", []string{"tcp://" + public4}), hop),
+			"hop 0 (ssh): ssh uses a connection that does not go through the network interface eth0": chainOf(hop).with(
+				"outbound_interface", "eth0"),
+		} {
+			c.pallium(t, "exec", "--one-shot", object{"network": network}.String(), "true").expect(t, 1, "", "Error: cannot set up "+want+
+				", for example the master connection of another process with a jump host. See ControlPath in ssh_config(5)\n")
+		}
 		// Without a previous hop, this does not matter.
 		s = c.start(t, chainOf(hop).String())
 		s.last(t).expectSeenAs(t, public4, server.IPv4)

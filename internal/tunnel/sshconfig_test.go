@@ -167,6 +167,18 @@ func TestReadConfig(t *testing.T) {
 	}
 }
 
+func TestIsControlledByRoot(t *testing.T) {
+	for _, test := range []struct {
+		owner uint32
+		mode  os.FileMode
+		want  bool
+	}{{0, 0o644, true}, {0, 0o600, true}, {0, 0o664, false}, {0, 0o646, false}, {1000, 0o644, false}, {1000, 0o400, false}} {
+		if got := isControlledByRoot(test.owner, test.mode); got != test.want {
+			t.Errorf("got %t for the owner %d and %v", got, test.owner, test.mode)
+		}
+	}
+}
+
 func TestTrustedFiles(t *testing.T) {
 	defer func(paths []string) { sshSystemConfigs = paths }(sshSystemConfigs)
 	sshSystemConfigs = []string{trustedFile}

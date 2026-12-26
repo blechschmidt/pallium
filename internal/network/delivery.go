@@ -47,11 +47,11 @@ func (r Relay) sockets() ([]socket, error) {
 	if err != nil {
 		return nil, err
 	}
-	return r.socketsOf(pids)
+	return r.socketsOf(pids, nft.TCP)
 }
 
-// socketsOf returns the TCP sockets of some of the processes.
-func (r Relay) socketsOf(pids []int) (own []socket, _ error) {
+// socketsOf returns the sockets of some of the processes.
+func (r Relay) socketsOf(pids []int, protocol nft.Protocol) (own []socket, _ error) {
 	inodes := make(map[uint64]int)
 	for _, pid := range pids {
 		sockets, err := socketsOf(pid)
@@ -64,7 +64,7 @@ func (r Relay) socketsOf(pids []int) (own []socket, _ error) {
 		return nil, nil
 	}
 	err := r.Space.Do(func() (err error) {
-		own, err = listSockets(nft.TCP)
+		own, err = listSockets(protocol)
 		return err
 	})
 	return slices.DeleteFunc(own, func(s socket) bool {

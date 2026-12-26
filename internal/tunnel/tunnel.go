@@ -23,6 +23,9 @@ import (
 type Config struct {
 	// Index is the number of the hop. It identifies the hop in messages.
 	Index int
+	// Via says for messages what the connections of the hop have to use, for example the previous hop. It is empty if any
+	// way to the servers is fine.
+	Via string
 	// Set contains the namespaces of the hop, which are connected with the previous hop.
 	Set *netns.Namespace
 	// Next is the name of the network interface that will lead to the next hop.

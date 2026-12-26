@@ -228,8 +228,8 @@ func (c *chain) startHop(ctx context.Context, index int, hop hops.Hop, link netw
 		quiet = *options.Quiet
 	}
 	t, err := tunnel.Start(ctx, hop, tunnel.Config{
-		Index: index, Set: c.sets[index], Next: nextName, Versions: c.versions, KillSwitch: killSwitch, Root: c.Root, Quiet: quiet,
-		Programs: c.Programs, User: c.User, TrustedFiles: c.TrustedFiles, Ask: c.ask,
+		Index: index, Via: c.via(index), Set: c.sets[index], Next: nextName, Versions: c.versions, KillSwitch: killSwitch,
+		Root: c.Root, Quiet: quiet, Programs: c.Programs, User: c.User, TrustedFiles: c.TrustedFiles, Ask: c.ask,
 	}, c.pool, c.cleanup)
 	if err != nil {
 		return err
@@ -267,6 +267,18 @@ func (c *chain) startHop(ctx context.Context, index int, hop hops.Hop, link netw
 		c.filter.DNS = c.ownServer
 	}
 	return nil
+}
+
+// via describes what the connections of a hop have to use. The result is empty if there is no such requirement.
+func (c *chain) via(index int) string {
+	switch {
+	case index > 0:
+		return "the previous hop"
+	case c.Config.Network.OutboundInterface != "":
+		return "the network interface " + c.Config.Network.OutboundInterface
+	default:
+		return ""
+	}
 }
 
 // setServers makes the next hop use the given DNS servers, none of which belongs to the session.

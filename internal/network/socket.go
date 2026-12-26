@@ -50,21 +50,22 @@ func HasListener(space Space, protocol nft.Protocol, port uint16) (bool, error) 
 	return slices.ContainsFunc(sockets, func(s socket) bool { return s.listens() && s.local.Port() == port }), err
 }
 
-// IsUsed says whether a program in the network namespace is connected with another computer. Since servers can also use UDP
-// without a connection, every UDP socket counts, unless it can only reach other programs in the namespace.
-func IsUsed(space Space) (bool, error) {
-	var connections, datagrams []socket
-	err := space.Do(func() (err error) {
-		if connections, err = listSockets(nft.TCP); err != nil {
-			return err
-		}
-		datagrams, err = listSockets(nft.UDP)
-		return err
-	})
-	return isUsed(connections, datagrams), err
+// IsConnected says whether one of the processes is connected with another computer. Since servers can also use UDP without a
+// connection, every UDP socket counts, unless it can only reach other programs in the network namespace.
+func (r Relay) IsConnected() (bool, error) {
+	pids, err := r.PIDs()
+	if err != nil {
+		return false, err
+	}
+	connections, err := r.socketsOf(pids, nft.TCP)
+	if err != nil {
+		return false, err
+	}
+	datagrams, err := r.socketsOf(pids, nft.UDP)
+	return areConnected(connections, datagrams), err
 }
 
-func isUsed(connections, datagrams []socket) bool {
+func areConnected(connections, datagrams []socket) bool {
 	reachesOthers := func(s socket) bool { return !s.local.Addr().IsLoopback() && !s.remote.Addr().IsLoopback() }
 	return slices.ContainsFunc(datagrams, reachesOthers) ||
 		slices.ContainsFunc(connections, func(s socket) bool { return !s.listens() && reachesOthers(s) })

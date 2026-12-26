@@ -16,6 +16,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
+	"github.com/blechschmidt/pallium/internal/nft"
 	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
@@ -71,7 +72,7 @@ func (r Relay) workload(memory Memory) (left workload, running bool, _ error) {
 	if err != nil {
 		return left, false, err
 	}
-	sockets, err := r.socketsOf(pids)
+	sockets, err := r.socketsOf(pids, nft.TCP)
 	for _, s := range sockets {
 		left.bytes += s.unconfirmed + s.unread
 		if memory.Port != 0 && s.local.Port() == memory.Port && !s.listens() {

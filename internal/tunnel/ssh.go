@@ -29,6 +29,8 @@ var sshProxy = netip.MustParseAddrPort("127.0.0.1:1080")
 func sshCommand(path string, hop *hops.SSH) []string {
 	args := []string{
 		path, "-N", "-D", sshProxy.String(),
+		// The configuration of the user could make ssh ignore the option -D.
+		"-o", "ClearAllForwardings=no",
 		// ssh could otherwise use an existing connection of the host, which bypasses the previous hops.
 		"-o", "ControlMaster=no", "-o", "ControlPath=none",
 	}
@@ -67,6 +69,7 @@ func (c Config) startSSH(ctx context.Context, hop *hops.SSH, pool *network.Pool,
 	if err != nil {
 		return nil, err
 	}
+	program.advice = "It must not go into the background, see ForkAfterAuthentication in ssh_config(5)"
 	file.Close() // Otherwise, the output would never end.
 	cleanup.Add(program.Close)
 
@@ -86,7 +89,7 @@ func (c Config) startSSH(ctx context.Context, hop *hops.SSH, pool *network.Pool,
 	if err != nil {
 		return nil, err
 	}
-	if err := c.checkPrevious(ssh); err != nil {
+	if err := c.checkConnection(ssh); err != nil {
 		return nil, err
 	}
 	if messages := output.Release(); !c.Quiet {
@@ -96,17 +99,17 @@ func (c Config) startSSH(ctx context.Context, hop *hops.SSH, pool *network.Pool,
 	return c.startLocalProxy(ctx, program, sshProxy, pool, cleanup)
 }
 
-// checkPrevious makes sure that a program, which is connected with its server, uses the network of the previous hop. If it
-// has got the connection from a process outside, the session would bypass that hop. For ssh, this can happen if the user has
+// checkConnection makes sure that a program, which is connected with its server, uses the network of the hop. If it has got
+// the connection from a process outside, the session would bypass the previous hop. For ssh, this can happen if the user has
 // a master connection with a jump host. The arguments of ssh have no effect on the additional process for this host.
-func (c Config) checkPrevious(program string) error {
-	if c.Index == 0 {
+func (c Config) checkConnection(program string) error {
+	if c.Via == "" {
 		return nil // The server knows the host anyway.
 	}
-	used, err := network.IsUsed(c.Set)
-	if err == nil && !used {
-		err = fmt.Errorf("%s uses a connection that does not go through the previous hop, for example the master connection of "+
-			"another process with a jump host. See ControlPath in ssh_config(5)", program)
+	connected, err := c.programs().IsConnected()
+	if err == nil && !connected {
+		err = fmt.Errorf("%s uses a connection that does not go through %s, for example the master connection of another "+
+			"process with a jump host. See ControlPath in ssh_config(5)", program, c.Via)
 	}
 	return err
 }

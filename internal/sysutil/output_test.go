@@ -3,6 +3,7 @@ package sysutil
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -175,6 +176,25 @@ func TestOutputDescribe(t *testing.T) {
 		t.Errorf("got %q without new output, want %q", got, want)
 	}
 	file.Close()
+}
+
+// TestOutputExplain checks that the user only gets the advice if the program has not reported an error.
+func TestOutputExplain(t *testing.T) {
+	for _, test := range []struct {
+		result error
+		advice string
+		want   string
+	}{
+		{nil, "", "test has ended without an error\ntext"},
+		{nil, "Do this", "test has ended without an error. Do this\ntext"},
+		{errors.New("exit status 1"), "Do this", "test has ended: exit status 1\ntext"},
+	} {
+		output, file := startOutput(t, "text\n")
+		file.Close()
+		if got := output.Explain("test", test.result, test.advice).Error(); got != test.want {
+			t.Errorf("got %q for %v with the advice %q, want %q", got, test.result, test.advice, test.want)
+		}
+	}
 }
 
 func TestProgram(t *testing.T) {

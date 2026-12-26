@@ -33,6 +33,8 @@ type hopProgram struct {
 	*netns.Process
 	name   string
 	output *sysutil.Output
+	// advice tells the user how the program can have ended without an error. It is empty if there is no typical reason.
+	advice string
 	// patience is the time that the program can need to pass on more data, although it does not make any progress. If it is
 	// zero, this is the usual time.
 	patience time.Duration
@@ -63,7 +65,7 @@ func (p *hopProgram) Wait() error {
 	case status.ExitStatus() != 0:
 		err = fmt.Errorf("exit status %d", status.ExitStatus())
 	}
-	return p.output.Explain(p.name, err)
+	return p.output.Explain(p.name, err, p.advice)
 }
 
 // awaitIdle waits until the program and other computers have passed on the data of the programs of the user, which have

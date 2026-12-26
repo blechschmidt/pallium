@@ -140,8 +140,13 @@ func readConfig(path string) (content []byte, trusted bool, err error) {
 		return nil, false, nil
 	}
 	content, err = io.ReadAll(io.LimitReader(file, maxConfigSize))
+	return content, isControlledByRoot(info.Sys().(*syscall.Stat_t).Uid, info.Mode()), err
+}
+
+// isControlledByRoot says whether only root can change a file with the given owner and permissions.
+func isControlledByRoot(owner uint32, mode os.FileMode) bool {
 	const byOthers = 0o022
-	return content, info.Sys().(*syscall.Stat_t).Uid == 0 && info.Mode()&byOthers == 0, err
+	return owner == 0 && mode&byOthers == 0
 }
 
 // sshIncludes returns the patterns of the files that a configuration file includes.

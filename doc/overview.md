@@ -111,7 +111,8 @@ The hop uses the program `ssh`, which reads your usual configuration, keys and k
 does not know the server yet, it asks you in the terminal. Without a terminal, for example in a profile that you start
 from a menu, use a key without a passphrase or an agent.
 
-The server opens the connections of the programs, so it has to permit TCP forwarding. UDP is not possible.
+The server opens the connections of the programs, so it has to permit TCP forwarding. UDP is not possible. `ssh` has to
+stay in the foreground, so do not use its option `-f`.
 
 `ssh` does not share a connection with other processes in a session, whatever your configuration says about
 `ControlMaster`. Otherwise, the connection could bypass the previous hops. If the server is behind a jump host and there

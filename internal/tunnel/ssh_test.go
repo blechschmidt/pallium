@@ -8,7 +8,9 @@ import (
 )
 
 func TestSSHCommand(t *testing.T) {
-	common := []string{"/usr/bin/ssh", "-N", "-D", "127.0.0.1:1080", "-o", "ControlMaster=no", "-o", "ControlPath=none"}
+	common := []string{
+		"/usr/bin/ssh", "-N", "-D", "127.0.0.1:1080", "-o", "ClearAllForwardings=no", "-o", "ControlMaster=no", "-o", "ControlPath=none",
+	}
 	t.Run("destination", func(t *testing.T) {
 		for _, destination := range []string{
 			"alice@ssh.test", "ssh://alice@[2001:db8::1]:2222", "server", "-oProxyCommand=touch file", "a b; c",

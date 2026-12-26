@@ -145,11 +145,13 @@ func (o *Output) AfterEnd() string {
 }
 
 // Explain returns an error that says why a program has ended: the result, which can be nil, and what the program has
-// written.
-func (o *Output) Explain(name string, result error) error {
+// written. The advice is a sentence for users whose program has ended without an error, or empty.
+func (o *Output) Explain(name string, result error, advice string) error {
 	problem := name + " has ended without an error"
 	if result != nil {
 		problem = fmt.Sprintf("%s has ended: %v", name, result)
+	} else if advice != "" {
+		problem += ". " + advice
 	}
 	return describe(problem, o.AfterEnd())
 }
@@ -198,4 +200,4 @@ func StartProgram(
 func (p *Program) Name() string { return p.name }
 
 // Wait waits until the program has ended, and returns the reason. It never returns nil.
-func (p *Program) Wait() error { return p.output.Explain(p.name, p.Process.Wait()) }
+func (p *Program) Wait() error { return p.output.Explain(p.name, p.Process.Wait(), "") }

@@ -576,15 +576,18 @@ program ─────┼── next ── tun0 ═══ network stack ──
 The following only applies to `ssh`:
 
 - **User:** It runs as the user who has started pallium, or, with root privileges, as the one in the profile. It finds
-  their home directory in the list of users and has their agent.
+  their home directory in the list of users. In both cases, it uses the agent of the user who has started pallium, whose
+  environment it has got.
 - **Files of root:** Without root privileges, root has no ID in the namespaces, see [User and group
   IDs](#user-and-group-ids). `ssh` refuses to use configuration files if someone other than root or the user could have
   changed them, and does not recognize root there. The front end sees the real owners. It reads the files that only root
   can change, and the set gets copies that belong to the user. `ssh` still refuses all others.
 - **Other connections:** `ssh` can use the connection of another process, the so-called master, even one outside of the
   session. The traffic would then bypass the previous hops, so the first arguments of `ssh` prevent this. They have no
-  effect on the additional process for a jump host. Unless the hop is the first one, pallium therefore checks that a
-  program in the set is really connected with another computer.
+  effect on the additional process for a jump host. pallium therefore checks that a program of the hop is really
+  connected with another computer, unless it is the first hop and may use any network interface of the host.
+- **Background:** If `ssh` goes into the background, the process that pallium has started ends without an error, and the
+  hop fails with an explanation.
 
 The following only applies to `tor`:
 

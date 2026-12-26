@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -110,7 +112,7 @@ func TestListSockets(t *testing.T) {
 	}
 }
 
-func TestIsUsed(t *testing.T) {
+func TestAreConnected(t *testing.T) {
 	const titles = "titles\n"
 	const loopback, other = "0100007F:0035", "0100090A:0016"
 	line := func(local, remote string) string { return " 0: " + local + " " + remote + " 01 0:0 0 0 0 0 5\n" }
@@ -132,9 +134,35 @@ func TestIsUsed(t *testing.T) {
 		if err := errors.Join(tcpErr, udpErr); err != nil {
 			t.Fatal(err)
 		}
-		if got := isUsed(tcp, udp); got != test.want {
+		if got := areConnected(tcp, udp); got != test.want {
 			t.Errorf("%s: got %t, want %t", test.name, got, test.want)
 		}
+	}
+}
+
+// TestIsConnected checks that the sockets of other processes have no influence.
+func TestIsConnected(t *testing.T) {
+	other := exec.Command("sleep", "60")
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		other.Process.Kill()
+		other.Wait()
+	}()
+	socket, err := net.ListenUDP("udp4", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	for pid, want := range map[int]bool{os.Getpid(): true, other.Process.Pid: false} {
+		if got, err := RelayOf(Current, pid).IsConnected(); got != want || err != nil {
+			t.Errorf("got %t for the process %d (%v), want %t", got, pid, err, want)
+		}
+	}
+	reason := errors.New("the reason")
+	if _, err := (Relay{Space: Current, PIDs: func() ([]int, error) { return nil, reason }}).IsConnected(); err != reason {
+		t.Errorf("got the error %v, want %v", err, reason)
 	}
 }
 
