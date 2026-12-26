@@ -42,6 +42,8 @@ func TestDecodeFrame(t *testing.T) {
 	t.Parallel()
 	const client, server = "203.0.113.10", "1.1.1.1"
 	const client6, server6 = "2001:db8:203::10", "2606:4700:4700::1111"
+	refused := Datagram{netip.MustParseAddrPort(client + ":40000"), netip.MustParseAddrPort(server + ":53")}
+	refused6 := Datagram{netip.MustParseAddrPort("[" + client6 + "]:40000"), netip.MustParseAddrPort("[" + server6 + "]:53")}
 	for name, test := range map[string]struct {
 		frame       []byte
 		source      string // empty if the frame does not belong to the internet protocol
@@ -54,6 +56,22 @@ func TestDecodeFrame(t *testing.T) {
 			Packet{EtherType: unix.ETH_P_IP, Protocol: unix.IPPROTO_TCP}},
 		"ICMP": {frame(t, etherIPv4, ipv4Start, "01", ipv4End, "08 00 0000"), client + ":0", server + ":0",
 			Packet{EtherType: unix.ETH_P_IP, Protocol: unix.IPPROTO_ICMP, Type: 8}},
+		"refused datagram": {
+			frame(t, etherIPv4, ipv4Start, "01", ipv4End, "03 03 0000 00000000", ipv4Start, "11", ipv4End, dnsPorts), client + ":0", server + ":0",
+			Packet{EtherType: unix.ETH_P_IP, Protocol: unix.IPPROTO_ICMP, Type: 3, Refused: refused}},
+		"refused datagram over IPv6": {
+			frame(t, etherIPv6, ipv6Start, "3a", ipv6End, "01 04 0000 00000000", ipv6Start, "11", ipv6End, dnsPorts),
+			"[" + client6 + "]:0", "[" + server6 + "]:0",
+			Packet{EtherType: unix.ETH_P_IPV6, Protocol: unix.IPPROTO_ICMPV6, Type: 1, Refused: refused6}},
+		"refused packet of another protocol": {
+			frame(t, etherIPv4, ipv4Start, "01", ipv4End, "03 03 0000 00000000", ipv4Start, "06", ipv4End, tcpPorts), client + ":0", server + ":0",
+			Packet{EtherType: unix.ETH_P_IP, Protocol: unix.IPPROTO_ICMP, Type: 3}},
+		"refused datagram without a header": {
+			frame(t, etherIPv4, ipv4Start, "01", ipv4End, "03 03 0000 00000000", ipv4Start), client + ":0", server + ":0",
+			Packet{EtherType: unix.ETH_P_IP, Protocol: unix.IPPROTO_ICMP, Type: 3}},
+		"unreachable host": {
+			frame(t, etherIPv4, ipv4Start, "01", ipv4End, "03 01 0000 00000000", ipv4Start, "11", ipv4End, dnsPorts), client + ":0", server + ":0",
+			Packet{EtherType: unix.ETH_P_IP, Protocol: unix.IPPROTO_ICMP, Type: 3}},
 		"unknown transport protocol": {frame(t, etherIPv4, ipv4Start, "2f", ipv4End, "0000"), client + ":0", server + ":0",
 			Packet{EtherType: unix.ETH_P_IP, Protocol: unix.IPPROTO_GRE}},
 		"IPv4 with options": {
@@ -111,6 +129,7 @@ func FuzzDecodeFrame(f *testing.F) {
 		etherIPv4 + ipv4Start + "11" + ipv4End + dnsPorts,
 		etherIPv6 + ipv6Start + "00" + ipv6End + "3a 00 0502 0000 0100 8f 00 0000",
 		etherPPPoE + "0057" + ipv6Start + "2c" + ipv6End + "11 00 0010 00000001" + dnsPorts,
+		etherIPv4 + ipv4Start + "01" + ipv4End + "03 03 0000 00000000" + ipv4Start + "11" + ipv4End + dnsPorts,
 	} {
 		content, err := hex.DecodeString(strings.ReplaceAll(seed, " ", ""))
 		if err != nil {

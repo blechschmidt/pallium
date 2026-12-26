@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/blechschmidt/pallium/internal/hops"
@@ -28,6 +29,8 @@ type Config struct {
 	Via string
 	// Set contains the namespaces of the hop, which are connected with the previous hop.
 	Set *netns.Namespace
+	// Uplink describes this connection.
+	Uplink Uplink
 	// Next is the name of the network interface that will lead to the next hop.
 	Next string
 	// Versions contains the IP versions that the system supports.
@@ -48,14 +51,28 @@ type Config struct {
 	Ask supervisor.Asker
 }
 
+// Uplink describes how the programs of a hop reach servers, either through the previous hop or through the host.
+type Uplink struct {
+	// Link leads there.
+	Link network.Link
+	// Provided contains the IP versions of the servers that can be reached. Available contains those of them for which there
+	// is a route to the internet. The host may only reach its own network with the others.
+	Provided, Available []network.Version
+	// NoUDP says that only TCP works.
+	NoUDP bool
+	// DNS contains the DNS servers of the hop.
+	DNS []netip.Addr
+}
+
 // Tunnel is a running hop.
 type Tunnel struct {
 	// Device is the name of the network interface in the namespaces of the hop that leads into the tunnel.
 	Device string
-	// MTU is the size of the largest packet that the interface accepts. If it is zero, the usual one applies.
+	// MTU is the size of the largest packet that the interface accepts.
 	MTU int
-	// Versions contains the IP versions with which the next hop can reach servers.
-	Versions []network.Version
+	// Reach describes what the next hop can reach through the tunnel. If this is not the internet and there is no kill
+	// switch, all other traffic bypasses the hop.
+	Reach network.Reach
 	// NoUDP says that the next hop can only use TCP.
 	NoUDP bool
 	// DNS contains the servers that the next hop uses by default.
@@ -70,7 +87,7 @@ type Tunnel struct {
 // Supports says whether Start can run a hop.
 func Supports(hop hops.Hop) bool {
 	switch hop.(type) {
-	case *hops.Dummy, *hops.SOCKS, *hops.HTTP, *hops.SSH, *hops.Tor:
+	case *hops.Dummy, *hops.SOCKS, *hops.HTTP, *hops.SSH, *hops.Tor, *hops.WireGuard:
 		return true
 	}
 	return false
@@ -104,8 +121,22 @@ func Start(ctx context.Context, hop hops.Hop, config Config, pool *network.Pool,
 		return config.startSSH(ctx, hop, pool, cleanup)
 	case *hops.Tor:
 		return config.startTor(ctx, hop, pool, cleanup)
+	case *hops.WireGuard:
+		return config.startWireGuard(ctx, hop)
 	}
 	return nil, fmt.Errorf("the hop type %q is not supported yet", hop.Type())
+}
+
+// restricted returns the IP versions whose packets must not bypass a tunnel with the given reach.
+func (c Config) restricted(reach network.Reach) []network.Version {
+	switch {
+	case c.KillSwitch:
+		return c.Versions
+	case !reach.Internet:
+		return nil
+	}
+	// If the tunnel only supports IPv4, for example, programs would reveal the IPv6 address of the user otherwise.
+	return slices.DeleteFunc(slices.Clone(c.Versions), func(v network.Version) bool { return slices.Contains(reach.Versions, v) })
 }
 
 // warnAboutLoopback tells the user if the address of a proxy does not mean the host, but the namespaces of the hop.

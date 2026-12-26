@@ -320,6 +320,18 @@ func (h host) expectUnreachable(t *testing.T, address string) {
 	}
 }
 
+// expectRejected checks that a program on the host cannot connect to a web server, and that it gets to know this at once.
+func (h host) expectRejected(t *testing.T, server string) {
+	t.Helper()
+	conn, err := h.connect(netip.AddrPortFrom(netip.MustParseAddr(server), 80), connectTimeout)
+	if err == nil {
+		conn.Close()
+		t.Errorf("a connection to %s is possible", server)
+	} else if !errors.Is(err, syscall.ENETUNREACH) && !errors.Is(err, syscall.EHOSTUNREACH) {
+		t.Errorf("got the error %v for %s, want one that says that there is no route", err, server)
+	}
+}
+
 // listen starts a server that accepts all connections on a port of the host, and closes them.
 func (h host) listen(t *testing.T, port uint16) {
 	t.Helper()

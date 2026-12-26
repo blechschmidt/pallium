@@ -104,6 +104,22 @@ func (c palliumClient) ownDir(t *testing.T) string {
 	return directory
 }
 
+// writeOwn creates a file that only the user can read, and returns its path.
+func (c palliumClient) writeOwn(t *testing.T, name, content string) string {
+	t.Helper()
+	path := filepath.Join(c.ownDir(t), name)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c.account != nil {
+		owner := lookupTester(t)
+		if err := os.Chown(path, int(owner.Uid), int(owner.Gid)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return path
+}
+
 // newProfile creates a profile with the given properties of the network, and returns its path. The command writes "ready"
 // and waits.
 func newProfile(t *testing.T, network string) string {

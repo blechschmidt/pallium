@@ -18,6 +18,7 @@ import (
 	"github.com/blechschmidt/pallium/internal/netns"
 	"github.com/blechschmidt/pallium/internal/network"
 	"github.com/blechschmidt/pallium/internal/reexec"
+	"github.com/blechschmidt/pallium/internal/tunnel"
 )
 
 func TestMain(m *testing.M) {
@@ -66,8 +67,8 @@ func TestCheckSupport(t *testing.T) {
 		"chain": {
 			document: `{"chain": [{"type": "dummy", "dns": ["1.1.1.1", "tcp://1.1.1.1"]}, {"type": "socks", "address": "192.0.2.1"},
 				{"type": "http", "address": "192.0.2.1"}, {"type": "ssh", "destination": "a"}, {"type": "tor"},
-				{"type": "wireguard", "config": "/a"}]}`,
-			want: []string{`network.chain[5]: the hop type "wireguard" is not supported yet`},
+				{"type": "wireguard", "config": "/a"}, {"type": "ppp"}]}`,
+			want: []string{`network.chain[6]: the hop type "ppp" is not supported yet`},
 		},
 		"port forwarding": {document: `{"network": {"port_forwarding": {"local": ["tcp://127.0.0.1:1:127.0.0.1:2"]}}}`},
 		"sandbox": {
@@ -233,6 +234,58 @@ func TestReservedAddresses(t *testing.T) {
 		if got := fmt.Sprint(c.reservedAddresses()); got != want {
 			t.Errorf("%s: got %s, want %s", document, got, want)
 		}
+	}
+}
+
+func TestEnter(t *testing.T) {
+	ip4, ip6 := []network.Version{network.IPv4}, []network.Version{network.IPv6}
+	both := []network.Version{network.IPv4, network.IPv6}
+	for _, test := range []struct {
+		name     string
+		before   chain
+		tunnel   tunnel.Tunnel
+		bypassed bool
+		want     chain
+	}{
+		{"everything uses the tunnel", chain{provided: both, available: ip4, noUDP: true, mtu: 9000},
+			tunnel.Tunnel{MTU: 1420, Reach: network.Reach{Versions: both, Internet: true}}, false,
+			chain{provided: both, available: both, mtu: 1420}},
+		{"the tunnel supports less than the previous hop", chain{provided: both, available: both},
+			tunnel.Tunnel{MTU: 65520, NoUDP: true, Reach: network.Reach{Versions: ip4, Internet: true}}, false,
+			chain{provided: ip4, available: ip4, noUDP: true, mtu: 65520}},
+		{"a small MTU", chain{provided: ip4, available: ip4},
+			tunnel.Tunnel{MTU: 1200, Reach: network.Reach{Versions: ip4}}, false,
+			chain{provided: ip4, available: ip4, mtu: minMTU}},
+		// Only some networks use the tunnel, so what the previous hop supports is still possible.
+		{"IPv6 bypasses the tunnel", chain{provided: both, available: ip6, noUDP: true},
+			tunnel.Tunnel{MTU: 1420, Reach: network.Reach{Versions: ip4}}, true,
+			chain{provided: both, available: both, noUDP: true, mtu: 1420}},
+		{"the previous hop does not support IPv6", chain{provided: ip4, available: ip4, mtu: 1400},
+			tunnel.Tunnel{MTU: 65520, Reach: network.Reach{Versions: ip4}}, true,
+			chain{provided: ip4, available: ip4, mtu: 1400}},
+		{"larger packets than those of a usual link", chain{provided: ip4, available: ip4},
+			tunnel.Tunnel{MTU: 65520, Reach: network.Reach{Versions: ip6}}, true,
+			chain{provided: both, available: both, mtu: usualMTU}},
+	} {
+		got := test.before
+		got.versions, test.want.versions = both, both
+		got.enter(&test.tunnel, test.bypassed)
+		if !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s: got %v, %v, %v and %d, want %v, %v, %v and %d", test.name, got.provided, got.available, got.noUDP, got.mtu,
+				test.want.provided, test.want.available, test.want.noUDP, test.want.mtu)
+		}
+	}
+}
+
+func TestIsLocalServer(t *testing.T) {
+	c := chain{localServer: netip.MustParseAddr("127.0.0.53"), ownServer: []netip.Addr{netip.MustParseAddr("10.112.108.1"), netip.MustParseAddr("fd70::1")}}
+	for address, want := range map[string]bool{"127.0.0.53": true, "10.112.108.1": true, "fd70::1": true, "10.112.108.2": false, "1.1.1.1": false} {
+		if got := c.isLocalServer(netip.MustParseAddr(address)); got != want {
+			t.Errorf("got %v for %s", got, address)
+		}
+	}
+	if (&chain{}).isLocalServer(netip.MustParseAddr("127.0.0.53")) {
+		t.Error("got a local server although there is none")
 	}
 }
 

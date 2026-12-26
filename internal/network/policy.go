@@ -3,10 +3,13 @@ package network
 import (
 	"fmt"
 	"math"
+	"net/netip"
 	"slices"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
+
+	"github.com/blechschmidt/pallium/internal/netaddr"
 )
 
 const (
@@ -110,20 +113,30 @@ func routeThrough(handle *netlink.Handle, incoming, outgoing string, versions []
 	return nil
 }
 
-// RouteFrom makes the packets that arrive on another interface leave through this end, which is the device of a tunnel for
-// the given IP versions. The other interface does not have to exist yet.
+// RouteFrom makes the packets that arrive on another interface leave through this end, which is the device of a tunnel to
+// the given networks. The other interface does not have to exist yet.
 //
-// Packets of other versions are rejected. With a kill switch, this also applies to all packets as soon as the device
-// does not exist any more. Otherwise, they use the same routes as those of the programs in the namespace then.
-func (e End) RouteFrom(incoming string, provided []Version, killSwitch bool) error {
+// Packets for other networks are rejected if they have one of the restricted IP versions. This also applies to all packets
+// of these versions as soon as the device does not exist any more. Those of the other versions use the same routes as the
+// programs in the namespace then.
+func (e End) RouteFrom(incoming string, networks []netip.Prefix, restricted []Version) error {
 	return e.withLink(func(handle *netlink.Handle, device netlink.Link) error {
 		table, err := unusedTable(handle)
 		if err != nil {
 			return err
 		}
+		for _, network := range netaddr.Minimize(networks) {
+			if err := handle.RouteAdd(&netlink.Route{
+				LinkIndex: device.Attrs().Index, Dst: ipNet(network), Table: table, Protocol: protocol,
+			}); err != nil {
+				return fmt.Errorf("cannot add a route to %s through the interface %s: %w", network, e.Name, err)
+			}
+		}
 		for _, version := range Versions() {
-			if err := addTunnelRoutes(handle, version, device, table, slices.Contains(provided, version), killSwitch); err != nil {
-				return err
+			if slices.Contains(restricted, version) {
+				if err := addUnreachableRoute(handle, version, table); err != nil {
+					return err
+				}
 			}
 			rule := netlink.NewRule()
 			rule.IifName, rule.Table = incoming, table // The reason for the interface is the same as in routeThrough.
@@ -133,21 +146,6 @@ func (e End) RouteFrom(incoming string, provided []Version, killSwitch bool) err
 		}
 		return nil
 	})
-}
-
-// addTunnelRoutes fills the table of a tunnel for an IP version.
-func addTunnelRoutes(handle *netlink.Handle, version Version, device netlink.Link, table int, provided, killSwitch bool) error {
-	if provided {
-		if err := handle.RouteAdd(&netlink.Route{
-			LinkIndex: device.Attrs().Index, Dst: ipNet(DefaultRoute(version)), Table: table, Protocol: protocol,
-		}); err != nil {
-			return fmt.Errorf("cannot route IPv%d through the interface %s: %w", version, device.Attrs().Name, err)
-		}
-	}
-	if provided && !killSwitch {
-		return nil
-	}
-	return addUnreachableRoute(handle, version, table)
 }
 
 // addUnreachableRoute makes the kernel reject packets for which a table has no other route. Otherwise, it would continue

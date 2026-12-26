@@ -15,7 +15,7 @@ import (
 // TestWithoutPrograms runs pallium in a root directory without any other program such as ip, nft, unshare or mount. Only
 // the sessions need a shell. It is the one of BusyBox, which contains further programs, but pallium cannot find them.
 func TestWithoutPrograms(t *testing.T) {
-	c := newPalliumClient(t, services.SOCKS, services.HTTPProxy)
+	c := newPalliumClient(t, services.WireGuard, services.SOCKS, services.HTTPProxy)
 	c.emptyRoot = c.newEmptyRoot(t)
 	c.forEachUser(t, testWithoutPrograms)
 }
@@ -66,8 +66,9 @@ func testWithoutPrograms(t *testing.T, c palliumClient) {
 		}
 	}
 
-	proxies := chainOf(socksHop(c.lab, c.lab.SOCKS.IPv4), httpHop(c.lab, c.lab.HTTPProxy.IPv4).with("dns", []string{public4}))
-	c.pallium(t, "exec", "--one-shot", object{"network": proxies}.String(), "sh", "-c", fetch+services.WebIPv4Name).
+	hops := chainOf(c.wireGuardHop(t, readFile(t, c.lab.WireGuard.ConfigFile)), socksHop(c.lab, c.lab.SOCKS.IPv4),
+		httpHop(c.lab, c.lab.HTTPProxy.IPv4).with("dns", []string{public4}))
+	c.pallium(t, "exec", "--one-shot", object{"network": hops}.String(), "sh", "-c", fetch+services.WebIPv4Name).
 		expect(t, 0, c.lab.HTTPProxy.IPv4.String(), "")
 
 	// This session uses everything else at once.

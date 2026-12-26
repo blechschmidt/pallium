@@ -73,7 +73,7 @@ func testSOCKS(t *testing.T, c palliumClient) {
 	server := c.lab.SOCKS
 	hop := socksHop(c.lab, server.IPv4)
 	t.Run("egress", func(t *testing.T) {
-		c.testEgress(t, chainOf(hop), server.Addresses, server.IPv4)
+		c.testEgress(t, chainOf(hop), server.Addresses, server.IPv4, largeDownload)
 		c.testExit(t, chainOf(socksHop(c.lab, server.IPv6)), server.Addresses, server.IPv6)
 	})
 	t.Run("authentication", func(t *testing.T) {
@@ -183,7 +183,7 @@ func testHTTPProxy(t *testing.T, c palliumClient) {
 	server := c.lab.HTTPProxy
 	hop := httpHop(c.lab, server.IPv4)
 	t.Run("egress", func(t *testing.T) {
-		c.testEgress(t, chainOf(hop), server.Addresses, server.IPv4)
+		c.testEgress(t, chainOf(hop), server.Addresses, server.IPv4, largeDownload)
 		c.testExit(t, chainOf(httpHop(c.lab, server.IPv6)), server.Addresses, server.IPv6)
 	})
 	t.Run("authentication", func(t *testing.T) {
@@ -221,35 +221,73 @@ func (c palliumClient) testExit(t *testing.T, network object, exit services.Addr
 	capture.CheckLeaks(t, first)
 }
 
-// testEgress does the same as testExit, and also runs programs that exchange more data.
-func (c palliumClient) testEgress(t *testing.T, network object, exit services.Addresses, first netip.Addr) {
+// largeDownload is a number of bytes that do not fit into the buffers between a web server and a program.
+const largeDownload = 20 << 20
+
+// testEgress does the same as testExit, and also runs programs that exchange more data. One of them downloads the given
+// number of bytes.
+func (c palliumClient) testEgress(t *testing.T, network object, exit services.Addresses, first netip.Addr, size int) {
 	t.Helper()
 	c.testExit(t, network, exit, first, func(s clientSession) {
 		t.Helper()
 		for url, want := range map[string]netip.Addr{"https://" + public4: exit.IPv4, "https://[" + public6 + "]": exit.IPv6} {
 			c.pallium(t, "exec", s.profile, "curl", "-sS", "--max-time", "60", url).expect(t, 0, want.String(), "")
 		}
-		const size = 20 << 20
-		url := fmt.Sprintf("http://%s/download/%d", public4, size)
-		c.pallium(t, "exec", s.profile, "sh", "-c", "curl -sS --max-time 60 "+url+" | wc -c").expect(t, 0, fmt.Sprintln(size), "")
+		c.testDownload(t, s, size)
 	})
+}
+
+// testDownload checks that a program of a session receives the given number of bytes from a web server.
+func (c palliumClient) testDownload(t *testing.T, s clientSession, size int) {
+	t.Helper()
+	url := fmt.Sprintf("http://%s/download/%d", public4, size)
+	c.pallium(t, "exec", s.profile, "sh", "-c", "curl -sS --max-time 60 "+url+" | wc -c").expect(t, 0, fmt.Sprintln(size), "")
 }
 
 // testNames checks that the programs of a session look up names through the last hop, and that they can use the results.
 // Its DNS servers must be those on the internet.
 func (c palliumClient) testNames(t *testing.T, network object, protocol string, exit services.Addresses, first netip.Addr) {
 	t.Helper()
+	c.testLookups(t, network, exit, first, func(query services.Query) bool {
+		return query.Protocol == protocol && exit.Contains(query.Client.Addr().String()) && c.lab.DNS.Public.Contains(query.Server.String())
+	})
+}
+
+// testPrivateNames does the same with DNS servers that can only be reached through the last hop. They must be those of
+// this hop.
+func (c palliumClient) testPrivateNames(t *testing.T, network object, servers, exit services.Addresses, first netip.Addr) {
+	t.Helper()
+	c.testLookups(t, network, exit, first, func(query services.Query) bool {
+		return query.Protocol == "udp" && servers.Contains(query.Server.String())
+	}, func(s clientSession) {
+		t.Helper()
+		var want []string
+		for _, server := range servers.All() {
+			want = append(want, "nameserver "+server.String())
+		}
+		if got := s.exec(t, -1, "cat /etc/resolv.conf"); got != strings.Join(want, "\n") {
+			t.Errorf("resolv.conf contains %q, want %q", got, want)
+		}
+	})
+}
+
+// testLookups checks that the programs of a session can use names, and that all queries are as expected.
+func (c palliumClient) testLookups(
+	t *testing.T, network object, exit services.Addresses, first netip.Addr, isExpected func(services.Query) bool,
+	programs ...func(clientSession),
+) {
+	t.Helper()
 	before := len(c.lab.DNS.Queries())
-	c.testExit(t, network, exit, first, func(s clientSession) {
+	c.testExit(t, network, exit, first, append(programs, func(s clientSession) {
 		t.Helper()
 		for name, want := range map[string]netip.Addr{services.WebIPv4Name: exit.IPv4, services.WebIPv6Name: exit.IPv6} {
 			c.pallium(t, "exec", s.profile, "curl", "-sS", "--max-time", "60", "http://"+name).expect(t, 0, want.String(), "")
 		}
-	})
+	})...)
 	queries := c.lab.DNS.Queries()[before:]
 	for _, query := range queries {
-		if query.Protocol != protocol || !exit.Contains(query.Client.Addr().String()) || !c.lab.DNS.Public.Contains(query.Server.String()) {
-			t.Errorf("unexpected query, want one over %s from %v: %v", protocol, exit, query)
+		if !isExpected(query) {
+			t.Errorf("unexpected query: %v", query)
 		}
 	}
 	if len(queries) == 0 {

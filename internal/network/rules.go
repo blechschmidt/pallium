@@ -22,7 +22,7 @@ const (
 type Filter struct {
 	// KillSwitch is the interface through which the traffic must not leave: the one that leads to the previous namespace.
 	// If it is set, the traffic can only leave through the interface that the hop provides, or not at all while the hop
-	// does not work.
+	// does not work. In this case, the programs get an error at once.
 	KillSwitch string
 	// Exceptions precede the other rules. They can accept traffic in spite of KillSwitch, for example DNS queries to a
 	// server in the previous namespace.
@@ -45,6 +45,9 @@ func setTable(name string, networks []netip.Prefix, filter Filter) nft.Table {
 			rule = append(rule, nft.NotOut(filter.KillSwitch))
 		}
 		rules = append(rules, append(rule, nft.From(network), nft.Accept()))
+	}
+	if filter.KillSwitch != "" {
+		rules = append(rules, nft.Rule{nft.In(name), nft.Out(filter.KillSwitch), nft.Reject()})
 	}
 	table := nft.Table{Name: tablePrefix + name, Chains: []nft.Chain{
 		protection(name),

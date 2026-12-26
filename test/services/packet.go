@@ -28,9 +28,15 @@ type Packet struct {
 	Protocol uint8
 	// Type is the type of an ICMP message.
 	Type uint8
+	// Refused is the datagram because of which the packet has been sent, if it is an ICMP message that nobody listens at the
+	// port.
+	Refused Datagram
 	// Length is the length of the whole frame.
 	Length int
 }
+
+// A Datagram is identified by its addresses.
+type Datagram struct{ Source, Destination netip.AddrPort }
 
 var protocolNames = map[uint8]string{
 	unix.IPPROTO_TCP: "tcp", unix.IPPROTO_UDP: "udp", unix.IPPROTO_ICMP: "icmp", unix.IPPROTO_ICMPV6: "icmp6",
@@ -133,8 +139,24 @@ func (p *Packet) decodeTransport(source, destination netip.Addr, content []byte)
 		if len(content) >= 1 {
 			p.Type = content[0]
 		}
+		p.decodeRefusal(content)
 	}
 	p.Source, p.Destination = netip.AddrPortFrom(source, sourcePort), netip.AddrPortFrom(destination, destinationPort)
+}
+
+// decodeRefusal reads an ICMP message that nobody listens at a port. It contains the beginning of the datagram.
+func (p *Packet) decodeRefusal(message []byte) {
+	const header = 8
+	var datagram Packet
+	switch {
+	case p.Protocol == unix.IPPROTO_ICMP && len(message) >= header+ipv4Header && message[0] == 3 && message[1] == 3:
+		datagram.decodeIPv4(message[header:])
+	case p.Protocol == unix.IPPROTO_ICMPV6 && len(message) >= header+ipv6Header && message[0] == 1 && message[1] == 4:
+		datagram.decodeIPv6(message[header:])
+	}
+	if datagram.Protocol == unix.IPPROTO_UDP {
+		p.Refused = Datagram{datagram.Source, datagram.Destination}
+	}
 }
 
 // localMessages are the types of ICMPv6 messages that never leave the local network: multicast listener queries and

@@ -293,6 +293,13 @@ func Accept() Expr { return verdict("accept", expr.VerdictAccept, "") }
 // Drop discards the packet.
 func Drop() Expr { return verdict("drop", expr.VerdictDrop, "") }
 
+// Reject discards the packet and tells the sender that there is no route to its destination.
+func Reject() Expr {
+	return Expr{"reject with icmpx no-route", []expr.Any{
+		&expr.Reject{Type: unix.NFT_REJECT_ICMPX_UNREACH, Code: unix.NFT_REJECT_ICMPX_NO_ROUTE},
+	}}
+}
+
 // Return continues with the chain that has jumped to the current one, or with the policy.
 func Return() Expr { return verdict("return", expr.VerdictReturn, "") }
 

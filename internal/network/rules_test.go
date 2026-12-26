@@ -21,12 +21,14 @@ func TestSetTable(t *testing.T) {
 		want, without []string
 	}{
 		"default": {
-			want: []string{`iifname "next" ip saddr 10.0.0.0/28 accept`, `iifname "next" ip6 saddr fd00::/64 accept`}, without: []string{"dnat"},
+			want:    []string{`iifname "next" ip saddr 10.0.0.0/28 accept`, `iifname "next" ip6 saddr fd00::/64 accept`},
+			without: []string{"dnat", "reject"},
 		},
 		"kill switch": {
 			filter: Filter{KillSwitch: "previous"},
 			want: []string{
 				`iifname "next" oifname != "previous" ip saddr 10.0.0.0/28 accept`, `iifname "next" oifname != "previous" ip6 saddr fd00::/64 accept`,
+				`iifname "next" oifname "previous" reject with icmpx no-route`,
 			},
 			without: []string{"dnat", `iifname "next" ip saddr`, `iifname "next" ip6 saddr`},
 		},

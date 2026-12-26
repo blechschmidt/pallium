@@ -226,6 +226,9 @@ func (c *Capture) Packets(t testing.TB) []Packet {
 // CheckLeaks ends the recording. The client may only have sent packets to the given addresses, for example to the first
 // hop, apart from those with which every computer finds the others in its network. Each other packet is an error.
 //
+// The client may also refuse datagrams that it has received. Its kernel does so if the server of a VPN continues to send
+// them after the end of a session.
+//
 // It is also an error if one of the addresses has not received any packet. Otherwise, a capture that does not work
 // would look like a success.
 func (c *Capture) CheckLeaks(t testing.TB, allowed ...netip.Addr) {
@@ -263,11 +266,15 @@ func (c *Capture) Clients(t testing.TB, port uint16) []netip.Addr {
 // have received any.
 func findLeaks(packets []Packet, allowed []netip.Addr, required int) error {
 	var leaks []string
-	reached := make(map[netip.Addr]bool)
+	reached, received := make(map[netip.Addr]bool), make(map[Datagram]bool)
 	for _, packet := range packets {
 		destination := packet.Destination.Addr()
 		switch {
-		case !packet.Sent || packet.isLocal():
+		case !packet.Sent:
+			if packet.Protocol == unix.IPPROTO_UDP {
+				received[Datagram{packet.Source, packet.Destination}] = true
+			}
+		case packet.isLocal() || received[packet.Refused]:
 		case slices.Contains(allowed, destination):
 			reached[destination] = true
 		default:

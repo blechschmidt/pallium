@@ -35,7 +35,7 @@ func testSSH(t *testing.T, c palliumClient) {
 	server := c.lab.SSH
 	hop := sshHop(c.lab, server.IPv4)
 	t.Run("egress", func(t *testing.T) {
-		c.testEgress(t, chainOf(hop), server.Addresses, server.IPv4)
+		c.testEgress(t, chainOf(hop), server.Addresses, server.IPv4, largeDownload)
 		c.testExit(t, chainOf(sshHop(c.lab, server.IPv6)), server.Addresses, server.IPv6)
 	})
 	t.Run("without_dns", func(t *testing.T) {

@@ -526,12 +526,15 @@ program ─────┼── next ── tun0 ═══ network stack ──
   to the table of the tunnel. The programs of the hop itself use the usual table, so that they can connect to its
   server. Both work at the same time for the same address, for example if a program connects to the proxy itself.
 - **Kill switch:** If a hop fails, its interface disappears. Two things make sure that nothing bypasses it: the table of
-  the tunnel has an additional route that rejects everything, and the firewall does not let the traffic of the next set
-  leave through `previous`. If the profile contains the address of the server, as is the case with a proxy, this is also
-  the only destination in the usual table. The hop itself can then reach nothing else. With `"kill_switch": false`, none
-  of this exists. As soon as the interface has disappeared, the kernel uses the usual table for the next set, too.
-- **IP versions:** If a tunnel supports only one, the other one is rejected, even with `"kill_switch": false`. A program
-  then uses the other address of the server.
+  the tunnel has an additional route that rejects everything, and the firewall rejects the traffic of the next set that
+  would leave through `previous`. If the profile contains the address of the server, as is the case with a proxy, this is
+  also the only destination in the usual table. The hop itself can then reach nothing else. With `"kill_switch": false`,
+  none of this exists. As soon as the interface has disappeared, the kernel uses the usual table for the next set, too.
+- **Networks:** Some VPNs do not lead to the internet. The table of the tunnel then only has routes to their networks,
+  and the kill switch rejects everything else. Without a kill switch, the rest uses the usual table, and thus the
+  previous hop.
+- **IP versions:** If a tunnel supports only one, the other one is rejected, even with `"kill_switch": false`, unless the
+  tunnel does not lead to the internet at all. A program then uses the other address of the server.
 
 The network stack for a proxy has some differences to that for the host:
 
@@ -552,6 +555,27 @@ password. With root privileges, the program may open its network interface, but 
 network stack, it does not protect its memory and its files from other programs of the same user. It is therefore not
 `nobody`, but gets a user ID that nothing else has, from the range that systemd uses for this purpose. At the end,
 pallium waits until the program has nothing left to do.
+
+### WireGuard
+
+The kernel implements WireGuard, so nothing runs in the background. `internal/wireguard` reads the file for `wg-quick`
+and sends the settings to the kernel over generic netlink, in several messages if there are many networks. The interface
+exists only in the set of the hop. Encrypted packets therefore take the way of the previous hop, without any special
+rules for the server. This makes it possible to use the same server twice.
+
+- The routes to the networks in `AllowedIPs` are in the table of the tunnel. If the file does not contain an address for
+  an IP version, its networks do not count, because the kernel would not know which source address to use.
+- An encrypted packet must not be larger than the link to the previous hop permits, at most 1500 bytes. The MTU of the
+  interface is 80 bytes smaller, but at least 1280, which IPv6 requires.
+- The kernel only knows addresses, so pallium looks up the names of servers. For the first hop, the host does this,
+  because its DNS server may not be available in the session. For all others, the query comes from the set of the hop and
+  goes to the DNS servers behind the previous hop. Thus nobody else learns the name.
+- Nothing tells whether the server answers. The kernel sends a request when the first packet has to leave, and repeats it
+  until there is an answer.
+
+The module `wgctrl` offers the same connection to the kernel, but it has no released versions, and it would add another
+module for generic netlink. Our own code for this consists of about 200 lines and uses `mdlayher/netlink`, as the
+firewall does.
 
 ### Programs that are a proxy
 
@@ -622,7 +646,8 @@ already contains:
 
 The property `dns` of a hop is for whoever uses the hop, that is, for the next set. Without it, the next set gets the
 servers that the tunnel provides, or none if there are none. A hop of the type `dummy` has no tunnel, so the next set
-gets the same servers as the hop itself. The file `/etc/resolv.conf` of every set contains the result.
+gets the same servers as the hop itself. This also applies to a VPN without servers if it only leads to some networks
+and there is no kill switch. The file `/etc/resolv.conf` of every set contains the result.
 
 **Servers of the host:** The first set gets the servers of the host. If they can only be reached on the host, as is the
 case with systemd-resolved, it gets those that systemd-resolved uses itself. If those are not known, a network stack in
@@ -903,6 +928,7 @@ pallium does itself what the kernel or a Go library offers. It does not need too
 | Firewall rules, address translation, marks | `nft`, `iptables` | `internal/nft` |
 | Network access without root privileges | `slirp4netns`, `slirpnetstack` | `internal/netstack` |
 | Sending traffic through proxies | `tun2socks` | `internal/netstack`, `internal/proxy` |
+| WireGuard | `wg`, `wg-quick` | `internal/wireguard`, `internal/network` |
 | Configuration of the machines at a bridge | `dnsmasq` | `internal/dhcp`, `internal/dns` |
 | Recording packets | `tcpdump` | `internal/capture` |
 
@@ -947,6 +973,7 @@ start any.
 | `internal/netstack` | The network stack in user space. This is the only package that uses gVisor |
 | `internal/tunnel` | The tunnels of the hops: their network interfaces and the programs at their other end |
 | `internal/proxy` | Client for SOCKS and HTTP proxies |
+| `internal/wireguard` | Configuration files of WireGuard, and sending the settings to the kernel |
 | `internal/slirp` | Connecting a set with the host through a network stack in user space: the embedded one or an external program |
 | `internal/forward` | Port forwarding |
 | `internal/relay` | Passing on data between two connections, and sockets for protocols without connections |

@@ -375,13 +375,13 @@ of the row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| HOP-51 | `wireguard`, with the implementation in the kernel | `doc/overview.md:83` | `pallium/hops/wireguard.py` | `internal/hops` | `integration.TestWireGuard/egress` | todo T09 |
-| HOP-52 | `config` | `doc/overview.md:88` | `pallium/hops/wireguard.py` | `internal/hops` | `integration.TestWireGuard/egress` | todo T09 |
-| HOP-53 | `[Interface]` with `PrivateKey`, `Address` and `DNS` | `pallium/hops/wireguard.py:31` | `pallium/hops/wireguard.py` | `internal/hops` | `TestParseWireGuard/interface` | todo T09 |
-| HOP-54 | `[Peer]` with `PublicKey`, `PresharedKey`, `Endpoint` and `AllowedIPs` | `pallium/hops/wireguard.py:40` | `pallium/hops/wireguard.py` | `internal/hops` | `TestParseWireGuard/peer` | todo T09 |
-| HOP-55 | `DNS` in the file is used unless the hop has a `dns` property ([F26](#findings)) | `pallium/hops/wireguard.py:34` | `pallium/hops/wireguard.py` | `internal/hops` | `integration.TestWireGuard/dns` | stub T09 |
-| HOP-56 | WireGuard after another hop and without root ([F24](#findings)) | `pallium/hops/wireguard.py:48` | `pallium/hops/wireguard.py` | `internal/hops` | `integration.TestWireGuard/second_hop`, `integration.TestWireGuard/unprivileged` | stub T09 |
-| HOP-57 | Other valid WireGuard files ([F25](#findings)) | `pallium/hops/wireguard.py:33` | `pallium/hops/wireguard.py` | `internal/hops` | `TestParseWireGuard/optional_keys` | stub T09 |
+| HOP-51 | `wireguard`, with the implementation in the kernel | `doc/overview.md:83` | `pallium/hops/wireguard.py` | `internal/tunnel` | `integration.TestWireGuard/root/egress`, `integration.TestWireGuard/tester/egress` | pass |
+| HOP-52 | `config` | `doc/overview.md:88` | `pallium/hops/wireguard.py` | `internal/tunnel` | `integration.TestWireGuard/root/egress`, `integration.TestWireGuard/tester/egress` | pass |
+| HOP-53 | `[Interface]` with `PrivateKey`, `Address` and `DNS` | `pallium/hops/wireguard.py:31` | `pallium/hops/wireguard.py` | `internal/wireguard` | `TestParseFile/interface` | pass |
+| HOP-54 | `[Peer]` with `PublicKey`, `PresharedKey`, `Endpoint` and `AllowedIPs` | `pallium/hops/wireguard.py:40` | `pallium/hops/wireguard.py` | `internal/wireguard` | `TestParseFile/peer` | pass |
+| HOP-55 | `DNS` in the file is used unless the hop has a `dns` property ([F26](#findings)) | `pallium/hops/wireguard.py:34` | `pallium/hops/wireguard.py` | `internal/tunnel` | `integration.TestWireGuard/root/dns`, `integration.TestWireGuard/tester/dns` | pass |
+| HOP-56 | WireGuard after another hop and without root ([F24](#findings)) | `pallium/hops/wireguard.py:48` | `pallium/hops/wireguard.py` | `internal/tunnel` | `integration.TestWireGuard/root/second_hop`, `integration.TestWireGuard/tester/second_hop` | pass |
+| HOP-57 | Other valid WireGuard files ([F25](#findings)) | `pallium/hops/wireguard.py:33` | `pallium/hops/wireguard.py` | `internal/wireguard` | `TestParseFile/optional_keys`, `TestParseFile/several_peers`, `integration.TestWireGuard/root/optional_keys`, `integration.TestWireGuard/tester/optional_keys`, `integration.TestWireGuard/root/endpoint_name`, `integration.TestWireGuard/tester/endpoint_name` | pass |
 
 ### Script
 
@@ -638,7 +638,7 @@ Where the code of each file goes, and in which step.
 | `pallium/hops/socksapp.py` | `internal/tunnel` | T08 | What the SSH hop and the Tor hop have in common |
 | `pallium/hops/ssh.py` | `internal/hops`, `internal/tunnel`, `internal/supervisor`, `internal/terminal` | T08 | Including questions in the terminal, for example for a password |
 | `pallium/hops/tor.py` | `internal/hops`, `internal/tunnel`, `internal/session`, `internal/dns` | T08 | Including the DNS server for the programs |
-| `pallium/hops/wireguard.py` | `internal/hops` | T09 |  |
+| `pallium/hops/wireguard.py` | `internal/hops`, `internal/tunnel`, `internal/wireguard`, `internal/network` | T09 | Accepts all files for `wg-quick` |
 | `pallium/netns.py` | `internal/netns`, `internal/reexec`, `internal/ipc`, `internal/supervisor` | T04 | A Go process cannot enter other namespaces. [`architecture.md`](architecture.md) describes the replacement |
 | `pallium/nft/__init__.py` | – | T05 | Empty |
 | `pallium/nft/constants.py` | – | T05 | Replaced by `github.com/google/nftables` |

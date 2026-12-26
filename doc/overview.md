@@ -146,12 +146,23 @@ names, among them `curl`. In Firefox, set `network.dns.blockDotOnion` to `false`
 
 ### WireGuard
 
-WireGuard will make use of the Linux kernel implementation. Therefore, it does not require external dependencies.
+| Name | Value |
+|---|---|
+| **type** | `wireguard` |
+| **config** | Path of the configuration file, in the format of `wg-quick`. |
 
-| Name       | Value                                     |
-|------------|-------------------------------------------|
-| **type**   | `wireguard`                               |
-| **config** | Path to the WireGuard configuration file. |
+The hop uses the implementation of WireGuard in the Linux kernel, so no other program is necessary. This also works
+without root privileges.
+
+The file has the same meaning as for `wg-quick`. There can be several peers, whose `Endpoint` is an address or a name. If
+the hop is the first one, the host looks up this name, otherwise the DNS servers of the previous hop do so. The settings
+`DNS`, `PresharedKey` and `PersistentKeepalive` are optional. If `AllowedIPs` does not contain all addresses, see
+[Kill switch](#kill-switch).
+
+pallium does not execute the commands in a file, such as those in `PostUp`. `Table`, `SaveConfig` and search domains in
+`DNS` have no effect either. A message says which settings are concerned.
+
+WireGuard does not tell whether a server answers. Therefore, a session also starts if nobody can reach the server.
 
 
 ## Network
@@ -161,11 +172,24 @@ The object `network` of a profile can contain the chain, a [bridge](#bridging) a
 | Name               | Value                                                                                                                                                                                                |
 |--------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | routes             | Array of networks in CIDR notation, such as `10.0.0.0/8`. Programs can only reach these networks through the chain. They have to contain the DNS servers. By default, programs can reach everything. |
-| kill_switch        | If a hop does not work, the traffic of the programs and hops behind it is blocked. With `false`, it bypasses the hop.                                                                                |
+| kill_switch        | If set to `false`, traffic can bypass a hop, see [Kill switch](#kill-switch).                                                                                                                        |
 | outbound_interface | Name of a network interface of the host. The first hop uses this interface, even if other programs of the host use another one. If the interface does not work, the session has no network.          |
 | force_slirp        | If set to `true`, sessions with root privileges are connected with the host in the same way as [those without](#network-without-root-privileges).                                                    |
 | slirp_backend      | The [network stack](#network-without-root-privileges) for sessions without root privileges: `embedded` (default), `slirpnetstack`, `slirp4netns`, or `external` for one of the last two.             |
 | port_forwarding    | Makes servers in the session available on the host, see [Port forwarding](#port-forwarding).                                                                                                         |
+
+### Kill switch
+
+The traffic of programs, and that of the hops behind another one, cannot bypass a hop. If a hop does not work any more,
+this traffic is blocked.
+
+Some VPNs do not lead to the internet, but only to certain networks, such as that of a company. Programs can then only
+reach these networks. If they try to connect to other computers, they get an error at once.
+
+With `"kill_switch": false`, traffic bypasses a hop that does not work any more, and everything that is not in the
+networks of such a VPN bypasses the hop from the beginning. If the VPN does not provide any DNS server, programs then use
+the same servers as without this hop. There is one exception: if a VPN leads to the internet, but only with IPv4,
+programs cannot use IPv6, because this would reveal your address.
 
 ### Network without root privileges
 

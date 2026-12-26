@@ -64,6 +64,7 @@ func TestNftRules(t *testing.T) {
 				{Name: "forward", Hook: nft.Forward, Drop: true, Rules: []nft.Rule{
 					one(nft.In("eth0"), nft.Out("a-15-bytes-long"), nft.Accept()),
 					one(nft.NotOut("tun0"), nft.Counter(), nft.Drop()),
+					one(nft.In("eth0"), nft.Reject()),
 					one(nft.InState(nft.Established|nft.Related), nft.Accept()),
 					one(nft.InState(nft.Established|nft.Related|nft.Untracked), nft.Accept()),
 					one(nft.From(prefixes("10.0.0.16/28")[0]), nft.Accept()),

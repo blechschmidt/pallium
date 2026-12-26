@@ -35,11 +35,13 @@ func (c Config) startProxy(
 	ctx context.Context, server proxy.Server, program string, pool *network.Pool, cleanup *sysutil.Cleanup,
 ) (*Tunnel, error) {
 	program = cmp.Or(program, c.Programs[tun2socks])
-	t := &Tunnel{
-		Device: deviceName, MTU: network.MaxMTU, Versions: c.Versions, NoUDP: server.Protocol != proxy.SOCKS5 || server.NoUDP,
-	}
+	destinations := network.DefaultRoutes(c.Versions)
 	if server.Protocol == proxy.SOCKS4 {
-		t.Versions = []network.Version{network.IPv4}
+		destinations = network.DefaultRoutes([]network.Version{network.IPv4})
+	}
+	t := &Tunnel{
+		Device: deviceName, MTU: network.MaxMTU, Reach: network.ReachOf(destinations),
+		NoUDP: c.Uplink.NoUDP || server.Protocol != proxy.SOCKS5 || server.NoUDP,
 	}
 	networks, err := pool.TakeAll(c.Versions)
 	if err != nil {
@@ -60,7 +62,7 @@ func (c Config) startProxy(
 		return nil, err
 	}
 	defer device.Close()
-	if err := link.Inner.RouteFrom(c.Next, t.Versions, c.KillSwitch); err != nil {
+	if err := link.Inner.RouteFrom(c.Next, destinations, c.restricted(t.Reach)); err != nil {
 		return nil, err
 	}
 	var relay interface {

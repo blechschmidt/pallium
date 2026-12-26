@@ -38,6 +38,12 @@ func TestFindLeaks(t *testing.T) {
 	}
 	ping := solicitation
 	ping.Type = 128
+	// The kernel sends such a packet if nobody waits for a datagram.
+	late := Packet{Protocol: unix.IPPROTO_UDP, Source: netip.AddrPortFrom(wireGuardAddresses.IPv4, 51820), Destination: received.Source}
+	refusal := Packet{
+		Sent: true, Protocol: unix.IPPROTO_ICMP, Type: 3, Destination: netip.AddrPortFrom(wireGuardAddresses.IPv4, 0),
+		Refused: Datagram{late.Source, late.Destination},
+	}
 	overPPP := sent(resolver, 53)
 	overPPP.Interface, overPPP.PPP = "eth1", true
 
@@ -52,7 +58,10 @@ func TestFindLeaks(t *testing.T) {
 			[]Packet{sent(hop, 1080), sent(resolver, 53)}, []netip.Addr{hop}, []string{"1 packets", "> 1.1.1.1:53"}},
 		"leak over PPPoE": {
 			[]Packet{overPPP}, nil, []string{"1 packets", "eth1 ppp udp 203.0.113.10:40000 > 1.1.1.1:53"}},
-		"ping": {[]Packet{ping}, nil, []string{"1 packets", "icmp6"}},
+		"ping":                          {[]Packet{ping}, nil, []string{"1 packets", "icmp6"}},
+		"refusal of a datagram":         {[]Packet{late, refusal, refusal}, nil, nil},
+		"refusal without a datagram":    {[]Packet{refusal}, nil, []string{"1 packets", "icmp"}},
+		"refusal of an earlier request": {[]Packet{sent(wireGuardAddresses.IPv4, 51820), late, refusal}, nil, []string{"1 packets", "udp"}},
 		// Unknown protocols could contain anything.
 		"unknown protocol": {
 			[]Packet{{Sent: true, EtherType: unix.ETH_P_IPX}}, nil, []string{"1 packets", "ethertype 0x8137"}},

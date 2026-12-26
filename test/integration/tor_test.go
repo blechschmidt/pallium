@@ -50,9 +50,7 @@ func testTor(t *testing.T, c palliumClient) {
 				t.Errorf("got %+v from %s, want %q", got, url, want)
 			}
 		}
-		const size = 5 << 20
-		url := fmt.Sprintf("http://%s/download/%d", public4, size)
-		c.pallium(t, "exec", s.profile, "sh", "-c", "curl -sS --max-time 60 "+url+" | wc -c").expect(t, 0, fmt.Sprintln(size), "")
+		c.testDownload(t, s, 5<<20)
 		s.end()
 		// The user sees that Tor makes progress, but its messages do not disturb the program.
 		if messages, output, _ := strings.Cut(s.text(), "ready\n"); !strings.Contains(messages, "Bootstrapped 100% (done): Done\n") || output != "" {

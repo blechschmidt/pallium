@@ -34,6 +34,9 @@ type WireGuardServer struct {
 	// ConfigFile is the configuration of the client in the format of wg-quick. Every user can read it. The client routes
 	// all traffic through the VPN and has an IPv4 and an IPv6 address.
 	ConfigFile string `json:"config_file"`
+	// MinimalConfigFile is a configuration of the client with a different key. It only contains the settings that are
+	// necessary, so there is neither a preshared key nor a DNS server.
+	MinimalConfigFile string `json:"minimal_config_file"`
 	// DNS has the addresses of a DNS server that can only be reached through the VPN. The configuration contains them.
 	DNS Addresses `json:"dns"`
 
@@ -81,7 +84,11 @@ func (s *WireGuardServer) start(ctx context.Context, l *Lab) error {
 		return err
 	}
 	s.ConfigFile = s.configFile(l, l.Client)
-	return s.prepareClient(l, l.Client)
+	if err := s.prepareClient(l, l.Client); err != nil {
+		return err
+	}
+	s.MinimalConfigFile = filepath.Join(l.directory, "wireguard", l.Client.Name+"-minimal.conf")
+	return s.addPeer(s.MinimalConfigFile, false)
 }
 
 // newWireGuardKey returns a private key and its public key in the format of the program wg.
@@ -101,33 +108,33 @@ func (s *WireGuardServer) configFile(l *Lab, client *Machine) string {
 // prepareClient gives the client a key and addresses of its own. If two clients had the same key, each would take away
 // the connection from the other one.
 func (s *WireGuardServer) prepareClient(l *Lab, client *Machine) error {
+	return s.addPeer(s.configFile(l, client), true)
+}
+
+// addPeer adds a peer to the server and writes its configuration, either with all settings or only with the necessary ones.
+func (s *WireGuardServer) addPeer(path string, complete bool) error {
 	privateKey, publicKey, err := newWireGuardKey()
 	if err != nil {
 		return err
 	}
-	secret := make([]byte, 32)
-	rand.Read(secret)
-	sharedKey := base64.StdEncoding.EncodeToString(secret)
-
 	peer := s.nextAddresses()
 	addresses := fmt.Sprintf("%s/32, %s/128", peer.IPv4, peer.IPv6)
-	_, err = s.machine.run(context.Background(), sharedKey, "wg", "set", wireGuardInterface, "peer", publicKey,
-		"preshared-key", "/dev/stdin", "allowed-ips", addresses)
-	if err != nil {
+	arguments := []string{"set", wireGuardInterface, "peer", publicKey, "allowed-ips", addresses}
+	var sharedKey, optionalKey, optionalDNS string
+	if complete {
+		secret := make([]byte, 32)
+		rand.Read(secret)
+		sharedKey = base64.StdEncoding.EncodeToString(secret)
+		arguments = append(arguments, "preshared-key", "/dev/stdin")
+		optionalKey = "PresharedKey = " + sharedKey + "\n"
+		optionalDNS = fmt.Sprintf("DNS = %s, %s\n", s.DNS.IPv4, s.DNS.IPv6)
+	}
+	if _, err := s.machine.run(context.Background(), sharedKey, "wg", arguments...); err != nil {
 		return err
 	}
-	return replaceFile(s.configFile(l, client), strings.Join([]string{
-		"[Interface]",
-		"PrivateKey = " + privateKey,
-		"Address = " + addresses,
-		fmt.Sprintf("DNS = %s, %s", s.DNS.IPv4, s.DNS.IPv6),
-		"",
-		"[Peer]",
-		"PublicKey = " + s.publicKey,
-		"PresharedKey = " + sharedKey,
-		fmt.Sprintf("Endpoint = %s", netip.AddrPortFrom(s.IPv4, s.Port)),
-		"AllowedIPs = 0.0.0.0/0, ::/0",
-	}, "\n")+"\n", 0o644)
+	return replaceFile(path, "[Interface]\nPrivateKey = "+privateKey+"\nAddress = "+addresses+"\n"+optionalDNS+
+		"\n[Peer]\nPublicKey = "+s.publicKey+"\n"+optionalKey+
+		"Endpoint = "+netip.AddrPortFrom(s.IPv4, s.Port).String()+"\nAllowedIPs = 0.0.0.0/0, ::/0\n", 0o644)
 }
 
 // nextAddresses returns addresses that no other peer has.

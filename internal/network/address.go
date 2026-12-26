@@ -40,6 +40,15 @@ func DefaultRoute(version Version) netip.Prefix {
 	return netip.PrefixFrom(netip.IPv6Unspecified(), 0)
 }
 
+// DefaultRoutes returns the networks that contain all addresses of the given IP versions.
+func DefaultRoutes(versions []Version) []netip.Prefix {
+	routes := make([]netip.Prefix, len(versions))
+	for i, version := range versions {
+		routes[i] = DefaultRoute(version)
+	}
+	return routes
+}
+
 // VersionOf returns the version to which an address belongs.
 func VersionOf(address netip.Addr) Version {
 	if address.Is4() {
@@ -68,19 +77,28 @@ var distant = map[Version]netip.Addr{
 func HasDefaultRoute(version Version, name string) (bool, error) {
 	found := false
 	err := withNetlink(func(handle *netlink.Handle) error {
-		// In contrast to a search in the main table, this considers all rules, for example those of a VPN.
-		routes, err := handle.RouteGetWithOptions(distant[version].AsSlice(), &netlink.RouteGetOptions{Oif: name})
-		found = err == nil && len(routes) > 0 && routes[0].Type == unix.RTN_UNICAST
-		var errno unix.Errno
-		if errors.As(err, &errno) { // There is no route, or the route rejects packets.
-			return nil
-		}
+		route, err := defaultRoute(handle, version, name)
+		found = route != nil
 		return err
 	})
-	if err != nil {
-		return false, fmt.Errorf("cannot determine the route to the internet: %w", err)
+	return found, err
+}
+
+// defaultRoute returns the route to the internet for an IP version, or nil if there is none. If the name of an interface
+// is not empty, only those through this interface count.
+func defaultRoute(handle *netlink.Handle, version Version, name string) (*netlink.Route, error) {
+	// In contrast to a search in the main table, this considers all rules, for example those of a VPN.
+	routes, err := handle.RouteGetWithOptions(distant[version].AsSlice(), &netlink.RouteGetOptions{Oif: name})
+	var errno unix.Errno
+	switch {
+	case errors.As(err, &errno): // There is no route, or the route rejects packets.
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("cannot determine the route to the internet: %w", err)
+	case len(routes) == 0 || routes[0].Type != unix.RTN_UNICAST:
+		return nil, nil
 	}
-	return found, nil
+	return &routes[0], nil
 }
 
 // spaces contains the networks from which the links get theirs, in the order of preference.

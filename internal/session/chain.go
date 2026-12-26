@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -30,6 +31,13 @@ const (
 	previousName = "previous" // to the previous hop, or to the host
 	nextName     = "next"     // to the next hop
 	bridgeName   = "bridge"   // from the last hop to the host
+)
+
+const (
+	// usualMTU is the MTU of a link if there is no other requirement.
+	usualMTU = 1500
+	// minMTU is the smallest MTU of a link that supports IPv6.
+	minMTU = 1280
 )
 
 // deliveryTimeout limits how long the last data of all programs can take to arrive at the end of a session.
@@ -228,13 +236,18 @@ func (c *chain) startHop(ctx context.Context, index int, hop hops.Hop, link netw
 		quiet = *options.Quiet
 	}
 	t, err := tunnel.Start(ctx, hop, tunnel.Config{
-		Index: index, Via: c.via(index), Set: c.sets[index], Next: nextName, Versions: c.versions, KillSwitch: killSwitch,
+		Index: index, Via: c.via(index), Set: c.sets[index],
+		Uplink: tunnel.Uplink{
+			Link: link, Provided: c.provided, Available: c.available, NoUDP: c.noUDP, DNS: dns.ParseResolvConf(c.resolvConf),
+		},
+		Next: nextName, Versions: c.versions, KillSwitch: killSwitch,
 		Root: c.Root, Quiet: quiet, Programs: c.Programs, User: c.User, TrustedFiles: c.TrustedFiles, Ask: c.ask,
 	}, c.pool, c.cleanup)
 	if err != nil {
 		return err
 	}
 	c.filter = network.Filter{}
+	bypassed := false // whether traffic for which the tunnel is not responsible uses the previous hop
 	if t != nil {
 		slog.Debug("the tunnel exists", "hop", index, "interface", t.Device)
 		c.relays = append(c.relays, t.Relays...)
@@ -246,8 +259,15 @@ func (c *chain) startHop(ctx context.Context, index int, hop hops.Hop, link netw
 		if killSwitch {
 			c.filter.KillSwitch = previousName
 		}
-		c.provided, c.available, c.mtu = t.Versions, t.Versions, t.MTU
-		c.noUDP = c.noUDP || t.NoUDP
+		bypassed = !killSwitch && !t.Reach.Internet
+		c.enter(t, bypassed)
+		// No link of the session may hide what is behind the tunnel.
+		if err := c.sets[index].Do(c.pool.AvoidUsed); err != nil {
+			return err
+		}
+		for _, server := range t.DNS {
+			c.pool.Avoid(prefixOf(server))
+		}
 	}
 	switch {
 	case options.DNS != nil:
@@ -258,8 +278,12 @@ func (c *chain) startHop(ctx context.Context, index int, hop hops.Hop, link netw
 		c.resolver = t.Resolver
 		c.useOwnServer(link)
 	default:
-		c.setServers(t.DNS)
-		if len(t.DNS) == 0 {
+		servers := slices.DeleteFunc(slices.Clone(t.DNS), c.isLocalServer)
+		if len(servers) == 0 && bypassed {
+			return nil // The servers of the previous hop still work.
+		}
+		c.setServers(servers)
+		if len(servers) == 0 {
 			c.withoutServers = index
 		}
 	}
@@ -267,6 +291,29 @@ func (c *chain) startHop(ctx context.Context, index int, hop hops.Hop, link netw
 		c.filter.DNS = c.ownServer
 	}
 	return nil
+}
+
+// enter makes the next hop use a tunnel, either for everything or in addition to what it could reach without the tunnel.
+func (c *chain) enter(t *tunnel.Tunnel, bypassed bool) {
+	// IPv6 requires links with at least this MTU. If a packet is too large for the tunnel, the kernel tells the sender.
+	mtu := max(t.MTU, minMTU)
+	if !bypassed {
+		c.provided, c.available, c.noUDP, c.mtu = t.Reach.Versions, t.Reach.Versions, t.NoUDP, mtu
+		return
+	}
+	add := func(versions []network.Version) []network.Version {
+		return slices.DeleteFunc(slices.Clone(c.versions), func(version network.Version) bool {
+			return !slices.Contains(versions, version) && !slices.Contains(t.Reach.Versions, version)
+		})
+	}
+	c.provided, c.available = add(c.provided), add(c.available)
+	c.mtu = min(cmp.Or(c.mtu, usualMTU), mtu)
+}
+
+// isLocalServer says whether a DNS server from resolv.conf only answers the previous hop or the host. It cannot be reached
+// through a tunnel.
+func (c *chain) isLocalServer(server netip.Addr) bool {
+	return server == c.localServer || slices.Contains(c.ownServer, server)
 }
 
 // via describes what the connections of a hop have to use. The result is empty if there is no such requirement.
@@ -432,7 +479,7 @@ func (c *chain) findAvailable() error {
 
 // routes returns the networks that a hop can reach. The profile can restrict them for the programs of the user.
 func (c *chain) routes(index int) ([]netip.Prefix, error) {
-	provided, available := defaultRoutes(c.provided), defaultRoutes(c.available)
+	provided, available := network.DefaultRoutes(c.provided), network.DefaultRoutes(c.available)
 	if restricted := c.Config.Network.Routes; restricted != nil && index == len(c.hops)-1 {
 		return netaddr.Intersect(provided, restricted), nil
 	}
@@ -447,15 +494,6 @@ func (c *chain) routes(index int) ([]netip.Prefix, error) {
 		return netaddr.Intersect(provided, required), nil // Nothing can bypass the tunnel of the hop.
 	}
 	return netaddr.Minimize(append(available, required...)), nil
-}
-
-// defaultRoutes returns the networks that contain all addresses of the given IP versions.
-func defaultRoutes(versions []network.Version) []netip.Prefix {
-	routes := make([]netip.Prefix, len(versions))
-	for i, version := range versions {
-		routes[i] = network.DefaultRoute(version)
-	}
-	return routes
 }
 
 // addBridge connects the last hop with the host in the opposite direction, if the profile contains a bridge.
