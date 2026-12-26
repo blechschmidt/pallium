@@ -44,11 +44,10 @@ func init() {
 	})
 }
 
-// onHost runs a script of bash outside of any session. In it, the function "guest" starts a program in the session of the profile
-// with this name.
-func onHost(t *testing.T, script string) outcome {
-	t.Helper()
-	return runCommand(t, exec.Command("bash", "-c", `guest() { pallium --loglevel ERROR exec guest "$@"; }; `+script), "")
+// hostScript returns a command that runs a script of bash outside of any session. In it, the function "guest" starts a program in
+// the session of the profile with this name.
+func hostScript(script string) *exec.Cmd {
+	return exec.Command("bash", "-c", `guest() { pallium --loglevel ERROR exec guest "$@"; }; `+script)
 }
 
 // hostKernel returns the version of the kernel that the host runs.
@@ -249,13 +248,38 @@ func testGuestFiles(t *testing.T) {
 		{"background", `guest sh -c '(sleep 1; echo later) & echo now' | cat`, "now\nlater\n"},
 		{"no files", `guest sh -c 'cat; echo hidden; echo hidden >&2; exit 3' < /dev/null > /dev/null 2>&1; echo $?`, "3\n"},
 		{"inherited files", `guest sh -c 'ls /proc/self/fd | wc -l' 5< lines 6> output`, "4\n"},
+		// The files do not change in any way. runsc would make the user of the program their owner.
+		{"owner", `state() { stat --format '%U %G %z' lines output; }; : > output; before=$(state); sleep 0.1
+			guest true < lines >> output 2>&1; echo $?; [ "$(state)" = "$before" ] || { echo "$before"; state; }`, "0\n"},
 	} {
-		if got := onHost(t, test.script); got != (outcome{0, test.want, ""}) {
+		if got := runCommand(t, hostScript(test.script), ""); got != (outcome{0, test.want, ""}) {
 			t.Errorf("%s: got %+v, want the output %q", test.name, got, test.want)
 		}
 	}
 	input := strings.Repeat("\x00\x01\x03\x04\r\n\xff", 100_000)
 	runCommand(t, palliumCommand("exec", "guest", "cat"), input).expect(t, 0, input, "")
+
+	// If a server starts a script, the same connection is often the input and output of all programs. Here, the other side is slow.
+	own, file := socketPair(t)
+	server := startProcess(t, hostScript(`guest sh -c 'head -c 5000000 /dev/zero; read -r line; echo "got $line"'; guest true; read -r line; echo "then $line"; cat`),
+		func(cmd *exec.Cmd) { cmd.Stdin, cmd.Stdout = file, file })
+	file.Close()
+	own.SetDeadline(time.Now().Add(waitTime))
+	io.CopyN(io.Discard, own, 1)
+	time.Sleep(300 * time.Millisecond) // By then, there is no space any more.
+	if n, err := io.CopyN(io.Discard, own, 5_000_000-1); err != nil {
+		t.Errorf("got %d bytes: %v", n, err)
+	}
+	io.WriteString(own, "line\nnext line\n")
+	time.Sleep(300 * time.Millisecond)
+	io.WriteString(own, "last line\n")
+	own.CloseWrite()
+	if rest, err := io.ReadAll(own); err != nil || string(rest) != "got line\nthen next line\nlast line\n" {
+		t.Errorf("got the rest %q (%v)", rest, err)
+	}
+	if status := server.wait(); status != 0 {
+		t.Errorf("got the status %d and the messages %q", status, server.text())
+	}
 
 	// Both sides see changes at once.
 	expectText(t, execIn(t, "guest", "cat /shared/file; echo from the guest > /shared/new; mv /shared/new /shared/moved"), "shared")
@@ -265,6 +289,25 @@ func testGuestFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectText(t, execIn(t, "guest", "cat /shared/file; test -e /shared/moved || echo ' removed'"), "changed on the host removed\n")
+}
+
+// socketPair returns both ends of a connection. The second one is for another process.
+func socketPair(t *testing.T) (own *net.UnixConn, other *os.File) {
+	t.Helper()
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := os.NewFile(uintptr(fds[0]), "own end")
+	defer first.Close()
+	other = os.NewFile(uintptr(fds[1]), "other end")
+	t.Cleanup(func() { other.Close() })
+	conn, err := net.FileConn(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return conn.(*net.UnixConn), other
 }
 
 // testGuestTerminal uses programs on gVisor interactively.
@@ -500,14 +543,23 @@ func TestGVisorUser(t *testing.T) {
 			t.Errorf("%s: got %+v", command, got)
 		}
 	}
+	// The program can use the files that it inherits, but they still belong to root.
+	script := `umask 077; cd "$1"; pallium --loglevel ERROR exec real cat < secret > result 2>&1; stat --format '%n %U %G %a' secret result; cat result`
+	runCommand(t, exec.Command("bash", "-c", script, "bash", directory), "").expect(t, 0, "secret root root 600\nresult root root 600\nsecret", "")
+	// If this user starts pallium, it cannot open the pipes of root again. Even so, the rest of the input remains for other programs.
+	account := testerAccount(t)
+	cmd := exec.Command("sh", "-c", `pallium --loglevel ERROR exec '{"sandbox": {"gvisor": true}}' sh -c 'read -r line; echo "got $line"'; cat`)
+	cmd.Dir, cmd.SysProcAttr = "/", &syscall.SysProcAttr{Credential: lookupTester(t)}
+	cmd.Env = append(os.Environ(), "HOME="+account.HomeDir, "XDG_RUNTIME_DIR=/run/user/"+account.Uid)
+	runCommand(t, cmd, "1\n2\n3\n").expect(t, 0, "got 1\n2\n3\n", "")
 	// The user is only a default.
 	pallium(t, "exec", "--root", "real", "sh", "-c", "id --user; cat "+directory+"/secret").expect(t, 0, "0\nsecret", "")
 	u := newTerminalUser(t, terminal.Size{Rows: 31, Columns: 99})
-	cmd := startProcess(t, palliumCommand("exec", "real", "sh", "-c", "stat --format %U $(tty); echo open > /dev/tty; read line; echo got-$line"), u.use)
+	program := startProcess(t, palliumCommand("exec", "real", "sh", "-c", "stat --format %U $(tty); echo open > /dev/tty; read line; echo got-$line"), u.use)
 	u.expect("tester\r\nopen")
 	u.enter("input\r")
 	u.expect("got-input")
-	if status := cmd.wait(); status != 0 {
+	if status := program.wait(); status != 0 {
 		t.Errorf("got the status %d", status)
 	}
 }
@@ -581,9 +633,14 @@ func TestGVisorFailure(t *testing.T) {
 	t.Run("unexpected end", func(t *testing.T) {
 		f := startPallium(t, "exec", `{"sandbox": {"gvisor": true}}`, "sh", "-c", "echo ready; exec sleep 1208")
 		f.waitForText("ready")
-		// The process that runs all programs
 		eventually(t, func() error {
-			return exec.Command("pkill", "--signal", "KILL", "--full", "^runsc-(sandbox|sentry) ").Run()
+			out, _ := exec.Command("pgrep", "--full", "^runsc-(sandbox|sentry) ").Output()
+			for _, process := range strings.Fields(string(out)) {
+				if pid, err := strconv.Atoi(process); err == nil && isDescendant(process, f.cmd.Process.Pid) { // not one of another session
+					return unix.Kill(pid, unix.SIGKILL)
+				}
+			}
+			return errors.New("the process that runs all programs does not exist")
 		})
 		start := time.Now()
 		if status := f.wait(); status != 1 || !strings.Contains(f.text(), "gVisor has ended unexpectedly") {

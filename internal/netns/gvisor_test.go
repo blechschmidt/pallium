@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -18,7 +17,7 @@ import (
 
 func init() {
 	// This takes the place of runsc. It starts the wrapper of a program on the kernel of the host, with the same files as on
-	// gVisor.
+	// gVisor, and has the same effects on them.
 	reexec.RegisterName(gvisor.Program, func(args []string) int {
 		err := becomeWrapper(args)
 		fmt.Fprintln(os.Stderr, "cannot start the wrapper:", err)
@@ -53,23 +52,50 @@ func becomeWrapper(args []string) error {
 	if process.Cwd != "/" || len(process.Env) != 0 || process.Args[0] != "pallium" {
 		return fmt.Errorf("unexpected description of the process: %s", content)
 	}
-	// The files must not replace each other.
-	const first = 100
+	files := map[int]int{0: 0, 1: 1, 2: 2}
 	for _, file := range values["pass-fd"] {
 		from, to, _ := strings.Cut(file, ":")
 		source, _ := strconv.Atoi(from)
 		target, _ := strconv.Atoi(to)
+		files[target] = source
+	}
+	const first = 100 // The files must not replace each other.
+	for target, source := range files {
 		if err := unix.Dup3(source, first+target, unix.O_CLOEXEC); err != nil {
 			return err
 		}
-		unix.Seek(source, 0, io.SeekStart) // gVisor ignores the position. This fails for pipes, for example.
+		if target < standardFiles { // runsc does this so that gVisor has access to them.
+			if err := unix.Fchown(source, os.Getuid(), os.Getgid()); err != nil && err != unix.EPERM && err != unix.EINVAL && err != unix.EROFS {
+				return err
+			}
+		}
+		var status unix.Stat_t
+		if err := unix.Fstat(source, &status); err != nil {
+			return err
+		}
+		switch kind := status.Mode & unix.S_IFMT; {
+		case kind == unix.S_IFSOCK && target != connectionFile:
+			return errors.New("gVisor would end the connection of another process")
+		case kind == unix.S_IFREG: // gVisor starts at the beginning, and does not change the position on the host.
+			flags, err := unix.FcntlInt(uintptr(source), unix.F_GETFL, 0)
+			if err != nil {
+				return err
+			}
+			own, err := unix.Open(fmt.Sprintf("/proc/self/fd/%d", source), flags&^unix.O_CREAT|unix.O_CLOEXEC, 0)
+			if err != nil {
+				return err
+			}
+			if err := unix.Dup3(own, first+target, unix.O_CLOEXEC); err != nil {
+				return err
+			}
+		}
 	}
 	executable, _ := strconv.Atoi(values["exec-fd"][0])
 	if err := unix.Dup3(executable, first-1, unix.O_CLOEXEC); err != nil {
 		return err
 	}
-	for i := range len(values["pass-fd"]) {
-		if err := unix.Dup3(first+i, i, 0); err != nil {
+	for target := range files {
+		if err := unix.Dup3(first+target, target, 0); err != nil {
 			return err
 		}
 	}

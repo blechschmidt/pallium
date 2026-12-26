@@ -45,7 +45,8 @@ type Program struct {
 	Terminal *terminal.Size
 	// Stdin, Stdout and Stderr are used if there is no terminal. Files that are nil are replaced by /dev/null.
 	Stdin, Stdout, Stderr *os.File
-	// ExtraFiles are further files, starting with file descriptor 3.
+	// ExtraFiles are further files, starting with file descriptor 3. In contrast to the standard files, gVisor gets them as they
+	// are, with all consequences that the type stdio prevents.
 	ExtraFiles []*os.File
 }
 

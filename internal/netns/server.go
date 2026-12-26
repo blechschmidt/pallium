@@ -132,6 +132,7 @@ func (s *server) serveRequest(
 	}
 	if err != nil {
 		started.program.end()
+		started.program.wait()
 		return
 	}
 	go func() {

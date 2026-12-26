@@ -203,6 +203,16 @@ func processesOfService(member string) ([]string, error) {
 	return slices.DeleteFunc(pids, func(pid string) bool { return own[pid] }), nil
 }
 
+// isDescendant says whether a process has been started by the given one, directly or indirectly.
+func isDescendant(pid string, ancestor int) bool {
+	for err := error(nil); err == nil; pid, err = parentOf(pid) {
+		if pid == strconv.Itoa(ancestor) {
+			return true
+		}
+	}
+	return false
+}
+
 func parentOf(pid string) (string, error) {
 	file, err := os.Open(filepath.Join("/proc", pid, "status"))
 	if err != nil {

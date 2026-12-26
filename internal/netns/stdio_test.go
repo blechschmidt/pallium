@@ -1,17 +1,24 @@
 package netns
 
 import (
+	"bufio"
+	"bytes"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/blechschmidt/pallium/internal/ipc"
 )
 
 // newPipe returns both ends of a pipe.
@@ -169,6 +176,31 @@ func testStandardFiles(t *testing.T, n *Namespace) {
 			t.Errorf("got %q", line)
 		}
 	})
+	t.Run("pipe of another user", func(t *testing.T) {
+		if os.Getuid() == 0 {
+			t.Skip("root can open the pipes of all users")
+		}
+		read, write := newPipe(t)
+		if err := read.Chmod(0); err != nil { // As if it belonged to somebody else, it cannot be opened again.
+			t.Fatal(err)
+		}
+		output, outputWrite := newPipe(t)
+		process := start(t, "read -r line; echo $line; read -r line; echo $line; echo error >&2; exec sleep 60", read, outputWrite, outputWrite)
+		for _, line := range []string{"1\n", "2\n3\n"} { // The program waits for the second line.
+			write.WriteString(line)
+			time.Sleep(50 * time.Millisecond)
+		}
+		for _, want := range []string{"1", "2", "error"} {
+			if line := readLine(t, output); line != want {
+				t.Errorf("got %q, want %q", line, want)
+			}
+		}
+		process.Signal(unix.SIGTERM)
+		finish(t, process, syscall.WaitStatus(unix.SIGTERM))
+		if line := readLine(t, read); line != "3" {
+			t.Errorf("got the rest %q", line)
+		}
+	})
 	t.Run("nobody reads", func(t *testing.T) {
 		for name, script := range map[string]string{"stdout": "while :; do echo; done 2>/dev/null", "both": "while :; do echo >&2; done"} {
 			read, write := newPipe(t)
@@ -197,10 +229,17 @@ func testStandardFiles(t *testing.T, n *Namespace) {
 			own.Write([]byte("input\n"))
 			process := start(t, "read -r line; echo got $line; echo error >&2; read -r line; echo then $line; cat; echo end", file, file, file)
 			file.Close()
+			output := bufio.NewReader(own)
+			for _, want := range []string{"got input\n", "error\n"} {
+				if line, err := output.ReadString('\n'); err != nil || line != want {
+					t.Errorf("got %q (%v), want %q", line, err, want)
+				}
+			}
+			time.Sleep(100 * time.Millisecond) // By then, the program waits.
 			own.Write([]byte("more\nrest\n"))
 			own.(interface{ CloseWrite() error }).CloseWrite()
-			if output, err := io.ReadAll(own); err != nil || string(output) != "got input\nerror\nthen more\nrest\nend\n" {
-				t.Errorf("got %q (%v)", output, err)
+			if rest, err := io.ReadAll(output); err != nil || string(rest) != "then more\nrest\nend\n" {
+				t.Errorf("got the rest %q (%v)", rest, err)
 			}
 			finish(t, process, 0)
 		})
@@ -216,19 +255,72 @@ func testStandardFiles(t *testing.T, n *Namespace) {
 		if output, err := io.ReadAll(read); err != nil || string(output) != "output\n" {
 			t.Errorf("got %q (%v)", output, err)
 		}
-		if _, err := inputWrite.WriteString("lost"); !errors.Is(err, unix.EPIPE) {
-			t.Errorf("got the error %v from writing to the input", err)
+		// The kernel can close the input a moment later than the output.
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+			if _, err := inputWrite.WriteString("lost"); errors.Is(err, unix.EPIPE) {
+				break
+			} else if err != nil || time.Now().After(deadline) {
+				t.Fatalf("got the error %v from writing to the input", err)
+			}
 		}
 		process.Signal(unix.SIGTERM)
 		finish(t, process, syscall.WaitStatus(unix.SIGTERM))
 	})
-	t.Run("rest of a script", func(t *testing.T) {
-		// Like "ssh host sh" with a script as the input: the program must not take away what follows.
-		own, file := newConnection(t, "unix", filepath.Join(t.TempDir(), "socket"))
-		own.Write([]byte("next command\n"))
-		finish(t, start(t, "true", file, nil, nil), 0)
-		if line := readLine(t, file); line != "next command" {
-			t.Errorf("got the rest %q", line)
+	for name, address := range map[string]string{"unix": filepath.Join(t.TempDir(), "socket"), "tcp": "127.0.0.1:0"} {
+		t.Run("rest of a script/"+name, func(t *testing.T) {
+			// Like "ssh host sh" with a script as the input: the program must not take away what follows, or end the connection.
+			own, file := newConnection(t, name, address)
+			io.WriteString(own, "input\nnext command\n")
+			// A process that the program leaves behind still has the same input.
+			finish(t, start(t, "exec 3<&0; sleep 0.2 & read -r line; echo got $line", file, file, nil), 0)
+			finish(t, start(t, "exec <&- >&-; exit 1", file, file, nil), 1<<8)
+			finish(t, start(t, "true", file, file, nil), 0)
+			io.WriteString(own, "last command\n")
+			for _, want := range []string{"next command", "last command"} {
+				if line := readLine(t, file); line != want {
+					t.Errorf("got the rest %q, want %q", line, want)
+				}
+			}
+			file.WriteString("answer\n")
+			file.Close()
+			if output, err := io.ReadAll(own); err != nil || string(output) != "got input\nanswer\n" {
+				t.Errorf("got the output %q (%v)", output, err)
+			}
+		})
+		t.Run("connection closed by the program/"+name, func(t *testing.T) {
+			own, file := newConnection(t, name, address)
+			process := start(t, "exec sleep 60 <&-", file, nil, nil)
+			file.Close()
+			own.SetReadDeadline(time.Now().Add(10 * time.Second))
+			if output, err := io.ReadAll(own); err != nil || len(output) != 0 {
+				t.Errorf("got %q (%v)", output, err)
+			}
+			process.Signal(unix.SIGTERM)
+			finish(t, process, syscall.WaitStatus(unix.SIGTERM))
+		})
+	}
+	t.Run("owner", func(t *testing.T) {
+		// The files belong to the user, and not to the program.
+		input := openFile(t, filepath.Join(t.TempDir(), "file"), os.O_CREATE|os.O_RDONLY)
+		_, output := newPipe(t)
+		_, connection := newConnection(t, "unix", filepath.Join(t.TempDir(), "socket"))
+		files := []*os.File{input, output, connection}
+		changes := func() (times []unix.Timespec) {
+			for _, file := range files {
+				var status unix.Stat_t
+				if err := unix.Fstat(int(file.Fd()), &status); err != nil {
+					t.Fatal(err)
+				}
+				times = append(times, status.Ctim)
+			}
+			return times
+		}
+		before := changes()
+		time.Sleep(20 * time.Millisecond) // more than the resolution of the times
+		finish(t, start(t, "true", input, output, connection), 0)
+		finish(t, start(t, "true", connection, output, output), 0)
+		if after := changes(); !slices.Equal(before, after) {
+			t.Errorf("the last changes of the files were at %v, and now at %v", before, after)
 		}
 	})
 	t.Run("background", func(t *testing.T) {
@@ -303,6 +395,184 @@ func TestFinishOutput(t *testing.T) {
 		})
 	}
 	expectContent(t, path, "output")
+}
+
+// TestSlowReader checks that the output is complete if writing does not wait, because another process has changed the setting of
+// the file. gVisor does this if the standard input is the same connection.
+func TestSlowReader(t *testing.T) {
+	own, file := newConnection(t, "unix", filepath.Join(t.TempDir(), "socket"))
+	relay, program, err := newOutputRelay(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.SetNonblock(int(file.Fd()), true); err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+	var want []byte
+	for i := range uint32(1 << 20) {
+		want = binary.BigEndian.AppendUint32(want, i)
+	}
+	go func() {
+		program.Write(want)
+		program.Close()
+	}()
+	own.SetReadDeadline(time.Now().Add(20 * time.Second))
+	time.Sleep(200 * time.Millisecond) // By then, there is no space any more.
+	if got, err := io.ReadAll(own); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("got %d bytes (%v), want %d, or they are different", len(got), err, len(want))
+	}
+	<-relay.done
+	if err := relay.finish(); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestInputRelay checks that several programs, one after the other, get each part of the input exactly once.
+func TestInputRelay(t *testing.T) {
+	var content []byte
+	for i := range uint32(100_000) {
+		content = binary.BigEndian.AppendUint32(content, i)
+	}
+	sizes := []int{0, 1, 4096, 5000, 100_001, 0, 8192, 3}
+	for name, open := range map[string]func(t *testing.T) (write io.WriteCloser, file *os.File){
+		"pipe": func(t *testing.T) (io.WriteCloser, *os.File) { read, write := newPipe(t); return write, read },
+		"tcp":  func(t *testing.T) (io.WriteCloser, *os.File) { return newConnection(t, "tcp", "127.0.0.1:0") },
+		"unix": func(t *testing.T) (io.WriteCloser, *os.File) {
+			return newConnection(t, "unix", filepath.Join(t.TempDir(), "socket"))
+		},
+	} {
+		for _, closes := range []bool{false, true} { // whether the program closes the file before its end
+			t.Run(fmt.Sprintf("%s/%t", name, closes), func(t *testing.T) {
+				write, file := open(t)
+				go func() {
+					write.Write(content)
+					write.Close()
+				}()
+				got := make([]byte, 0, len(content))
+				for _, size := range append(sizes, len(content)) { // The last one gets everything that is left.
+					relay, program, err := newInputRelay(file)
+					if err != nil {
+						t.Fatal(err)
+					}
+					program.SetReadDeadline(time.Now().Add(10 * time.Second))
+					n, err := io.ReadFull(program, got[len(got):min(len(got)+size, len(content))])
+					if err != nil {
+						t.Fatalf("got only %d of %d bytes: %v", n, size, err)
+					}
+					got = got[:len(got)+n]
+					if size == len(content) {
+						if rest, err := io.ReadAll(program); err != nil || len(rest) != 0 {
+							t.Errorf("got %d more bytes (%v)", len(rest), err)
+						}
+					}
+					if closes {
+						program.Close()
+						select {
+						case <-relay.done:
+						case <-time.After(10 * time.Second):
+							t.Fatal("the relay does not end")
+						}
+					}
+					relay.end()
+					program.Close()
+				}
+				if !bytes.Equal(got, content) {
+					t.Error("the programs have got other input than expected")
+				}
+			})
+		}
+	}
+	t.Run("messages", func(t *testing.T) {
+		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, other := os.NewFile(uintptr(fds[0]), "socket"), os.NewFile(uintptr(fds[1]), "other end")
+		defer file.Close()
+		other.Write(content[:10_000])
+		other.Write(content[10_000:30_000])
+		other.Close()
+		relay, program, err := newInputRelay(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer program.Close()
+		defer relay.end()
+		if got, err := io.ReadAll(program); err != nil || !bytes.Equal(got, content[:30_000]) {
+			t.Errorf("got %d bytes (%v)", len(got), err)
+		}
+	})
+}
+
+// TestSharedInput ends relays that wait for the same input. Nothing gets lost if none of the programs reads it.
+func TestSharedInput(t *testing.T) {
+	for i := range 100 {
+		own, file := newConnection(t, "tcp", "127.0.0.1:0")
+		var relays []*inputRelay
+		for range 2 {
+			relay, program, err := newInputRelay(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer program.Close()
+			relays = append(relays, relay)
+		}
+		time.Sleep(time.Duration(i%10) * 100 * time.Microsecond)
+		io.WriteString(own, "line\n")
+		time.Sleep(time.Duration(i%7) * 100 * time.Microsecond)
+		for _, relay := range relays {
+			relay.end()
+		}
+		if line := readLine(t, file); line != "line" {
+			t.Errorf("got %q", line)
+		}
+		own.Close()
+		file.Close()
+	}
+}
+
+// TestInterruptedStart checks that nothing keeps the files of a program open if its client ends before the program has started.
+func TestInterruptedStart(t *testing.T) {
+	forEachServer(t, func(t *testing.T, n *Namespace) {
+		start := func(file *os.File) {
+			t.Helper()
+			client, server, err := ipc.Pair()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := n.control.Send(controlRequest{}, server); err != nil {
+				t.Fatal(err)
+			}
+			server.Close()
+			request := programRequest{Args: ipc.Convert[ipc.Bytes]([]string{"sleep", "1210"}), Env: ipc.Convert[ipc.Bytes](os.Environ())}
+			if err := client.Send(request, file, file, file); err != nil {
+				t.Fatal(err)
+			}
+			client.Close()
+			file.Close()
+		}
+		own, file := newConnection(t, "tcp", "127.0.0.1:0")
+		start(file)
+		own.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if _, err := io.ReadAll(own); err != nil {
+			t.Error(err)
+		}
+
+		// The lock ends when no process has the file any more.
+		path := filepath.Join(t.TempDir(), "file")
+		file = openFile(t, path, os.O_CREATE|os.O_RDWR)
+		if err := unix.Flock(int(file.Fd()), unix.LOCK_EX); err != nil {
+			t.Fatal(err)
+		}
+		start(file)
+		other := openFile(t, path, os.O_RDONLY)
+		for deadline := time.Now().Add(10 * time.Second); unix.Flock(int(other.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("something still has the file open")
+			}
+		}
+	})
 }
 
 // TestUnwritableOutput checks the message if only pallium notices that the output is lost.

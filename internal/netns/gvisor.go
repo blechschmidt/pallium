@@ -307,7 +307,7 @@ func (g *guestKernel) runRunsc(
 	}
 	mapping := []gvisor.File{{Runsc: firstGuestFile, Program: connectionFile}}
 	for i := range files[1:] {
-		mapping = append(mapping, gvisor.File{Runsc: firstGuestFile + 1 + i, Program: guestFile(i)})
+		mapping = append(mapping, gvisor.File{Runsc: firstGuestFile + 1 + i, Program: guestFile(i, controlling != noTerminal)})
 	}
 	if controlling != noTerminal {
 		attributes.Sys.Setctty, attributes.Sys.Ctty = true, firstGuestFile+1+controlling

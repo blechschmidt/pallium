@@ -24,7 +24,8 @@ var multiplexer = unix.Mkdev(5, 2)
 //   - It does not know the current position in a file. What a program writes to a file would replace what is already there, and
 //     standard error would replace standard output if both go to the same file.
 //   - It changes a setting of pipes and terminals that other processes share, which could then fail to read or write.
-//   - It does not support all types of files, for example network connections.
+//   - When a program closes a Unix socket, it ends the connection, even if other processes still use it. It does not support
+//     other types of connections.
 //
 // In these cases, the program gets another file, and relays pass on the data if necessary.
 type stdio struct {
@@ -34,10 +35,9 @@ type stdio struct {
 	// joined says that standard output and standard error are the same file.
 	joined bool
 
-	input  *os.File // the original file, if something has to happen with it at the end
-	socket bool     // whether gVisor changes the setting of input
-	in     *inputRelay
-	out    []*outputRelay
+	input *os.File // the same file as the standard input if there is a position
+	in    *inputRelay
+	out   []*outputRelay
 }
 
 // newStdio returns replacements for the standard input, output and error. Both have to be closed.
@@ -89,18 +89,12 @@ func (s *stdio) replaceInput(file *os.File) (*os.File, error) {
 	}
 	if info.Mode().IsRegular() {
 		if position, err := file.Seek(0, io.SeekCurrent); err == nil {
+			if s.input, err = duplicate(file); err != nil {
+				return nil, err
+			}
 			s.position = &position
+			return duplicate(file)
 		}
-	}
-	// A relay would take away input that the program does not need, for example the rest of a script from "ssh host sh".
-	s.socket = isUnixSocket(file) && isBlocking(file)
-	if s.position != nil || s.socket {
-		if s.input, err = duplicate(file); err != nil {
-			return nil, err
-		}
-	}
-	if s.input != nil || isUnixSocket(file) {
-		return duplicate(file)
 	}
 	relay, own, err := newInputRelay(file)
 	s.in = relay
@@ -128,26 +122,12 @@ func (s *stdio) finish(position *int64) error {
 		s.in.end()
 	}
 	if s.input != nil {
-		if s.socket {
-			unix.SetNonblock(int(s.input.Fd()), false)
-		}
-		if s.position != nil && position != nil {
+		if position != nil {
 			s.input.Seek(*position, io.SeekStart) // The next program can continue there.
 		}
 		s.input.Close()
 	}
 	return finishAll(s.out)
-}
-
-// isBlocking says whether reading from a file waits for data. All processes that have inherited the file share this setting.
-func isBlocking(file *os.File) bool {
-	flags, err := unix.FcntlInt(file.Fd(), unix.F_GETFL, 0)
-	return err == nil && flags&unix.O_NONBLOCK == 0
-}
-
-func isUnixSocket(file *os.File) bool {
-	domain, err := unix.GetsockoptInt(int(file.Fd()), unix.SOL_SOCKET, unix.SO_DOMAIN)
-	return err == nil && domain == unix.AF_UNIX
 }
 
 // reopen returns a file that is independent of the given one, but leads to the same pipe or device. It fails for all other
@@ -244,11 +224,24 @@ func (r *outputRelay) pass(fd int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	_, r.err = r.file.Write(part[:n])
+	r.err = r.write(part[:n])
 	if cause := (*fs.PathError)(nil); errors.As(r.err, &cause) {
 		r.err = cause.Err // Nobody knows the name of the file.
 	}
 	return n, r.err
+}
+
+// write also works if another process has changed the file so that writing does not wait until there is space.
+func (r *outputRelay) write(part []byte) error {
+	for {
+		n, err := r.file.Write(part)
+		if part = part[n:]; !errors.Is(err, unix.EAGAIN) {
+			return err
+		}
+		if _, err := unix.Poll([]unix.PollFd{{Fd: int32(r.file.Fd()), Events: unix.POLLOUT}}, -1); err != nil && err != unix.EINTR {
+			return err
+		}
+	}
 }
 
 // finish passes on everything that the program has written before its end.
@@ -283,12 +276,23 @@ func finishAll(relays []*outputRelay) error {
 	return nil
 }
 
-// inputRelay writes what it reads from a file to a pipe, from which a program reads it.
+// inputRelay passes on the input of a program through a pipe. It only takes what the program reads, if this is possible. The rest
+// remains for other programs, for example if the input is a script from "ssh host sh". Only one program should read at a time.
 type inputRelay struct {
 	file, pipe *os.File
+	kind       inputKind
 	stop, wake *os.File // a second pipe, whose only purpose is to end the relay
 	done       chan struct{}
 }
+
+// inputKind is a type of files.
+type inputKind int
+
+const (
+	otherInput  inputKind = iota // for example a terminal that belongs to another user
+	pipeInput                    // a pipe of another user
+	streamInput                  // a connection, but not one that consists of messages
+)
 
 func newInputRelay(file *os.File) (_ *inputRelay, own *os.File, err error) {
 	r := &inputRelay{done: make(chan struct{})}
@@ -297,8 +301,24 @@ func newInputRelay(file *os.File) (_ *inputRelay, own *os.File, err error) {
 			closeAll([]*os.File{own, r.file, r.pipe, r.stop, r.wake})
 		}
 	}()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	switch info.Mode() & fs.ModeType {
+	case fs.ModeNamedPipe:
+		r.kind = pipeInput
+	case fs.ModeSocket:
+		if kind, err := unix.GetsockoptInt(int(file.Fd()), unix.SOL_SOCKET, unix.SO_TYPE); err == nil && kind == unix.SOCK_STREAM {
+			r.kind = streamInput
+		}
+	}
 	if own, r.pipe, err = os.Pipe(); err != nil {
 		return nil, nil, err
+	}
+	// If a pipe consists of a single page, more can be written to it only when it is empty, so when everything has been read.
+	if _, err = unix.FcntlInt(r.pipe.Fd(), unix.F_SETPIPE_SZ, os.Getpagesize()); err != nil {
+		return nil, nil, os.NewSyscallError("fcntl", err)
 	}
 	if r.stop, r.wake, err = os.Pipe(); err != nil {
 		return nil, nil, err
@@ -313,27 +333,79 @@ func newInputRelay(file *os.File) (_ *inputRelay, own *os.File, err error) {
 func (r *inputRelay) run() {
 	defer close(r.done)
 	defer r.pipe.Close() // so that the program notices the end of the input
-	fd, stop := int32(r.file.Fd()), int32(r.stop.Fd())
+	defer r.file.Close()
 	part := make([]byte, relaySize)
-	for {
-		// If the relay simply waited in the system call read, it could take input away from others after the end of the program.
-		files := []unix.PollFd{{Fd: fd, Events: unix.POLLIN}, {Fd: stop, Events: unix.POLLIN}}
-		if _, err := unix.Poll(files, -1); err == unix.EINTR {
-			continue
-		} else if err != nil || files[1].Revents != 0 {
-			return
-		}
-		n, err := unix.Read(int(fd), part)
-		if err == unix.EINTR || err == unix.EAGAIN {
+	for r.waitFor(r.file, unix.POLLIN) {
+		n, err := r.pass(part)
+		if err == unix.EINTR || err == unix.EAGAIN { // Another process has been faster.
 			continue
 		}
 		if err != nil || n == 0 {
 			return
 		}
-		if _, err := r.pipe.Write(part[:n]); err != nil {
+		more := r.waitFor(r.pipe, unix.POLLOUT)
+		if r.kind != otherInput {
+			left, err := unix.IoctlGetInt(int(r.pipe.Fd()), unix.TIOCINQ)
+			for n -= left; err == nil && n > 0; {
+				var removed int
+				if removed, err = readAvailable(int(r.file.Fd()), part[:n]); removed == 0 {
+					break
+				}
+				n -= removed
+			}
+		}
+		if !more {
 			return
 		}
 	}
+}
+
+// waitFor waits for an event of a file. The result is false if the program does not need any more input, because it has ended or
+// closed its standard input.
+func (r *inputRelay) waitFor(file *os.File, event int16) bool {
+	files := []unix.PollFd{
+		{Fd: int32(file.Fd()), Events: event}, {Fd: int32(r.stop.Fd()), Events: unix.POLLIN},
+		{Fd: int32(r.pipe.Fd())}, // An error means that no process has the other end any more.
+	}
+	for {
+		if _, err := unix.Poll(files, -1); err != unix.EINTR {
+			return err == nil && files[1].Revents == 0 && files[2].Revents&unix.POLLERR == 0
+		}
+	}
+}
+
+// pass writes the next part of the input to the pipe, which is empty, and returns its size. At the end of the input, this is 0. The
+// error is EAGAIN if there is no input. Unless the kind is otherInput, the part also remains in the file.
+func (r *inputRelay) pass(part []byte) (n int, err error) {
+	fd := int(r.file.Fd())
+	switch r.kind {
+	case pipeInput:
+		n, err := unix.Tee(fd, int(r.pipe.Fd()), len(part), unix.SPLICE_F_NONBLOCK)
+		return int(n), err
+	case streamInput:
+		n, _, err = unix.Recvfrom(fd, part[:os.Getpagesize()], unix.MSG_PEEK|unix.MSG_DONTWAIT)
+	default:
+		n, err = readAvailable(fd, part)
+	}
+	if err == nil && n > 0 {
+		_, err = r.pipe.Write(part[:n])
+	}
+	return n, err
+}
+
+// readAvailable reads from a file without waiting if the kernel supports this. The setting O_NONBLOCK would also affect other
+// processes.
+func readAvailable(fd int, part []byte) (int, error) {
+	n, _, err := unix.Recvfrom(fd, part, unix.MSG_DONTWAIT)
+	if err != unix.ENOTSOCK {
+		return n, err
+	}
+	const atPosition = -1
+	n, err = unix.Preadv2(fd, [][]byte{part}, atPosition, unix.RWF_NOWAIT)
+	if err == unix.EOPNOTSUPP || err == unix.ENOSYS { // before Linux 6.4 for pipes
+		return unix.Read(fd, part)
+	}
+	return n, err
 }
 
 // end ends the relay.
@@ -342,5 +414,4 @@ func (r *inputRelay) end() {
 	r.pipe.SetWriteDeadline(time.Now())
 	<-r.done
 	r.stop.Close()
-	r.file.Close()
 }

@@ -24,12 +24,18 @@ const (
 // connectionFile is the file descriptor of the connection to the init process of the set, which runs on the host.
 const connectionFile = 3
 
-// guestFile returns the file descriptor of a file of a program in its wrapper.
-func guestFile(index int) int {
-	if index >= connectionFile {
-		index++
+// guestFile returns the file descriptor of a file of a program in its wrapper. runsc makes the user of the program the owner of
+// the standard files of the wrapper, so files of the host must not be among them. Only a terminal has to be there, so that
+// gVisor can use it as the terminal of the wrapper.
+func guestFile(index int, terminal bool) int {
+	switch {
+	case !terminal:
+		return connectionFile + 1 + index
+	case index >= connectionFile:
+		return index + 1
+	default:
+		return index
 	}
-	return index
 }
 
 func init() {
@@ -116,7 +122,7 @@ func runGuestProgram() error {
 	if _, err := conn.Receive(&request, 0); err != nil {
 		return err
 	}
-	files, err := takeFiles(standardFiles + request.Files)
+	files, err := takeFiles(standardFiles+request.Files, request.Terminal)
 	if err == nil && request.Terminal {
 		// So far, it is the controlling terminal of this process. Only a single session can have it.
 		err = unix.IoctlSetInt(int(files[0].Fd()), unix.TIOCNOTTY, 0)
@@ -133,12 +139,12 @@ func runGuestProgram() error {
 	return nil
 }
 
-// takeFiles returns the files for the program. This process does not use its standard files itself any more, so that they are
-// closed together with those of the program.
-func takeFiles(count int) ([]*os.File, error) {
+// takeFiles returns the files for the program. This process does not use its standard files itself any more, so that a terminal
+// is closed together with those of the program.
+func takeFiles(count int, terminal bool) ([]*os.File, error) {
 	files := make([]*os.File, count)
 	for i := range files {
-		files[i] = os.NewFile(uintptr(guestFile(i)), "inherited file")
+		files[i] = os.NewFile(uintptr(guestFile(i, terminal)), "inherited file")
 	}
 	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
@@ -146,8 +152,10 @@ func takeFiles(count int) ([]*os.File, error) {
 	}
 	defer null.Close()
 	for i := range standardFiles {
-		if files[i], err = duplicate(files[i]); err != nil {
-			return nil, err
+		if terminal {
+			if files[i], err = duplicate(files[i]); err != nil {
+				return nil, err
+			}
 		}
 		if err := unix.Dup3(int(null.Fd()), i, 0); err != nil {
 			return nil, os.NewSyscallError("dup3", err)

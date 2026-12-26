@@ -1006,11 +1006,19 @@ and `guest.go` compensate for this:
 | File | Difference on gVisor | Solution |
 |---|---|---|
 | Regular file | The program starts at the beginning instead of the current position, so it would overwrite what is already in the file | The program writes to a pipe, and the init process passes on the data. For the input, the wrapper sets the position and reports it at the end, so that the next program continues there |
-| Pipe, device | gVisor makes the file non-blocking for all processes that use it, which can then fail | The init process opens the file again |
-| Network connection | Not supported | The init process passes on the data |
+| Pipe, device | gVisor makes the file non-blocking for all processes that use it, which can then fail | The init process opens the file again. If it has no permission for this, it passes on the data |
+| Connection | When the program closes the file, gVisor ends the connection for all processes. It only supports Unix sockets | The init process passes on the data |
 | Any output | A program that writes although nobody reads any more does not get `SIGPIPE`, so `yes \| head` would not end | The program writes to a pipe on gVisor, and the wrapper passes on the data |
 
-The exit status arrives only after all output that the program has written.
+If the init process passes on the input, it only takes what the program reads. This is necessary for scripts that programs
+such as `ssh` and `socat` send to a shell, because the next command of the script is part of the same input. The init
+process therefore copies the input to a pipe without removing it (`MSG_PEEK`, `tee`), and removes a part only when the
+program has read it from the pipe.
+
+`runsc exec` makes the user of the program the owner of its own standard files. The files of the host are therefore passed
+in addition to them, and the wrapper gives them to the program as its standard files. The only exception is the terminal
+that the init process has created for the program. The exit status arrives only after all output that the program has
+written.
 
 **Terminal.** The init process creates the terminal, as for all other programs. It is the controlling terminal of
 `runsc exec`, which passes the signals for Ctrl+C or a new size on to gVisor. The wrapper gives it up in favor of the
