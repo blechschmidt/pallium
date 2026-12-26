@@ -45,6 +45,12 @@ type Mount struct {
 	// Original says that the source of a bind mount is that of the host, even if it is in /etc. Otherwise, it is the
 	// version of the set, which ReplaceFiles can replace, and changes to it are lost at the end.
 	Original bool
+	// Exact says that neither the source nor the target may contain a symbolic link. A program could have created one in order to
+	// get access to another file.
+	Exact bool
+	// ReadOnly keeps programs from changing the content of a bind mount, except for that of other mounts in it. Targets in it can
+	// still be created.
+	ReadOnly bool
 
 	// The following fields replace the mount by something similar. In both cases, Type is empty.
 
@@ -82,6 +88,8 @@ func validateMounts(mounts []Mount) error {
 		case i > 0 && filepath.Clean(m.Target) == "/":
 			return fmt.Errorf("cannot mount %s: only the first mount can replace the root directory", m)
 		case (m.Link || m.Deny) && (filepath.Clean(m.Target) == "/" || m.Type != "" || m.Link == m.Deny):
+			return fmt.Errorf("cannot mount %s: the fields contradict each other", m)
+		case m.ReadOnly && !m.isBind():
 			return fmt.Errorf("cannot mount %s: the fields contradict each other", m)
 		case m.Deny && !replacesRoot(mounts):
 			return fmt.Errorf("cannot mount %s: this requires a new root directory", m)
@@ -137,7 +145,12 @@ func (m *mounter) close() {
 func (m *mounter) open(original bool) (err error) {
 	for i, instruction := range m.mounts {
 		if instruction.isBind() && instruction.Original == original {
-			if m.sources[i], err = openPath(instruction.Source); err != nil {
+			if instruction.Exact {
+				m.sources[i], err = openTarget(instruction.Source, true, nil)
+			} else {
+				m.sources[i], err = openPath(instruction.Source)
+			}
+			if err != nil {
 				return fmt.Errorf("cannot mount %s: %w", instruction, err)
 			}
 		}
@@ -179,15 +192,37 @@ func (m *mounter) perform() (err error) {
 			return fmt.Errorf("cannot mount %s: %w", instruction, err)
 		}
 	}
+	for _, instruction := range mounts {
+		if instruction.ReadOnly {
+			if err := makeReadOnly(instruction); err != nil {
+				return fmt.Errorf("cannot make %s read-only: %w", instruction.Target, err)
+			}
+		}
+	}
 	return nil
+}
+
+// makeReadOnly changes a mount that exists. It keeps the other settings, some of which the kernel does not permit to remove.
+func makeReadOnly(m Mount) error {
+	target, err := openTarget(m.Target, m.Exact, nil)
+	if err != nil {
+		return err
+	}
+	defer target.Close()
+	var system unix.Statfs_t
+	if err := unix.Fstatfs(int(target.Fd()), &system); err != nil {
+		return os.NewSyscallError("fstatfs", err)
+	}
+	flags := uintptr(system.Flags) & (unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC) // These have the same values here.
+	return mount("", descriptorPath(target), "", unix.MS_REMOUNT|unix.MS_BIND|unix.MS_RDONLY|flags, "")
 }
 
 func (m *mounter) performSingle(instruction Mount, source *os.File) error {
 	switch {
 	case instruction.Link:
-		return createLink(instruction.Source, instruction.Target)
+		return createLink(instruction.Source, instruction.Target, instruction.Exact)
 	case instruction.Deny:
-		return deny(instruction.Target, m.denied)
+		return deny(instruction, m.denied)
 	case instruction.SkipMissing:
 		err := mountAt(instruction, source, instruction.Target)
 		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
@@ -203,7 +238,7 @@ func (m *mounter) performSingle(instruction Mount, source *os.File) error {
 		}
 		directory = info.IsDir()
 	}
-	target, err := createTarget(instruction.Target, directory)
+	target, err := createTarget(instruction.Target, directory, instruction.Exact)
 	if err != nil {
 		return err
 	}
@@ -251,8 +286,8 @@ func createDenied(directory string) (*os.File, error) {
 }
 
 // deny covers a file or directory, if it exists. Programs that run as root can open the replacement, but it is empty.
-func deny(path string, replacement *os.File) error {
-	target, err := openTarget(path, nil)
+func deny(m Mount, replacement *os.File) error {
+	target, err := openTarget(m.Target, m.Exact, nil)
 	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
 		return nil
 	}
@@ -315,62 +350,89 @@ func replaceRoot(m Mount, source *os.File) (detach func() error, err error) {
 
 // separate replaces a directory, see [Namespace.Separate].
 func separate(directory string, without []string) error {
-	err := mirror(directory, createdMode, func(entry fs.DirEntry) bool {
-		return !entry.Type().IsRegular() && !slices.Contains(without, entry.Name())
-	})
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	original, err := openPath(directory)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err == nil {
+		defer original.Close()
+		var replacement *os.File
+		replacement, err = mirror(original, createdMode, func(entry fs.DirEntry) bool {
+			return !entry.Type().IsRegular() && !slices.Contains(without, entry.Name())
+		})
+		replacement.Close() // allows nil
+	}
+	if err != nil {
 		return fmt.Errorf("cannot separate %s from that of the host: %w", directory, err)
 	}
 	return nil
 }
 
-// mirror covers a directory with a new one that contains the same entries, or only some of them. What programs create in it
-// is not visible for the host.
-func mirror(directory string, mode fs.FileMode, include func(fs.DirEntry) bool) error {
-	original, err := openPath(directory)
+// mirror covers a directory with a new one that contains the same entries, or only some of them, and returns the new one. What
+// programs create in it is not visible for the host.
+func mirror(original *os.File, mode uint32, include func(fs.DirEntry) bool) (_ *os.File, err error) {
+	path, err := os.Readlink(descriptorPath(original))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer original.Close()
 	entries, err := os.ReadDir(descriptorPath(original))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	options := "mode=" + strconv.FormatInt(int64(mode.Perm()), 8)
-	if err := mount("tmpfs", directory, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, options); err != nil {
-		return err
+	options := "mode=" + strconv.FormatUint(uint64(mode), 8)
+	if err := mount("tmpfs", descriptorPath(original), "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, options); err != nil {
+		return nil, err
 	}
+	replacement, err := openTarget(path, true, nil) // From now on, the path leads there.
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			replacement.Close()
+		}
+	}()
 	for _, entry := range entries {
-		if !include(entry) {
-			continue
-		}
-		target := filepath.Join(directory, entry.Name())
-		err := adopt(filepath.Join(descriptorPath(original), entry.Name()), target, entry.Type())
-		if errors.Is(err, fs.ErrNotExist) {
-			err = os.Remove(target) // The original has disappeared in the meantime.
-		}
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
+		if include(entry) {
+			if err := adopt(original, replacement, entry.Name()); err != nil {
+				return nil, err
+			}
 		}
 	}
-	return nil
+	return replacement, nil
 }
 
-// adopt makes a file of the given type appear at a second place. A symbolic link leads to the same path there.
-func adopt(source, path string, kind fs.FileMode) error {
-	if kind&fs.ModeSymlink != 0 {
-		destination, err := os.Readlink(source)
-		if err != nil {
-			return err
-		}
-		return os.Symlink(destination, path)
+// adopt makes an entry of a directory appear in another one, unless it has disappeared in the meantime. A symbolic link leads to
+// the same path there.
+func adopt(from, to *os.File, name string) error {
+	source, err := openEntry(from, name)
+	if err == unix.ENOENT {
+		return nil
 	}
-	target, err := createTarget(path, kind.IsDir())
+	if err != nil {
+		return &fs.PathError{Op: "open", Path: name, Err: err}
+	}
+	defer source.Close()
+	text, isLink, err := readLink(source)
+	if err != nil {
+		return &fs.PathError{Op: "readlink", Path: name, Err: err}
+	}
+	if isLink {
+		return os.NewSyscallError("symlinkat", unix.Symlinkat(text, int(to.Fd()), name))
+	}
+	info, err := source.Stat()
 	if err != nil {
 		return err
 	}
+	if err := createAs(0, 0, to, createEntry(name, info.IsDir())); err != nil {
+		return &fs.PathError{Op: "create", Path: name, Err: err}
+	}
+	target, err := openEntry(to, name)
+	if err != nil {
+		return &fs.PathError{Op: "open", Path: name, Err: err}
+	}
 	defer target.Close()
-	return mount(source, descriptorPath(target), "", unix.MS_BIND|unix.MS_REC, "")
+	return mount(descriptorPath(source), descriptorPath(target), "", unix.MS_BIND|unix.MS_REC, "")
 }
 
 // mountProc mounts /proc for the current PID namespace.

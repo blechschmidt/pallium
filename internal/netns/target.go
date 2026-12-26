@@ -2,6 +2,7 @@ package netns
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -9,50 +10,125 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
 // maxLinks is the maximum number of symbolic links on the way to a target. It is the same as that of the kernel.
 const maxLinks = 40
 
 // createTarget opens the place of a mount. If necessary, it creates the directories on the way and, at the end, another
-// directory or an empty file.
-func createTarget(path string, directory bool) (*os.File, error) {
-	return openTarget(path, func(parent *os.File, name string, last bool) error {
-		if directory || !last {
-			if err := unix.Mkdirat(int(parent.Fd()), name, createdMode); err != nil {
-				return err
-			}
-			// The umask comes from the user who has started the session, but other users can need the directory, too.
-			return unix.Fchmodat(int(parent.Fd()), name, createdMode, 0)
-		}
-		fd, err := unix.Openat(int(parent.Fd()), name, unix.O_CREAT|unix.O_EXCL|unix.O_RDONLY|unix.O_CLOEXEC, 0o644)
-		if err != nil {
-			return err
-		}
-		return unix.Close(fd)
+// directory or an empty file. For exact, see [Mount.Exact].
+func createTarget(path string, directory, exact bool) (*os.File, error) {
+	return openTarget(path, exact, func(name string, last bool) func(parent int) error {
+		return createEntry(name, directory || !last)
 	})
 }
 
-// createLink creates a symbolic link and the directories on the way to it.
-func createLink(text, path string) error {
-	parent, err := createTarget(filepath.Dir(path), true)
+// createEntry returns a function that creates a directory or an empty file.
+func createEntry(name string, directory bool) func(parent int) error {
+	return func(parent int) error {
+		if directory {
+			return unix.Mkdirat(parent, name, createdMode)
+		}
+		file, err := unix.Openat(parent, name, unix.O_CREAT|unix.O_EXCL|unix.O_RDONLY|unix.O_CLOEXEC, 0o644)
+		if err != nil {
+			return err
+		}
+		return unix.Close(file)
+	}
+}
+
+// createIn calls a function that creates something in a directory. If this is not permitted, a new directory with the same entries
+// takes its place. The result is the directory that is there afterwards, even if there is an error.
+func createIn(directory *os.File, create func(parent int) error) (*os.File, error) {
+	// The user to whom the directory belongs can change it at any time. Root therefore has no more permissions than this user
+	// meanwhile, and the new file belongs to them.
+	owner, err := status(directory)
+	if err != nil {
+		return directory, err
+	}
+	err = createAs(owner.Uid, owner.Gid, directory, create)
+	if !isForbidden(err) {
+		return directory, err
+	}
+	if path, pathErr := os.Readlink(descriptorPath(directory)); pathErr != nil || path == "/" {
+		return directory, err
+	}
+	// Programs do not lose anything if a new directory takes the place of one in which nothing can be created, because they do not
+	// have more permissions than this process.
+	replacement, err := substitute(directory)
+	if err != nil {
+		return directory, err
+	}
+	directory.Close()
+	return replacement, createAs(0, 0, replacement, create)
+}
+
+// createAs calls a function that creates something in a directory with the permissions of a user. For root, these are those of this
+// process.
+func createAs(uid, gid uint32, directory *os.File, create func(parent int) error) error {
+	return sysutil.OnNewThread(func() error {
+		// The umask comes from the user who has started the session, but other users can need the file, too.
+		if err := unix.Unshare(unix.CLONE_FS); err != nil {
+			return err
+		}
+		unix.Umask(0)
+		if uid != 0 { // In a user namespace, this has no effect, because the user does not exist there.
+			unix.Setfsgid(int(gid))
+			unix.Setfsuid(int(uid))
+		}
+		return create(int(directory.Fd()))
+	})
+}
+
+func status(file *os.File) (unix.Stat_t, error) {
+	var status unix.Stat_t
+	err := unix.Fstat(int(file.Fd()), &status)
+	return status, os.NewSyscallError("fstat", err)
+}
+
+// createLink creates a symbolic link and the directories on the way to it. It is no error if the same link already exists.
+func createLink(text, path string, exact bool) error {
+	parent, err := createTarget(filepath.Dir(path), true, exact)
 	if err != nil {
 		return err
 	}
+	name := filepath.Base(path)
+	parent, err = createIn(parent, func(fd int) error { return unix.Symlinkat(text, fd, name) })
 	defer parent.Close()
-	if err := unix.Symlinkat(text, int(parent.Fd()), filepath.Base(path)); err != nil {
+	if err == unix.EEXIST && linkIn(parent, name) == text {
+		return nil
+	}
+	if err != nil {
 		return &os.LinkError{Op: "symlink", Old: text, New: path, Err: err}
 	}
 	return nil
 }
 
-// openTarget opens a file or directory as a location in the file system. It calls the given function for everything on
-// the way that does not exist, unless the function is nil.
+// linkIn returns the text of a symbolic link in a directory, or an empty string if there is none.
+func linkIn(directory *os.File, name string) string {
+	entry, err := openEntry(directory, name)
+	if err != nil {
+		return ""
+	}
+	defer entry.Close()
+	text, _, _ := readLink(entry)
+	return text
+}
+
+// isForbidden says whether an error means that this process cannot create anything in a directory.
+func isForbidden(err error) bool {
+	return errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.EROFS)
+}
+
+// openTarget opens a file or directory as a location in the file system. For everything on the way that does not exist, it calls
+// the result of the given function, unless this function is nil. If the path must be exact, a symbolic link is an error.
 //
 // In contrast to the kernel, it does not follow the symbolic links in /proc. Those in /proc/self/fd could lead out of the
 // root directory, because this process has opened files of the host. A program of a former session can have prepared a path
 // to them in a directory that it could change, such as the home directory of a virtual user.
-func openTarget(path string, create func(parent *os.File, name string, last bool) error) (_ *os.File, err error) {
+func openTarget(path string, exact bool, create func(name string, last bool) func(parent int) error) (_ *os.File, err error) {
 	directory, err := openPath("/")
 	if err != nil {
 		return nil, err
@@ -84,15 +160,7 @@ func openTarget(path string, create func(parent *os.File, name string, last bool
 		}
 		next, openErr := openEntry(directory, name)
 		if openErr == unix.ENOENT && create != nil {
-			openErr = create(directory, name, len(names) == 0)
-			if where != "/" && slices.Contains([]error{unix.EACCES, unix.EPERM, unix.EROFS}, openErr) {
-				// Programs do not lose anything if a new directory takes the place of one in which nothing can be created, because they
-				// do not have more permissions than this process.
-				if err := errors.Join(substitute(directory, where), move(where)); err != nil {
-					return nil, err
-				}
-				openErr = create(directory, name, len(names) == 0)
-			}
+			directory, openErr = createIn(directory, create(name, len(names) == 0))
 			if openErr == nil {
 				next, openErr = openEntry(directory, name)
 			}
@@ -111,6 +179,9 @@ func openTarget(path string, create func(parent *os.File, name string, last bool
 			continue
 		}
 		next.Close()
+		if exact {
+			return nil, fmt.Errorf("%s is a symbolic link, which a program could have created. Use the path to which it leads", filepath.Join(where, name))
+		}
 		if links++; links > maxLinks {
 			return nil, unix.ELOOP
 		}
@@ -156,11 +227,22 @@ func readLink(file *os.File) (text string, isLink bool, err error) {
 	return string(buffer[:max(n, 0)]), true, err
 }
 
-// substitute covers a directory with a new one that contains the same entries.
-func substitute(directory *os.File, path string) error {
-	info, err := directory.Stat()
+// substitute covers a directory with a new one that contains the same entries and has the same owner and permissions. It returns
+// the new one.
+func substitute(directory *os.File) (*os.File, error) {
+	original, err := status(directory)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return mirror(path, info.Mode(), func(fs.DirEntry) bool { return true })
+	replacement, err := mirror(directory, original.Mode&^unix.S_IFMT, func(fs.DirEntry) bool { return true })
+	if err != nil {
+		return nil, err
+	}
+	// In a user namespace, most of the users do not exist. Then, this is an error, and nothing changes.
+	err = unix.Fchownat(int(replacement.Fd()), "", int(original.Uid), int(original.Gid), unix.AT_EMPTY_PATH)
+	if err != nil && err != unix.EINVAL {
+		replacement.Close()
+		return nil, os.NewSyscallError("fchownat", err)
+	}
+	return replacement, nil
 }

@@ -896,11 +896,20 @@ the runtime directory remains hidden at the target, too. Two kinds are not mount
   exist, there is nothing to do.
 
 `openTarget` finds the place of a mount and creates what does not exist on the way to it, also in directories of the host
-if nothing is mounted there. If the init process is not allowed to do so, for example in `/usr`, it mounts a new directory
-with the same entries on this one (`substitute`) and creates the rest in there. The function follows symbolic links
-itself, because the init process has files of the host open. A program could have prepared a link to `/proc/self/fd` in a
-previous session, for example in the home directory of a virtual user, and the mount would otherwise be somewhere on the
-host.
+if nothing is mounted there. In a directory of another user, it only has the permissions of this user, and the new files
+belong to them. If it is not allowed to create anything, for example in `/usr`, it mounts a new directory with the same
+entries on this one (`substitute`) and creates the rest in there.
+
+Programs of an earlier session can have changed the files in some directories, for example in the home directory of a
+virtual user, and programs of another session can change them at the same time. A mount must not end up elsewhere because
+of this:
+
+- Everything is opened and created relative to the file descriptor of its directory.
+- `openTarget` follows symbolic links itself, but not those in `/proc`. They could lead to the files of the host that the
+  init process has open.
+- With `Mount.Exact`, a symbolic link in the source or the target is an error.
+
+A bind mount with `Mount.ReadOnly` becomes read-only only after all other mounts, because their targets can be in it.
 
 A new file system for the root directory needs an additional step, because it does not take effect for processes that
 are already running. The init process mounts it elsewhere and then exchanges it for the old one with `pivot_root`. The

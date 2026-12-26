@@ -484,6 +484,36 @@ func testSubstitute(t *testing.T) {
 	if after := describeTree(t, parent); after != before {
 		t.Errorf("%s has changed on the host", parent)
 	}
+	if privileged() {
+		testDirectoryOfUser(t)
+	}
+}
+
+// testDirectoryOfUser mounts something in directories of another user. Root does not use its privileges there.
+func testDirectoryOfUser(t *testing.T) {
+	directory, user := t.TempDir(), tester(t)
+	writeFile(t, directory+"/source", "content")
+	writeFile(t, directory+"/closed/sub/file", "own")
+	if err := errors.Join(os.Symlink("sub/file", directory+"/closed/link"), os.Mkdir(directory+"/open", 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	for name, mode := range map[string]fs.FileMode{"open": 0o750, "closed": 0o511} {
+		if err := errors.Join(os.Chown(directory+"/"+name, user.UID, user.GID), os.Chmod(directory+"/"+name, mode)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := describeTree(t, directory+"/closed")
+	set := createSet(t, netns.Config{Mounts: []netns.Mount{
+		{Source: directory + "/source", Target: directory + "/open/a/file", Exact: true}, {Source: directory + "/source", Target: directory + "/closed/b/file", Exact: true},
+	}})
+	expectOutput(t, set.Start, "cd "+directory+"; cat open/a/file closed/b/file closed/link; stat --format ' %u %g %a' open open/a closed; ls -A closed",
+		fmt.Sprintf("contentcontentown %d %d 750\n %[1]d %d 755\n %[1]d %[2]d 511\nb\nlink\nsub", user.UID, user.GID))
+	if owner := ownerOfFile(t, directory+"/open/a/file"); owner != user.UID {
+		t.Errorf("the new file belongs to the user %d", owner)
+	}
+	if after := describeTree(t, directory+"/closed"); after != before {
+		t.Errorf("a directory that the user cannot change has changed from\n%s\nto\n%s", before, after)
+	}
 }
 
 // modeOf returns the permissions of a file as an octal number.
@@ -632,6 +662,13 @@ func testLaterFiles(t *testing.T) {
 		},
 		"denied":   {mounts: []netns.Mount{{Source: "/etc", Target: "/etc"}, {Target: "/etc/resolv.conf", Deny: true}}},
 		"excluded": {otherwise: "missing"},
+		"read-only": {
+			mounts: []netns.Mount{
+				{Source: "/etc", Target: "/etc", Exact: true, ReadOnly: true}, {Source: directory + "/own", Target: "/etc/pallium-test/file", Exact: true},
+				{Target: "/etc/ssl", Type: "tmpfs", Exact: true},
+			},
+			see: []string{"/etc/resolv.conf"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			set := createSet(t, netns.Config{EtcDir: t.TempDir(), Files: file("first"), Mounts: append(common[:len(common):len(common)], test.mounts...)})
@@ -649,6 +686,10 @@ func testLaterFiles(t *testing.T) {
 					content = test.otherwise
 				}
 				expectOutput(t, set.Start, script, strings.TrimSpace(strings.Repeat(content+"\n", len(test.see))))
+			}
+			if name == "read-only" { // This does not affect the mounts in the directory.
+				expectOutput(t, set.Start, `for path in /etc/new /etc/hosts /etc/pallium-test/new /etc/ssl/new; do (echo x > $path) 2>&1 | sed 's/.*: //'; done
+					rm /etc/hosts 2>&1 | sed 's/.*: //'; cat /etc/pallium-test/file /etc/ssl/new`, strings.Repeat("Read-only file system\n", 4)+"own\nx")
 			}
 		})
 	}

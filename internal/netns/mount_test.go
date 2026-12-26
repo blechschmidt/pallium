@@ -59,6 +59,9 @@ func TestValidateMounts(t *testing.T) {
 			wantErr: "cannot mount a link to /a at /: the fields contradict each other"},
 		{mounts: []Mount{root, {Source: "/a", Target: "/b", Type: "tmpfs", Link: true}},
 			wantErr: "cannot mount a link to /a at /b: the fields contradict each other"},
+		{mounts: []Mount{{Source: "/a", Target: "/b", ReadOnly: true, Exact: true}}},
+		{mounts: []Mount{{Type: "tmpfs", Target: "/b", ReadOnly: true}},
+			wantErr: "cannot mount tmpfs file system at /b: the fields contradict each other"},
 	} {
 		err := validateMounts(test.mounts)
 		if (err == nil) != (test.wantErr == "") || err != nil && err.Error() != test.wantErr {
@@ -72,6 +75,7 @@ func TestEncodeMounts(t *testing.T) {
 		{Source: "/a\xff", Target: "/b\xfe", Options: map[string]string{}},
 		{Type: "tmpfs", Target: "/tmp", Flags: unix.MS_NOSUID, Options: map[string]string{"size": "1m", "ro": "", "x": "\xff"}},
 		{Source: "/a", Target: "/b", Options: map[string]string{}, SkipMissing: true, Original: true},
+		{Source: "/a", Target: "/b", Options: map[string]string{}, Exact: true, ReadOnly: true},
 		{Source: "a", Target: "/b", Options: map[string]string{}, Link: true},
 		{Target: "/b", Options: map[string]string{}, Deny: true},
 	}
@@ -92,7 +96,7 @@ func TestCreateTarget(t *testing.T) {
 	defer syscall.Umask(syscall.Umask(0o077)) // The permissions must not depend on it.
 	directory := t.TempDir()
 	create := func(path string, isDirectory bool) error {
-		file, err := createTarget(path, isDirectory)
+		file, err := createTarget(path, isDirectory, false)
 		if err != nil {
 			return err
 		}
@@ -149,14 +153,19 @@ func TestCreateTarget(t *testing.T) {
 
 func TestCreateLink(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "a/b/link")
-	if err := createLink("../c", path); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		if err := createLink("../c", path, true); err != nil {
+			t.Fatal(err)
+		}
+		if text, err := os.Readlink(path); err != nil || text != "../c" {
+			t.Errorf("the link leads to %q (%v)", text, err)
+		}
 	}
-	if text, err := os.Readlink(path); err != nil || text != "../c" {
-		t.Errorf("the link leads to %q (%v)", text, err)
+	if err := createLink("../d", path, true); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("got the error %v for another link that already exists", err)
 	}
-	if err := createLink("../d", path); !errors.Is(err, fs.ErrExist) {
-		t.Errorf("got the error %v for a link that already exists", err)
+	if err := createLink("../c", filepath.Dir(path), true); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("got the error %v for a link in place of a directory", err)
 	}
 }
 
@@ -180,7 +189,7 @@ func TestOpenTarget(t *testing.T) {
 		"descriptor": unix.ELOOP, "descriptor/new": unix.ELOOP, "indirect/new": unix.ELOOP, "root/tmp": unix.ELOOP, "cwd": unix.ELOOP,
 		"loop1": unix.ELOOP, "missing": unix.ENOENT, "missing/new": unix.ENOENT, "nothing": unix.ENOENT,
 	} {
-		file, err := openTarget(filepath.Join(directory, name), nil)
+		file, err := openTarget(filepath.Join(directory, name), false, nil)
 		if err == nil {
 			file.Close()
 		}
@@ -188,7 +197,7 @@ func TestOpenTarget(t *testing.T) {
 			t.Errorf("%s: got the error %v, want %v", name, err, want)
 		}
 		if want == unix.ELOOP {
-			if file, err := createTarget(filepath.Join(directory, name), true); !errors.Is(err, want) {
+			if file, err := createTarget(filepath.Join(directory, name), true, false); !errors.Is(err, want) {
 				file.Close()
 				t.Errorf("%s: got the error %v when creating it, want %v", name, err, want)
 			}
@@ -199,13 +208,109 @@ func TestOpenTarget(t *testing.T) {
 	}
 	// The file systems in /proc itself are no problem.
 	namespaces := fmt.Sprintf("/proc/%d/ns", os.Getpid())
-	file, err := openTarget("/proc/.."+namespaces, nil)
+	file, err := openTarget("/proc/.."+namespaces, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer file.Close()
 	if path, err := os.Readlink(descriptorPath(file)); err != nil || path != namespaces {
 		t.Errorf("got %s (%v), want %s", path, err, namespaces)
+	}
+}
+
+// TestExactPath checks that programs cannot lead pallium to another file with a symbolic link.
+func TestExactPath(t *testing.T) {
+	directory, host := t.TempDir(), t.TempDir()
+	for link, text := range map[string]string{"real/link": "file", "real/outside": host, "through": "real"} {
+		path := filepath.Join(directory, link)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.Symlink(text, path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(directory, "real/file"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, link := range map[string]string{
+		"real/file": "", "real": "", "real/link": "real/link", "real/outside/new": "real/outside", "through/file": "through", "through": "through",
+	} {
+		path := filepath.Join(directory, name)
+		want := fmt.Sprintf("open %s: %s is a symbolic link, which a program could have created. Use the path to which it leads", path, filepath.Join(directory, link))
+		check := func(what string, err error) {
+			t.Helper()
+			if (link != "" || err != nil) && (err == nil || !strings.HasSuffix(err.Error(), want)) {
+				t.Errorf("%s as %s: got the error %v", name, what, err)
+			}
+		}
+		file, err := openTarget(path, true, nil)
+		check("an existing file", err)
+		file.Close()
+		file, err = createTarget(path, name == "real", true)
+		check("a target", err)
+		file.Close()
+		mounter, err := newMounter([]Mount{{Source: path, Target: "/x", Exact: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check("a source", mounter.open(false))
+		mounter.close()
+		if err := createLink("x", path+"/new", true); link != "" {
+			check("the parent of a link", err)
+		}
+	}
+	if entries, err := os.ReadDir(host); err != nil || len(entries) > 0 {
+		t.Errorf("something was created outside: %v (%v)", entries, err)
+	}
+}
+
+// TestOwnerOfTarget checks that root does not use its privileges in the directory of another user, to whom new files belong.
+func TestOwnerOfTarget(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("only root can create files for others")
+	}
+	defer syscall.Umask(syscall.Umask(0o077))
+	const user, group = 12345, 12346
+	directory := t.TempDir()
+	for name, mode := range map[string]fs.FileMode{"own": 0o700, "forbidden": 0o500} {
+		path := filepath.Join(directory, name)
+		if err := errors.Join(os.Mkdir(path, mode), os.Chown(path, user, group)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(name string, wantUser, wantGroup uint32, wantMode fs.FileMode) {
+		t.Helper()
+		info, err := os.Lstat(filepath.Join(directory, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner := info.Sys().(*syscall.Stat_t)
+		if owner.Uid != wantUser || owner.Gid != wantGroup || info.Mode()&fs.ModeSymlink == 0 && info.Mode().Perm() != wantMode {
+			t.Errorf("%s: got the owner %d:%d and the mode %v", name, owner.Uid, owner.Gid, info.Mode())
+		}
+	}
+	for _, name := range []string{"own/a/b/file", "root/file"} {
+		file, err := createTarget(filepath.Join(directory, name), false, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file.Close()
+	}
+	if err := createLink("text", filepath.Join(directory, "own/a/link"), true); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"own/a", "own/a/b"} {
+		check(name, user, group, 0o755)
+	}
+	check("own/a/b/file", user, group, 0o644)
+	check("own/a/link", user, group, 0)
+	check("root", 0, 0, 0o755)
+	check("root/file", 0, 0, 0o644)
+	parent, err := openPath(filepath.Join(directory, "forbidden"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	if err := createAs(user, group, parent, createEntry("new", true)); err != unix.EACCES {
+		t.Errorf("got the error %v in a directory that its owner cannot change", err)
 	}
 }
 
