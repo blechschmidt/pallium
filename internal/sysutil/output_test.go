@@ -34,6 +34,7 @@ func TestOutput(t *testing.T) {
 		{"exactly the limit", strings.Repeat("a", hiddenLimit), strings.Repeat("a", hiddenLimit)},
 		{"long text", strings.Repeat("a", 3*hiddenLimit) + "end", strings.Repeat("a", hiddenLimit-3) + "end"},
 		{"invalid character", "a\xffb", "a\uFFFDb"},
+		{"control characters", "\x1b[31mred\x07\r\nnext\tä\u009b", "[31mred\nnext\tä"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			output, file := startOutput(t, test.text)

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"golang.org/x/sys/unix"
 )
@@ -174,9 +175,15 @@ func describe(problem, output string) error {
 	return errors.New(problem)
 }
 
-// clean makes a part of the output suitable for an error message.
+// clean makes a part of the output suitable for an error message. It can contain text from a server, for example, which must
+// not control the terminal of the user.
 func clean(output []byte) string {
-	return strings.TrimSpace(strings.ToValidUTF8(string(output), "\uFFFD"))
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(string(output), "\uFFFD")))
 }
 
 // Program is a program in the background that only ends if something is wrong or because it has to.
