@@ -370,7 +370,9 @@ object `sandbox` changes this:
 
 A session with one of the properties `virtuser`, `paths`, `user`, `gvisor` or `unpriv_user_ns` is a sandbox. In a
 sandbox, no program can gain privileges. For example, `sudo` and `su` do not work there, not even in a shell that
-`pallium shell --root` has opened.
+`pallium shell --root` has opened. Programs also cannot use the keys that the kernel stores for you, for example those of
+Kerberos. They only see the names of these keys in `/proc/keys`, unless you add this file to the
+[`blacklist`](#file-system).
 
 The programs get the environment variables of the shell in which you start pallium. If one of them contains a secret,
 such as a password or an access token, remove it before you start a program that you do not trust, for example with

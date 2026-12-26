@@ -36,6 +36,9 @@ type Config struct {
 type Restrictions struct {
 	// NoNewPrivileges keeps programs from getting more privileges than they have, for example through sudo.
 	NoNewPrivileges bool
+	// DisableKeyrings keeps programs from using the keyrings of the kernel. These do not belong to any namespace: programs can
+	// read the keys of the user of the host who has the same ID, and those in the session keyring, which they inherit.
+	DisableKeyrings bool
 	// DisableUserNamespaces keeps programs from creating and joining namespaces. It includes NoNewPrivileges.
 	DisableUserNamespaces bool
 }

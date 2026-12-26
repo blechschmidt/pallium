@@ -40,7 +40,10 @@ func init() {
 			return 1
 		}
 		discardSignals()
-		s := newServer(false, Restrictions{DisableUserNamespaces: slices.Contains(args, "restricted")})
+		s := newServer(false, Restrictions{
+			DisableUserNamespaces: slices.Contains(args, "restricted"), DisableKeyrings: slices.Contains(args, "without keyrings"),
+			NoNewPrivileges: slices.Contains(args, "without keyrings"),
+		})
 		if slices.Contains(args, "guest") {
 			if err := useWrappers(s); err != nil {
 				fmt.Fprintln(os.Stderr, err)

@@ -397,6 +397,8 @@ func (g *guestKernel) start(request programRequest, files []*os.File) (_ *starte
 		Files: len(files) - standardFiles, Terminal: request.Terminal != nil,
 	}
 	message.Program.Terminal = nil
+	// The keyrings of the host do not exist on gVisor.
+	message.Restrictions.DisableKeyrings = false
 	if request.Umask == nil { // The wrapper does not inherit that of this process.
 		umask, err := sysutil.Umask()
 		if err != nil {

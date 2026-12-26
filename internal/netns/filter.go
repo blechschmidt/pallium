@@ -10,16 +10,29 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// systemCalls contains the numbers of the system calls that can create or join a user namespace, for an architecture.
+// systemCalls contains the numbers of the system calls to which the filters apply, for an architecture.
 type systemCalls struct {
-	architecture, clone, clone3, setns, unshare uint32
+	architecture                  uint32
+	clone, clone3, setns, unshare uint32 // They can create or join a user namespace.
+	addKey, requestKey, keyctl    uint32 // They give access to the keyrings of the kernel.
 }
 
 var (
-	callsAMD64 = systemCalls{architecture: unix.AUDIT_ARCH_X86_64, clone: 56, clone3: 435, setns: 308, unshare: 272}
-	calls386   = systemCalls{architecture: unix.AUDIT_ARCH_I386, clone: 120, clone3: 435, setns: 346, unshare: 310}
-	callsARM64 = systemCalls{architecture: unix.AUDIT_ARCH_AARCH64, clone: 220, clone3: 435, setns: 268, unshare: 97}
-	callsARM   = systemCalls{architecture: unix.AUDIT_ARCH_ARM, clone: 120, clone3: 435, setns: 375, unshare: 337}
+	callsAMD64 = systemCalls{
+		architecture: unix.AUDIT_ARCH_X86_64, clone: 56, clone3: 435, setns: 308, unshare: 272, addKey: 248, requestKey: 249, keyctl: 250,
+	}
+	calls386 = systemCalls{
+		architecture: unix.AUDIT_ARCH_I386, clone: 120, clone3: 435, setns: 346, unshare: 310, addKey: 286, requestKey: 287, keyctl: 288,
+	}
+	callsARM64 = systemCalls{
+		architecture: unix.AUDIT_ARCH_AARCH64, clone: 220, clone3: 435, setns: 268, unshare: 97, addKey: 217, requestKey: 218, keyctl: 219,
+	}
+	callsARM = systemCalls{
+		architecture: unix.AUDIT_ARCH_ARM, clone: 120, clone3: 435, setns: 375, unshare: 337, addKey: 309, requestKey: 310, keyctl: 311,
+	}
+	// callsNative is for all other architectures. It applies to all programs there, so those for another variant of the
+	// architecture could have other numbers.
+	callsNative = systemCalls{addKey: unix.SYS_ADD_KEY, requestKey: unix.SYS_REQUEST_KEY, keyctl: unix.SYS_KEYCTL}
 )
 
 // filteredCalls contains the architectures for which there is a filter. The kernel can also run programs of the second one
@@ -38,7 +51,18 @@ const (
 	// newNamespaces contains all flags of unshare that create namespaces.
 	newNamespaces = unix.CLONE_NEWCGROUP | unix.CLONE_NEWIPC | unix.CLONE_NEWNET | unix.CLONE_NEWNS | unix.CLONE_NEWPID |
 		unix.CLONE_NEWTIME | unix.CLONE_NEWUSER | unix.CLONE_NEWUTS
+
+	permitCall = uint32(unix.SECCOMP_RET_ALLOW)
+	refuseCall = uint32(unix.SECCOMP_RET_ERRNO) | uint32(unix.EPERM)
+	// missingCall makes a system call seem to be missing, as in a kernel without this feature. Programs are prepared for this.
+	missingCall = uint32(unix.SECCOMP_RET_ERRNO) | uint32(unix.ENOSYS)
 )
+
+// filterRule contains the instructions that decide about a system call.
+type filterRule struct {
+	number uint32
+	action []bpf.Instruction
+}
 
 // CanDisableUserNamespaces says whether there is a filter for the current architecture, see [Restrictions].
 func CanDisableUserNamespaces() bool { return filteredCalls[runtime.GOARCH] != nil }
@@ -46,42 +70,51 @@ func CanDisableUserNamespaces() bool { return filteredCalls[runtime.GOARCH] != n
 // namespaceFilter returns a filter for system calls that makes the kernel refuse new user namespaces. In a user namespace, a
 // program has access to parts of the kernel that are only meant for root, and that have had many vulnerabilities.
 func namespaceFilter(architectures []systemCalls) ([]bpf.RawInstruction, error) {
-	const (
-		permit = uint32(unix.SECCOMP_RET_ALLOW)
-		refuse = uint32(unix.SECCOMP_RET_ERRNO) | uint32(unix.EPERM)
-		// Filters cannot see the arguments of clone3, because they are in the memory of the program. If the system call seems to
-		// be missing, as in an old kernel, programs use clone instead.
-		missing = uint32(unix.SECCOMP_RET_ERRNO) | uint32(unix.ENOSYS)
-	)
 	// ifFlags refuses the current system call if its first argument contains one of the flags.
 	ifFlags := func(flags uint32) []bpf.Instruction {
 		return []bpf.Instruction{
 			bpf.LoadAbsolute{Off: offsetFlags, Size: 4},
 			bpf.JumpIf{Cond: bpf.JumpBitsNotSet, Val: flags, SkipFalse: 1},
-			bpf.RetConstant{Val: permit},
-			bpf.RetConstant{Val: refuse},
+			bpf.RetConstant{Val: permitCall},
+			bpf.RetConstant{Val: refuseCall},
 		}
 	}
+	return buildFilter(architectures, func(calls systemCalls) []filterRule {
+		return []filterRule{
+			{calls.clone, ifFlags(unix.CLONE_NEWUSER)},
+			{calls.unshare, ifFlags(newNamespaces)},
+			{calls.setns, []bpf.Instruction{bpf.RetConstant{Val: refuseCall}}},
+			// Filters cannot see the arguments of clone3, because they are in the memory of the program. If the system call seems to
+			// be missing, programs use clone instead.
+			{calls.clone3, []bpf.Instruction{bpf.RetConstant{Val: missingCall}}},
+		}
+	})
+}
+
+// keyringFilter returns a filter for system calls that makes the keyrings of the kernel seem to be missing.
+func keyringFilter(architectures []systemCalls) ([]bpf.RawInstruction, error) {
+	missing := []bpf.Instruction{bpf.RetConstant{Val: missingCall}}
+	return buildFilter(architectures, func(calls systemCalls) []filterRule {
+		return []filterRule{{calls.addKey, missing}, {calls.requestKey, missing}, {calls.keyctl, missing}}
+	})
+}
+
+// buildFilter returns a filter that applies rules to the system calls of each architecture, and permits all others.
+func buildFilter(architectures []systemCalls, rules func(systemCalls) []filterRule) ([]bpf.RawInstruction, error) {
 	program := []bpf.Instruction{bpf.LoadAbsolute{Off: offsetArchitecture, Size: 4}}
 	for _, calls := range architectures {
 		block := []bpf.Instruction{bpf.LoadAbsolute{Off: offsetNumber, Size: 4}}
 		if calls.architecture == unix.AUDIT_ARCH_X86_64 {
 			block = append(block, bpf.ALUOpConstant{Op: bpf.ALUOpAnd, Val: ^uint32(x32Bit)})
 		}
-		for _, rule := range []struct {
-			number uint32
-			action []bpf.Instruction
-		}{
-			{calls.clone, ifFlags(unix.CLONE_NEWUSER)},
-			{calls.unshare, ifFlags(newNamespaces)},
-			{calls.setns, []bpf.Instruction{bpf.RetConstant{Val: refuse}}},
-			{calls.clone3, []bpf.Instruction{bpf.RetConstant{Val: missing}}},
-		} {
+		for _, rule := range rules(calls) {
 			block = append(block, bpf.JumpIf{Cond: bpf.JumpEqual, Val: rule.number, SkipFalse: uint8(len(rule.action))})
 			block = append(block, rule.action...)
 		}
-		block = append(block, bpf.RetConstant{Val: permit})
-		program = append(program, bpf.JumpIf{Cond: bpf.JumpEqual, Val: calls.architecture, SkipFalse: uint8(len(block))})
+		block = append(block, bpf.RetConstant{Val: permitCall})
+		if calls.architecture != 0 {
+			program = append(program, bpf.JumpIf{Cond: bpf.JumpEqual, Val: calls.architecture, SkipFalse: uint8(len(block))})
+		}
 		program = append(program, block...)
 	}
 	// The numbers of any other architecture are unknown, so its programs could evade the filter.
@@ -94,22 +127,47 @@ func disableUserNamespaces() error {
 	if !CanDisableUserNamespaces() {
 		return fmt.Errorf("it is not possible to disable user namespaces on the architecture %s", runtime.GOARCH)
 	}
-	instructions, err := namespaceFilter(filteredCalls[runtime.GOARCH])
-	if err != nil {
-		return err
-	}
-	filter := make([]unix.SockFilter, len(instructions))
-	for i, instruction := range instructions {
-		filter[i] = unix.SockFilter{Code: instruction.Op, Jt: instruction.Jt, Jf: instruction.Jf, K: instruction.K}
-	}
-	program := unix.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}
-	err = unix.Prctl(unix.PR_SET_SECCOMP, unix.SECCOMP_MODE_FILTER, uintptr(unsafe.Pointer(&program)), 0, 0)
-	runtime.KeepAlive(filter)
-	if errors.Is(err, unix.EINVAL) {
-		err = fmt.Errorf("%w. The kernel does not support filters for system calls", err)
+	filter, err := namespaceFilter(filteredCalls[runtime.GOARCH])
+	if err == nil {
+		err = applyFilter(filter)
 	}
 	if err != nil {
 		return fmt.Errorf("cannot disable user namespaces: %w", err)
 	}
 	return nil
+}
+
+// disableKeyrings keeps the calling thread, and the programs that it starts, from using the keyrings of the kernel. It cannot
+// be undone. The thread must be privileged, or not be able to get new privileges.
+//
+// The session keyring remains the same, because the kernel needs the keys in it for some file systems, for example if the
+// home directory is encrypted.
+func disableKeyrings() error {
+	architectures := filteredCalls[runtime.GOARCH]
+	if architectures == nil {
+		architectures = []systemCalls{callsNative}
+	}
+	filter, err := keyringFilter(architectures)
+	if err == nil {
+		err = applyFilter(filter)
+	}
+	if err != nil {
+		return fmt.Errorf("cannot disable the keyrings of the kernel: %w", err)
+	}
+	return nil
+}
+
+// applyFilter applies a filter to the calling thread, in addition to those that it already has.
+func applyFilter(instructions []bpf.RawInstruction) error {
+	filter := make([]unix.SockFilter, len(instructions))
+	for i, instruction := range instructions {
+		filter[i] = unix.SockFilter{Code: instruction.Op, Jt: instruction.Jt, Jf: instruction.Jf, K: instruction.K}
+	}
+	program := unix.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}
+	err := unix.Prctl(unix.PR_SET_SECCOMP, unix.SECCOMP_MODE_FILTER, uintptr(unsafe.Pointer(&program)), 0, 0)
+	runtime.KeepAlive(filter)
+	if errors.Is(err, unix.EINVAL) {
+		return fmt.Errorf("%w. The kernel does not support filters for system calls", err)
+	}
+	return err
 }

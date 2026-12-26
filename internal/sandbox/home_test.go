@@ -233,7 +233,7 @@ func TestNew(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := create(t, test.sandbox, "")
-			want := netns.Restrictions{NoNewPrivileges: true, DisableUserNamespaces: test.disableUserNamespaces}
+			want := netns.Restrictions{NoNewPrivileges: true, DisableKeyrings: true, DisableUserNamespaces: test.disableUserNamespaces}
 			if got.Mounts != nil || got.Restrictions != want {
 				t.Errorf("got %+v, want no mounts and %+v", got, want)
 			}
@@ -245,7 +245,7 @@ func TestNew(t *testing.T) {
 	t.Run("only paths", func(t *testing.T) {
 		got := create(t, config.Sandbox{Paths: &config.Paths{Mode: config.PathModeAppend}}, "")
 		if find(got.Mounts, "/") == nil || find(got.Mounts, "/usr") == nil || find(got.Mounts, "/home/jane") != nil || len(got.Files) != 1 ||
-			!got.Restrictions.NoNewPrivileges {
+			!got.Restrictions.NoNewPrivileges || !got.Restrictions.DisableKeyrings {
 			t.Errorf("got %+v", got)
 		}
 	})

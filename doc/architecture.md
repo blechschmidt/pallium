@@ -917,7 +917,8 @@ supervisor calls it before it creates the first set, so mistakes in a profile ha
 | Virtual user | A home directory of their own, and new versions of `/etc/passwd`, `/etc/group` and `/etc/hostname` |
 | Another user of the system | The identity of the programs, see [User and group IDs](#user-and-group-ids) |
 | No new privileges | `PR_SET_NO_NEW_PRIVS` for all programs of every sandbox, including those that run as root of the set |
-| No user namespaces | A filter for system calls |
+| No keys of the user | A filter for system calls, see below |
+| No user namespaces | Another filter for system calls |
 | Another kernel | The programs run on [gVisor](#gvisor) |
 
 **Rules for the file system.** `rules.go` creates a tree of all paths for which there is a rule. A rule is always at the
@@ -944,6 +945,15 @@ the filter in the thread that starts the program, because it would prevent the n
 is why it starts `pallium internal launch` in place of the program. This process installs the filter, reports success and
 becomes the program. If something fails, it reports the reason. Its environment is that of the program, but it does not
 use it. If another user has no access to the executable file of pallium, `reexec.Executable` provides a copy in memory.
+
+**Keyrings.** The kernel can store keys for a user, for example those of Kerberos. These keyrings do not belong to any
+namespace: programs with the same user ID can read the keys, and all programs inherit the session keyring. A filter
+therefore makes the system calls `add_key`, `request_key` and `keyctl` seem to be missing for all programs of a sandbox.
+On architectures that are not in the list, it only applies to the numbers of the native ones. pallium does not replace the
+session keyring, because the kernel needs the keys in it for some file systems, for example if the home directory is
+encrypted. gVisor does not give access to these keyrings, so programs on it need no filter. The names of the keys remain
+visible in `/proc/keys`. A mount on this file would keep programs from creating a sandbox of their own, because the kernel
+only permits a new `/proc` in a user namespace if nothing covers the existing one.
 
 **The environment** of a program is that of the user, apart from the variables that describe the user, and those that lead
 to their home directory (`Account.Environment`). Another user of the system also gets no `XDG_RUNTIME_DIR` and no address

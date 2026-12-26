@@ -11,10 +11,13 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/blechschmidt/pallium/internal/terminal"
 )
@@ -527,6 +530,51 @@ import threading; threading.Thread(target=print, args=("thread",)).start()`
 		expectText(t, inSandbox(t, `{"virtuser": "filtered", "unpriv_user_ns": false}`, "whoami; pwd; unshare --user true 2>&1 || true"),
 			"filtered\n/home/filtered\nunshare: unshare failed: Operation not permitted\n")
 	})
+}
+
+// TestKeyrings checks that programs in a sandbox cannot use the keys that the kernel stores for the user, for example those of
+// Kerberos. They do not belong to any namespace, and the programs have the same user ID, or inherit the access.
+func TestKeyrings(t *testing.T) {
+	// Only this thread, and the programs that it starts, use the new keyring. Because of the lock, the thread ends after the test.
+	runtime.LockOSThread()
+	if _, err := unix.KeyctlInt(unix.KEYCTL_JOIN_SESSION_KEYRING, 0, 0, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	for description, keyring := range map[string]int{"pallium-session": unix.KEY_SPEC_SESSION_KEYRING, "pallium-user": unix.KEY_SPEC_USER_KEYRING} {
+		key, err := unix.AddKey("user", description, []byte("secret"), keyring)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unix.KeyctlInt(unix.KEYCTL_UNLINK, key, keyring, 0, 0)
+	}
+	// This is how a program can get the keys. The numbers are those for amd64.
+	const script = `import ctypes, os
+libc = ctypes.CDLL(None, use_errno=True)
+def call(*arguments):
+    result = libc.syscall(*[ctypes.c_long(a) if isinstance(a, int) else a for a in arguments])
+    return result if result >= 0 else os.strerror(ctypes.get_errno())
+def find(keyring, name):
+    key, content = call(250, 10, keyring, b"user", name, 0), ctypes.create_string_buffer(100)
+    print(call(250, 11, key, content, 100, 0) and content.value.decode() if isinstance(key, int) else key)
+find(-3, b"pallium-session")
+for line in open("/proc/keys"):
+    if " _uid.%d" % os.getuid() in line:
+        call(250, 8, int(line.split()[0], 16), -2)
+find(-2, b"pallium-user")
+key = call(249, b"user", b"pallium-session", None, 0)
+print("found" if isinstance(key, int) else key)
+key = call(248, b"user", b"pallium-new", b"x", 1, -2)
+print("created" if isinstance(key, int) else key)`
+	expectText(t, inSandbox(t, "{}", "python3 -c '"+script+"'"), "secret\nsecret\nfound\ncreated\n")
+	sandboxes := []string{`{"virtuser": "$tmp"}`, `{"paths": {}}`, `{"unpriv_user_ns": false}`}
+	if os.Getuid() == 0 {
+		sandboxes = append(sandboxes, `{"user": "tester"}`, `{"user": "tester", "unpriv_user_ns": false}`)
+	}
+	for _, sandbox := range sandboxes {
+		t.Run(sandbox, func(t *testing.T) {
+			expectText(t, inSandbox(t, sandbox, "python3 -c '"+script+"'"), strings.Repeat("Function not implemented\n", 4))
+		})
+	}
 }
 
 // TestRealUser runs programs as another user of the system.

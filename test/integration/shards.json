@@ -38,13 +38,13 @@
   {
     "name": "sandbox-root",
     "description": "Virtual users, rules for the file system and other users, as root",
-    "tests": "^(TestDefaultIsolation|TestVirtualUser|TestPaths|TestUserNamespaceFilter|TestRealUser)$",
+    "tests": "^(TestDefaultIsolation|TestVirtualUser|TestPaths|TestUserNamespaceFilter|TestKeyrings|TestRealUser)$",
     "user": "root"
   },
   {
     "name": "sandbox-user",
     "description": "The same without root privileges, and ways out of the sandbox",
-    "tests": "^(TestDefaultIsolation|TestVirtualUser|TestPaths|TestUserNamespaceFilter|TestRealUser)$",
+    "tests": "^(TestDefaultIsolation|TestVirtualUser|TestPaths|TestUserNamespaceFilter|TestKeyrings|TestRealUser)$",
     "user": "tester"
   },
   {

@@ -173,8 +173,9 @@ func (s *Sandbox) Configure(c *netns.Config) {
 		}
 		c.Files[path] = file
 	}
+	restricts := Restricts(s.Config)
 	c.Restrictions = netns.Restrictions{
-		NoNewPrivileges: Restricts(s.Config), DisableUserNamespaces: s.Config.DisableUserNamespaces,
+		NoNewPrivileges: restricts, DisableKeyrings: restricts, DisableUserNamespaces: s.Config.DisableUserNamespaces,
 	}
 	c.GVisor = s.gvisor
 }

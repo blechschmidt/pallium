@@ -295,6 +295,11 @@ func (s *server) prepareThread(request programRequest) error {
 			return err
 		}
 	}
+	if s.restrictions.DisableKeyrings {
+		if err := disableKeyrings(); err != nil {
+			return err
+		}
+	}
 	if request.Umask != nil {
 		// By default, all threads share the umask and the working directory.
 		if err := unix.Unshare(unix.CLONE_FS); err != nil {

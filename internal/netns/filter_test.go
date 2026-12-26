@@ -14,77 +14,123 @@ import (
 	"github.com/blechschmidt/pallium/internal/reexec"
 )
 
-// TestNamespaceFilter runs the filter in a virtual machine, so that it covers all architectures.
+const (
+	permitted, killed = uint32(unix.SECCOMP_RET_ALLOW), uint32(unix.SECCOMP_RET_KILL_PROCESS)
+	refused           = unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)
+	missing           = unix.SECCOMP_RET_ERRNO | uint32(unix.ENOSYS)
+)
+
+// filterMachine runs a filter in a virtual machine, so that the tests cover all architectures.
+type filterMachine struct {
+	name    string
+	machine *bpf.VM
+}
+
+func newFilterMachine(
+	t *testing.T, name string, build func([]systemCalls) ([]bpf.RawInstruction, error), architectures []systemCalls,
+) filterMachine {
+	t.Helper()
+	instructions, err := build(architectures)
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, complete := bpf.Disassemble(instructions)
+	if !complete {
+		t.Fatal("the filter contains unknown instructions")
+	}
+	machine, err := bpf.NewVM(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filterMachine{name, machine}
+}
+
+func (m filterMachine) check(t *testing.T, architecture, number uint32, flags uint64, want uint32) {
+	t.Helper()
+	// The kernel uses the byte order of the system, but the virtual machine that of network packets.
+	data := make([]byte, 64)
+	binary.BigEndian.PutUint32(data[0:], number)
+	binary.BigEndian.PutUint32(data[4:], architecture)
+	binary.BigEndian.PutUint32(data[16:], uint32(flags))
+	binary.BigEndian.PutUint32(data[20:], uint32(flags>>32))
+	if got, err := m.machine.Run(data); err != nil || uint32(got) != want {
+		t.Errorf("%s: system call %d of the architecture %#x with the flags %#x: got %#x (%v), want %#x",
+			m.name, number, architecture, flags, got, err, want)
+	}
+}
+
 func TestNamespaceFilter(t *testing.T) {
-	const (
-		permit, kill = uint32(unix.SECCOMP_RET_ALLOW), uint32(unix.SECCOMP_RET_KILL_PROCESS)
-		refuse       = unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)
-		missing      = unix.SECCOMP_RET_ERRNO | uint32(unix.ENOSYS)
-		thread       = unix.CLONE_VM | unix.CLONE_FS | unix.CLONE_FILES | unix.CLONE_SIGHAND | unix.CLONE_THREAD
-	)
+	const thread = unix.CLONE_VM | unix.CLONE_FS | unix.CLONE_FILES | unix.CLONE_SIGHAND | unix.CLONE_THREAD
 	for name, architectures := range filteredCalls {
-		instructions, err := namespaceFilter(architectures)
-		if err != nil {
-			t.Fatal(err)
-		}
-		program, complete := bpf.Disassemble(instructions)
-		if !complete {
-			t.Fatal("the filter contains unknown instructions")
-		}
-		machine, err := bpf.NewVM(program)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// The kernel uses the byte order of the system, but the virtual machine that of network packets.
-		check := func(architecture, number uint32, flags uint64, want uint32) {
-			t.Helper()
-			data := make([]byte, 64)
-			binary.BigEndian.PutUint32(data[0:], number)
-			binary.BigEndian.PutUint32(data[4:], architecture)
-			binary.BigEndian.PutUint32(data[16:], uint32(flags))
-			binary.BigEndian.PutUint32(data[20:], uint32(flags>>32))
-			if got, err := machine.Run(data); err != nil || uint32(got) != want {
-				t.Errorf("%s: system call %d of the architecture %#x with the flags %#x: got %#x (%v), want %#x",
-					name, number, architecture, flags, got, err, want)
-			}
-		}
+		m := newFilterMachine(t, name, namespaceFilter, architectures)
 		if len(architectures) != 2 {
 			t.Errorf("%s: got %d architectures, want 2", name, len(architectures))
 		}
 		for _, calls := range architectures {
 			for number := range uint32(1024) {
 				if number != calls.clone && number != calls.clone3 && number != calls.setns && number != calls.unshare {
-					check(calls.architecture, number, ^uint64(0), permit)
+					m.check(t, calls.architecture, number, ^uint64(0), permitted)
 				}
 			}
 			for flags, want := range map[uint64]uint32{
-				0: permit, uint64(unix.SIGCHLD): permit, thread: permit, unix.CLONE_NEWNET: permit, unix.CLONE_NEWUSER: refuse,
-				unix.CLONE_NEWUSER | unix.CLONE_NEWPID | uint64(unix.SIGCHLD): refuse, 1<<32 | unix.CLONE_NEWUSER: refuse,
+				0: permitted, uint64(unix.SIGCHLD): permitted, thread: permitted, unix.CLONE_NEWNET: permitted, unix.CLONE_NEWUSER: refused,
+				unix.CLONE_NEWUSER | unix.CLONE_NEWPID | uint64(unix.SIGCHLD): refused, 1<<32 | unix.CLONE_NEWUSER: refused,
 			} {
-				check(calls.architecture, calls.clone, flags, want)
+				m.check(t, calls.architecture, calls.clone, flags, want)
 			}
 			for flags, want := range map[uint64]uint32{
-				0: permit, unix.CLONE_FS | unix.CLONE_FILES | unix.CLONE_SYSVSEM: permit, unix.CLONE_NEWUSER: refuse,
-				unix.CLONE_NEWNET: refuse, unix.CLONE_NEWTIME: refuse, unix.CLONE_FS | unix.CLONE_NEWNS: refuse,
+				0: permitted, unix.CLONE_FS | unix.CLONE_FILES | unix.CLONE_SYSVSEM: permitted, unix.CLONE_NEWUSER: refused,
+				unix.CLONE_NEWNET: refused, unix.CLONE_NEWTIME: refused, unix.CLONE_FS | unix.CLONE_NEWNS: refused,
 			} {
-				check(calls.architecture, calls.unshare, flags, want)
+				m.check(t, calls.architecture, calls.unshare, flags, want)
 			}
-			check(calls.architecture, calls.setns, 0, refuse)
-			check(calls.architecture, calls.clone3, 0, missing)
+			m.check(t, calls.architecture, calls.setns, 0, refused)
+			m.check(t, calls.architecture, calls.clone3, 0, missing)
 		}
-		check(unix.AUDIT_ARCH_S390X, 1, 0, kill)
-		check(0, 1, 0, kill)
+		m.check(t, unix.AUDIT_ARCH_S390X, 1, 0, killed)
+		m.check(t, 0, 1, 0, killed)
 	}
 	// Programs for x32 have the same architecture, but other numbers.
-	instructions, _ := namespaceFilter(filteredCalls["amd64"])
-	program, _ := bpf.Disassemble(instructions)
-	machine, err := bpf.NewVM(program)
-	if err != nil {
-		t.Fatal(err)
+	newFilterMachine(t, "x32", namespaceFilter, filteredCalls["amd64"]).check(t, unix.AUDIT_ARCH_X86_64, x32Bit|callsAMD64.setns, 0, refused)
+}
+
+func TestKeyringFilter(t *testing.T) {
+	for name, architectures := range filteredCalls {
+		m := newFilterMachine(t, name, keyringFilter, architectures)
+		for _, calls := range architectures {
+			for number := range uint32(1024) {
+				want := permitted
+				if number == calls.addKey || number == calls.requestKey || number == calls.keyctl {
+					want = missing
+				}
+				m.check(t, calls.architecture, number, ^uint64(0), want)
+			}
+		}
+		m.check(t, unix.AUDIT_ARCH_S390X, 1, 0, killed)
 	}
-	data := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, x32Bit|callsAMD64.setns), unix.AUDIT_ARCH_X86_64)
-	if got, err := machine.Run(data); err != nil || uint32(got) != refuse {
-		t.Errorf("x32: got %#x (%v), want %#x", got, err, refuse)
+	newFilterMachine(t, "x32", keyringFilter, filteredCalls["amd64"]).check(t, unix.AUDIT_ARCH_X86_64, x32Bit|callsAMD64.keyctl, 0, missing)
+	// On other architectures, there is no difference between the programs.
+	m := newFilterMachine(t, "native", keyringFilter, []systemCalls{callsNative})
+	for number, want := range map[uint32]uint32{
+		unix.SYS_KEYCTL: missing, unix.SYS_ADD_KEY: missing, unix.SYS_REQUEST_KEY: missing, unix.SYS_READ: permitted, unix.SYS_CLONE: permitted,
+	} {
+		m.check(t, unix.AUDIT_ARCH_RISCV64, number, 0, want)
+	}
+}
+
+// TestSystemCalls compares the numbers with those of the current architecture.
+func TestSystemCalls(t *testing.T) {
+	architectures := filteredCalls[runtime.GOARCH]
+	if architectures == nil {
+		t.Skip("there are no numbers for this architecture")
+	}
+	got := architectures[0]
+	want := systemCalls{
+		architecture: got.architecture, clone: unix.SYS_CLONE, clone3: unix.SYS_CLONE3, setns: unix.SYS_SETNS, unshare: unix.SYS_UNSHARE,
+		addKey: unix.SYS_ADD_KEY, requestKey: unix.SYS_REQUEST_KEY, keyctl: unix.SYS_KEYCTL,
+	}
+	if got != want {
+		t.Errorf("got the numbers %+v, want %+v", got, want)
 	}
 }
 
@@ -100,6 +146,15 @@ func init() {
 		fmt.Printf("unshare %s, share %q, setns %s, clone %s, clone3 %s\n",
 			result(unix.SYS_UNSHARE, unix.CLONE_NEWUSER), result(unix.SYS_UNSHARE, unix.CLONE_FS), result(unix.SYS_SETNS, 0, unix.CLONE_NEWUSER),
 			result(unix.SYS_CLONE, unix.CLONE_NEWUSER|uintptr(unix.SIGCHLD)), result(unix.SYS_CLONE3))
+		return 0
+	})
+	reexec.Register("test-keyring-calls", func([]string) int {
+		join, search := unix.KEYCTL_JOIN_SESSION_KEYRING, unix.KEYCTL_GET_KEYRING_ID
+		_, _, joined := unix.RawSyscall(unix.SYS_KEYCTL, uintptr(join), 0, 0)
+		_, _, searched := unix.RawSyscall(unix.SYS_KEYCTL, uintptr(search), ^uintptr(0), 1)
+		_, _, added := unix.RawSyscall(unix.SYS_ADD_KEY, 0, 0, 0)
+		_, _, requested := unix.RawSyscall(unix.SYS_REQUEST_KEY, 0, 0, 0)
+		fmt.Println(unix.ErrnoName(joined), unix.ErrnoName(searched), unix.ErrnoName(added), unix.ErrnoName(requested))
 		return 0
 	})
 }
@@ -118,5 +173,17 @@ func TestDisableUserNamespaces(t *testing.T) {
 	const script = `while read -r name value; do case "$name" in NoNewPrivs:|Seccomp:) echo $value;; esac; done </proc/$$/status`
 	if got, _ := run(t, n, Program{Args: []string{"sh", "-c", script}}); got != "1\n2\n" {
 		t.Errorf("got the settings %q, want 1 and 2", strings.Fields(got))
+	}
+}
+
+func TestDisableKeyrings(t *testing.T) {
+	n := startServer(t, "without keyrings")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := append([]string{executable}, reexec.Command("test-keyring-calls").Args[1:]...)
+	if got, status := run(t, n, Program{Args: args}); got != "ENOSYS ENOSYS ENOSYS ENOSYS\n" || status != 0 {
+		t.Errorf("got %q with the status %x, want ENOSYS four times", got, status)
 	}
 }
