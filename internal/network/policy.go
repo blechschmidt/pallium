@@ -21,7 +21,7 @@ const (
 	firstTable = 0x706c6d
 
 	// BypassMark marks the packets of a program that must not use a [Bridge]. Any mark has this effect. This one differs
-	// from that for packets that have to use it.
+	// from that for packets that have to use it. It is also the mark for [Link.KeepRoutes].
 	BypassMark = firstTable - 1
 )
 
@@ -95,19 +95,27 @@ func routeThrough(handle *netlink.Handle, incoming, outgoing string, versions []
 		if err := addRule(handle, version, rule); err != nil {
 			return err
 		}
-		routes, err := listRoutes(handle, version, unix.RT_TABLE_MAIN)
-		if err != nil {
+		if err := copyRoutes(handle, version, link, table); err != nil {
 			return err
-		}
-		for _, route := range routesThrough(routes, link.Attrs().Index) {
-			route.Table, route.Protocol = table, protocol
-			if err := handle.RouteAdd(&route); err != nil {
-				return fmt.Errorf("cannot copy the route to %s through the interface %s: %w", route.Dst, outgoing, err)
-			}
 		}
 		// Without this, packets could use another interface.
 		if err := addUnreachableRoute(handle, version, table); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// copyRoutes adds copies of the routes in the main table that lead through an interface to another table.
+func copyRoutes(handle *netlink.Handle, version Version, device netlink.Link, table int) error {
+	routes, err := listRoutes(handle, version, unix.RT_TABLE_MAIN)
+	if err != nil {
+		return err
+	}
+	for _, route := range routesThrough(routes, device.Attrs().Index) {
+		route.Table, route.Protocol = table, protocol
+		if err := handle.RouteAdd(&route); err != nil {
+			return fmt.Errorf("cannot copy the route to %s through the interface %s: %w", route.Dst, device.Attrs().Name, err)
 		}
 	}
 	return nil
@@ -145,6 +153,42 @@ func (e End) RouteFrom(incoming string, networks []netip.Prefix, restricted []Ve
 			}
 		}
 		return nil
+	})
+}
+
+// KeepRoutes makes some packets of the programs in the inner namespace leave through the link, even if there are other routes
+// later, such as those of a VPN: packets with [BypassMark], and packets to the given servers. It does not affect the packets
+// that the namespace forwards.
+func (l Link) KeepRoutes(servers ...netip.Addr) error {
+	return l.Inner.withLink(func(handle *netlink.Handle, link netlink.Link) error {
+		table, err := unusedTable(handle)
+		if err != nil {
+			return err
+		}
+		for _, version := range Versions() {
+			if err := copyRoutes(handle, version, link, table); err != nil {
+				return err
+			}
+			marked := netlink.NewRule()
+			marked.Mark = BypassMark
+			rules := []*netlink.Rule{marked}
+			for _, server := range servers {
+				if VersionOf(server) == version {
+					rule := netlink.NewRule()
+					rule.IifName, rule.Dst = loopback, ipNet(netip.PrefixFrom(server, server.BitLen()))
+					rules = append(rules, rule)
+				}
+			}
+			for _, rule := range rules {
+				rule.Table = table
+				if err := addRule(handle, version, rule); err != nil {
+					return err
+				}
+			}
+		}
+		// The answers have no mark. In its strict mode, the reverse path filter would discard those for which the other routes lead
+		// somewhere else.
+		return writeIfPresent("net/ipv4/conf/"+l.Inner.Name+"/rp_filter", "2")
 	})
 }
 

@@ -655,21 +655,23 @@ func TestQuietOpenVPNControl(t *testing.T) {
 
 func TestOpenVPNCommand(t *testing.T) {
 	common := []string{
-		"/usr/sbin/openvpn", "--script-security", "2", "--config", "a file.ovpn", "--management", "/a/socket", "unix",
+		"/usr/sbin/openvpn", "--script-security", "2", "--config", "a file.ovpn", "--mark", "7367788", "--management", "/a/socket", "unix",
 		"--management-client", "--management-hold", "--management-up-down", "--management-query-passwords",
 	}
 	withCredentials := append(slices.Clone(common), "--auth-user-pass")
 	for name, test := range map[string]struct {
 		username, password *string
+		permitsScript      bool
 		want               []string
 	}{
-		"without credentials": {nil, nil, common},
-		"username":            {new("jane"), nil, withCredentials},
-		"password":            {nil, new(""), withCredentials},
+		"without credentials": {nil, nil, false, common},
+		"username":            {new("jane"), nil, false, withCredentials},
+		"password":            {nil, new(""), false, withCredentials},
+		"script":              {nil, nil, true, append(slices.Clone(common), "--up", "/bin/sh -c :")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			hop := &hops.OpenVPN{Config: "a file.ovpn", Username: test.username, Password: test.password}
-			if got := openVPNCommand("/usr/sbin/openvpn", hop, "/a/socket"); !slices.Equal(got, test.want) {
+			if got := openVPNCommand("/usr/sbin/openvpn", hop, "/a/socket", test.permitsScript); !slices.Equal(got, test.want) {
 				t.Errorf("got %q, want %q", got, test.want)
 			}
 		})

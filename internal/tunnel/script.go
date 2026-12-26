@@ -50,6 +50,10 @@ func (c Config) startScript(ctx context.Context, hop *hops.Script, cleanup *sysu
 	if err := c.protectHost(ctx); err != nil {
 		return nil, err
 	}
+	// The programs that remain may have to find the server of a VPN again, although all routes lead to it.
+	if err := c.Uplink.Link.KeepRoutes(c.Uplink.DNS...); err != nil {
+		return nil, err
+	}
 	output, file, err := sysutil.NewOutput(c.output())
 	if err != nil {
 		return nil, err
@@ -156,14 +160,14 @@ func isSuspended(pid int) bool {
 var errNotSetUp = errors.New("there is no usable network interface")
 
 // awaitInterface waits until the network interface of a script can be used. The functions return its reach and the programs
-// that are still running. As long as there are any, the interface can appear after the end of the script. Its addresses and
-// routes then follow one after another, so the function waits until nothing changes any more.
+// that are still running. As long as there are any, the interface can appear after the end of the script, and its addresses and
+// routes follow one after another. The function then waits until nothing changes any more.
 func awaitInterface(
 	ctx context.Context, look func() (network.Reach, error), programs func() ([]int, error),
 ) (network.Reach, error) {
 	deadline := time.Now().Add(interfaceTimeout)
 	var last network.Reach
-	for isFirst := true; ; isFirst = false {
+	for {
 		running, err := programs() // before the look, because the last one can end after it has completed the interface
 		if err != nil {
 			return network.Reach{}, err
@@ -173,7 +177,7 @@ func awaitInterface(
 			return network.Reach{}, err
 		}
 		switch isUsable := len(reach.Versions) > 0; {
-		case isUsable && (isFirst || len(running) == 0 || reflect.DeepEqual(reach, last)):
+		case isUsable && (len(running) == 0 || reflect.DeepEqual(reach, last)):
 			return reach, nil
 		case !isUsable && (len(running) == 0 || time.Now().After(deadline)):
 			return network.Reach{}, errNotSetUp

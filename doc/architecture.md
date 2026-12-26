@@ -592,6 +592,11 @@ program ─────┼── next ── tun0 ═══ openvpn ── previ
   way to the server, so programs cannot reach anything else at its address.
 - **Networks:** When the tunnel is ready, pallium determines from its addresses and routes which IP versions it supports,
   and whether it leads to the internet.
+- **Way to the server:** The routes usually lead everything into the tunnel, including what the client itself sends. If the
+  connection is interrupted, many clients keep the interface with its routes. A query for the name of the server would then
+  go into a tunnel that does not work, so the client could never connect again. For this reason, the way over `previous` is
+  also in a second routing table. Routing rules make the programs of the set use it for packets to their DNS servers, and
+  for packets with a mark. The connections of `openvpn` have this mark, so that it can also change to another server.
 - **DNS servers of the host:** Many VPN clients start scripts that change the DNS servers of the system. The file
   `/etc/resolv.conf` only belongs to the set, but some of these scripts use a service of the host over D-Bus, or the
   program `resolvconf`. Neither is available in the set.
@@ -607,7 +612,9 @@ set, and that only root can access. `openvpn` connects to pallium, which only ac
 can use it. When pallium closes it, or does not exist any more, `openvpn` ends.
 
 - **Start:** `openvpn` waits until pallium tells it to begin. Then it reports its state and the variables that it has for
-  scripts. They contain the name of the interface and the DNS servers.
+  scripts. They contain the name of the interface and the DNS servers. Since version 2.7, some servers are only among them
+  if there is a script for new interfaces. pallium therefore sets one that does nothing, unless the configuration file
+  contains such a script itself or an option that would prevent its execution.
 - **Credentials:** `openvpn` asks for them, so they are neither in its arguments nor in a file. If they are missing in the
   profile, pallium asks the [user](#questions-to-the-user). The option `auth-retry` in the configuration file determines
   what `openvpn` does if they are wrong. pallium does not send the same wrong credentials again, because some servers lock
@@ -618,6 +625,9 @@ can use it. When pallium closes it, or does not exist any more, `openvpn` ends.
 - **Configuration file:** Some options do not work in a session, for example `daemon`, because pallium would not notice the
   end of the program. If the file contains any of them, `openvpn` sees a copy in which these lines are comments. The
   numbers of the lines in its messages remain correct.
+- **End:** `openvpn` gets the signal `SIGTERM` before pallium closes the connection. With the option
+  `explicit-exit-notify`, it tells the server that it ends, which takes a second or more. Otherwise, the server would
+  believe for some time that the client is still there, and could reject a new connection.
 
 #### PPP
 

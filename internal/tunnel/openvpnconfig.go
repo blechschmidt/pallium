@@ -67,6 +67,26 @@ func (s openVPNSetup) permits(option openVPNOption) bool {
 	return true
 }
 
+// permitsUpScript says whether openvpn can execute another script than those in a configuration file when it has created the
+// network interface. It would end if this failed.
+func permitsUpScript(content string) bool {
+	for option := range openVPNOptions(strings.SplitAfter(content, "\n")) {
+		switch option.words[0] {
+		case "up": // There can only be one.
+			return false
+		case "chroot": // It would not find the program.
+			return false
+		case "config": // The other file can contain any of these options.
+			return false
+		case "script-security":
+			if len(option.words) > 1 && (option.words[1] == "0" || option.words[1] == "1") {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // requiresUDP says whether a configuration file does not contain any connection over TCP.
 func requiresUDP(content string) bool {
 	for option := range openVPNOptions(strings.SplitAfter(content, "\n")) {

@@ -45,7 +45,8 @@ func TestAwaitInterface(t *testing.T) {
 		wantTime time.Duration
 	}{
 		"complete":                       {looks: []network.Reach{ip4}, programs: [][]int{nil}, want: ip4},
-		"complete, with a program":       {looks: []network.Reach{ip4, complete}, programs: [][]int{running}, want: ip4},
+		"complete, with a program":       {looks: []network.Reach{ip4}, programs: [][]int{running}, want: ip4, wantTime: settlingInterval},
+		"incomplete, with a program":     {looks: []network.Reach{ip4, both, complete}, programs: [][]int{running}, want: complete, wantTime: 3 * settlingInterval},
 		"no interface":                   {looks: []network.Reach{{}}, programs: [][]int{nil}, wantErr: errNotSetUp},
 		"in the background":              {looks: []network.Reach{{}, {}, ip4, both, complete}, programs: [][]int{running}, want: complete, wantTime: 5 * settlingInterval},
 		"end of the last program":        {looks: []network.Reach{{}, {}, both}, programs: [][]int{running, running, nil}, want: both, wantTime: 2 * settlingInterval},

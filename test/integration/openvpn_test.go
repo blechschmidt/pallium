@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -182,32 +183,7 @@ func testOpenVPN(t *testing.T, c palliumClient) {
 			}
 		}
 	})
-	t.Run("reconnection", func(t *testing.T) {
-		c := c
-		c.logLevel = "WARNING"
-		for name, options := range map[string]string{"new interface": "nobind", "same interface": "nobind\npersist-tun\npersist-key"} {
-			t.Run(name, func(t *testing.T) {
-				capture := c.lab.Capture(t)
-				hop := c.changedOpenVPNHop(t, server.UDP, "nobind", options).with("quiet", false)
-				s := c.start(t, chainOf(hop).String())
-				s.last(t).expectSeenAs(t, public4, server.IPv4)
-				process := s.program(t, 0, "openvpn")
-				kill(t, process, syscall.SIGUSR1)
-				s.waitForText(`The connection of openvpn is interrupted. openvpn tries to restore it. hop=0 reason="SIGUSR1"`)
-				eventually(t, func() error {
-					_, err := s.last(t).seenAs(public4, connectTimeout)
-					return err
-				})
-				s.last(t).expectSeenAs(t, public4, server.IPv4)
-				s.last(t).expectSeenAs(t, public6, server.IPv6)
-				if now := s.program(t, 0, "openvpn"); now != process {
-					t.Errorf("another process is running: %d instead of %d", now, process)
-				}
-				s.end()
-				capture.CheckLeaks(t, server.IPv4)
-			})
-		}
-	})
+	t.Run("reconnection", func(t *testing.T) { c.testOpenVPNReconnection(t) })
 
 	t.Run("second_hop", func(t *testing.T) {
 		socks := socksHop(c.lab, c.lab.SOCKS.IPv4)
@@ -295,6 +271,80 @@ func testOpenVPN(t *testing.T, c palliumClient) {
 		check.nothingRemains()
 	})
 	t.Run("end", func(t *testing.T) { c.testEnd(t, hop) })
+	t.Run("exit_notification", func(t *testing.T) {
+		// The server otherwise believes for two minutes that the client is still connected.
+		notifications := func() int {
+			directory := t.TempDir()
+			if err := c.lab.SaveLogs(directory); err != nil {
+				t.Fatal(err)
+			}
+			return strings.Count(readFile(t, directory+"/openvpn-udp.log"), "client-instance exiting")
+		}
+		before := notifications()
+		s := c.start(t, chainOf(c.changedOpenVPNHop(t, server.UDP, "nobind", "nobind\nexplicit-exit-notify 1")).String())
+		s.last(t).expectSeenAs(t, public4, server.IPv4)
+		s.end()
+		eventually(t, func() error {
+			if notifications() == before {
+				return errors.New("the server does not know that the client has ended")
+			}
+			return nil
+		})
+	})
+}
+
+// testOpenVPNReconnection interrupts the connection during a session.
+func (c palliumClient) testOpenVPNReconnection(t *testing.T) {
+	server := c.lab.OpenVPN
+	c.logLevel = "WARNING"
+	const remote, sameInterface = "remote 198.51.100.40 1194", "nobind\npersist-tun\npersist-key"
+	// interrupt makes openvpn connect again.
+	interrupt := func(t *testing.T, s clientSession) {
+		t.Helper()
+		kill(t, s.program(t, 0, "openvpn"), syscall.SIGUSR1)
+		s.waitForText(`The connection of openvpn is interrupted. openvpn tries to restore it. hop=0 reason="SIGUSR1"`)
+	}
+	expectConnection := func(t *testing.T, s clientSession) {
+		t.Helper()
+		eventually(t, func() error {
+			_, err := s.last(t).seenAs(public4, connectTimeout)
+			return err
+		})
+		s.last(t).expectSeenAs(t, public4, server.IPv4)
+		s.last(t).expectSeenAs(t, public6, server.IPv6)
+	}
+	for name, hop := range map[string]object{
+		"new interface":  c.changedOpenVPNHop(t, server.UDP),
+		"same interface": c.changedOpenVPNHop(t, server.UDP, "nobind", sameInterface),
+		// openvpn looks up the name again, although all routes lead into the tunnel that does not work any more.
+		"server name": c.changedOpenVPNHop(t, server.UDP, "nobind", sameInterface, remote, "remote openvpn.test 1194"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			capture := c.lab.Capture(t)
+			s := c.start(t, chainOf(hop.with("quiet", false)).String())
+			s.last(t).expectSeenAs(t, public4, server.IPv4)
+			process := s.program(t, 0, "openvpn")
+			interrupt(t, s)
+			expectConnection(t, s)
+			if now := s.program(t, 0, "openvpn"); now != process {
+				t.Errorf("another process is running: %d instead of %d", now, process)
+			}
+			s.end()
+			if name != "server name" { // The first server learns this name.
+				capture.CheckLeaks(t, server.IPv4)
+			}
+		})
+	}
+	t.Run("another server", func(t *testing.T) {
+		// There is no route to the second server except for that through the tunnel.
+		s := c.start(t, chainOf(c.changedOpenVPNHop(t, server.UDP, remote, remote+"\nremote 2001:db8:198::40 1194", "nobind",
+			sameInterface+"\nserver-poll-timeout 4\nhand-window 4\nconnect-retry 1").with("quiet", false)).String())
+		s.last(t).expectSeenAs(t, public4, server.IPv4)
+		c.shell(t, "ip route add blackhole 198.51.100.40")
+		defer c.shell(t, "ip route delete blackhole 198.51.100.40")
+		interrupt(t, s)
+		expectConnection(t, s)
+	})
 }
 
 // testOpenVPNQuestions enters the credentials for the server in the terminal in which pallium runs.

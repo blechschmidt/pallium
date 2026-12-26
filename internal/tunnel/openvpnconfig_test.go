@@ -50,6 +50,25 @@ func TestAdaptOpenVPN(t *testing.T) {
 	}
 }
 
+func TestPermitsUpScript(t *testing.T) {
+	for content, want := range map[string]bool{
+		"client\ndev tun\ndown /etc/openvpn/down.sh\nroute-up /etc/openvpn/up.sh\n": true,
+		"":                            true,
+		"script-security 2\n":         true,
+		"script-security 3 system\n":  true,
+		"# up a\n<ca>\nup a\n</ca>\n": true,
+		"up /etc/openvpn/up.sh\n":     false,
+		"--chroot /var/empty\n":       false,
+		"config other.conf\n":         false,
+		"script-security 1\n":         false,
+		"script-security 0\n":         false,
+	} {
+		if got := permitsUpScript(content); got != want {
+			t.Errorf("got %v for %q", got, content)
+		}
+	}
+}
+
 func TestRequiresUDP(t *testing.T) {
 	for content, want := range map[string]bool{
 		"remote a 1194\n":                                                   true,
