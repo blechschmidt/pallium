@@ -3,10 +3,12 @@ package sysutil
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 var (
@@ -55,21 +57,30 @@ func LookupTool(name string, replacements map[string]string) (string, error) {
 // bundle returns the directory with the programs that come with pallium, or an empty string if there is none. If pallium is
 // /usr/bin/pallium, this is /usr/lib/pallium.
 //
-// Nobody can use this to make pallium start another program. The owner of the parent directory, here /usr, could just as well
-// replace pallium itself. No other user must be able to create or change the directories, which would be possible if pallium
-// were in a subdirectory of /tmp, for example.
+// Nobody can use this to make pallium start another program. The directories must belong to root or to the owner of pallium,
+// who could just as well replace pallium itself, and no other user must be able to change them. Otherwise, this would be
+// possible if pallium were in a subdirectory of /tmp, for example.
 func bundle() string {
 	executable, err := ownExecutable()
 	if err != nil {
 		return ""
 	}
+	info, err := os.Stat(executable)
+	if err != nil {
+		return ""
+	}
+	owner := ownerOf(info)
 	directory := filepath.Dir(filepath.Dir(executable))
 	for _, next := range []string{"", "lib", "pallium"} {
 		directory = filepath.Join(directory, next)
 		const byOthers = 0o022
-		if info, err := os.Stat(directory); err != nil || !info.IsDir() || info.Mode()&byOthers != 0 {
+		info, err := os.Stat(directory)
+		if err != nil || !info.IsDir() || info.Mode()&byOthers != 0 || ownerOf(info) != 0 && ownerOf(info) != owner {
 			return ""
 		}
 	}
 	return directory
 }
+
+// ownerOf returns the ID of the user to whom a file belongs.
+func ownerOf(info fs.FileInfo) uint32 { return info.Sys().(*syscall.Stat_t).Uid }

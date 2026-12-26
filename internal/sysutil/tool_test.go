@@ -122,6 +122,26 @@ func TestLookupBundledTool(t *testing.T) {
 			expect(t, "runsc", "usr/lib/pallium/runsc")
 		}
 	})
+	t.Run("owner", func(t *testing.T) {
+		if os.Getuid() != 0 {
+			t.Skip("only root can change the owner of a file")
+		}
+		const other = 12345
+		chown := func(name string, uid int) {
+			t.Helper()
+			if err := os.Chown(filepath.Join(directory, name), uid, -1); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, name := range []string{"usr", "usr/lib", "usr/lib/pallium"} {
+			chown(name, other)
+			expect(t, "runsc", "path/runsc")
+			chown("usr/bin/pallium", other) // This user could also replace pallium.
+			expect(t, "runsc", "usr/lib/pallium/runsc")
+			chown("usr/bin/pallium", 0)
+			chown(name, 0)
+		}
+	})
 	t.Run("without a bundle", func(t *testing.T) {
 		executable = filepath.Join(directory, "path/pallium")
 		expect(t, "runsc", "path/runsc")
