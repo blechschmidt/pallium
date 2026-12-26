@@ -132,7 +132,7 @@ func fileArgs(executable int, files []File) []string {
 type Process struct {
 	Args []string
 	// UID, GID and Groups are the identity of the program. The standard files belong to it, too.
-	UID, GID int
+	UID, GID uint32
 	Groups   []int
 	// Capabilities are those of the program in gVisor, for example CAP_KILL.
 	Capabilities []string
@@ -206,8 +206,8 @@ type (
 	}
 
 	userSpecification struct {
-		UID            int   `json:"uid"`
-		GID            int   `json:"gid"`
-		AdditionalGIDs []int `json:"additionalGids,omitempty"`
+		UID            uint32 `json:"uid"`
+		GID            uint32 `json:"gid"`
+		AdditionalGIDs []int  `json:"additionalGids,omitempty"`
 	}
 )

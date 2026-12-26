@@ -415,7 +415,7 @@ func (g *guestKernel) start(request programRequest, files []*os.File) (_ *starte
 		// The wrapper gives the program a user namespace in which it has the ID of the user.
 		wrapper.Capabilities = []string{"CAP_SETFCAP"}
 	default:
-		wrapper.UID, wrapper.GID, wrapper.Groups = user.UID, user.GID, user.Groups
+		wrapper.UID, wrapper.GID, wrapper.Groups = uint32(user.UID), uint32(user.GID), user.Groups
 		message.Program.User = nil
 	}
 	if program.process, err = g.wrap(wrapper, message, files, controlling); err != nil {

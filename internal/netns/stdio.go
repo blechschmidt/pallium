@@ -158,7 +158,7 @@ func reopen(file *os.File) (*os.File, error) {
 		return nil, err
 	}
 	kind := status.Mode & unix.S_IFMT
-	if kind != unix.S_IFIFO && (kind != unix.S_IFCHR || status.Rdev == multiplexer) {
+	if kind != unix.S_IFIFO && (kind != unix.S_IFCHR || uint64(status.Rdev) == multiplexer) {
 		return nil, fs.ErrInvalid
 	}
 	flags, err := unix.FcntlInt(file.Fd(), unix.F_GETFL, 0)
