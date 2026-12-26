@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime/debug"
+	"sync"
 	"syscall"
 	"time"
 
@@ -26,15 +27,21 @@ const stopTimeout = 30 * time.Second
 // errEnded is the reason if a supervisor ends without telling why.
 var errEnded = errors.New("the supervisor has ended unexpectedly")
 
-// request is the only message of the front end. It closes the connection to end the session.
+// request is a message of the front end. It contains exactly one of its fields. The front end closes the connection to end
+// the session.
 type request struct {
-	Config json.RawMessage
+	// Config is the configuration of the session. This is the first message.
+	Config json.RawMessage `json:",omitempty"`
+	// Answer belongs to the last question. There is one for every question.
+	Answer *answer `json:",omitempty"`
 }
 
 // response is a message of the supervisor. It contains exactly one of its fields.
 type response struct {
 	// Ready contains information about the session, whose setup is complete.
 	Ready json.RawMessage `json:",omitempty"`
+	// Question is for the user. The next one follows only after the answer.
+	Question *Question `json:",omitempty"`
 	// Ended is the last message. It follows after the cleanup.
 	Ended *ended `json:",omitempty"`
 }
@@ -48,7 +55,11 @@ type ended struct {
 type Session struct {
 	// Cleanup runs after the function of the session has returned.
 	sysutil.Cleanup
-	conn *ipc.Conn
+	conn    *ipc.Conn
+	answers chan answer
+
+	asking    sync.Mutex // held while a question is open
+	cannotAsk bool       // protected by asking
 }
 
 // Ready tells the front end that the setup is complete. The information is the result of Start.
@@ -57,6 +68,9 @@ func (s *Session) Ready(information any) error {
 	if err != nil {
 		return err
 	}
+	s.asking.Lock()
+	defer s.asking.Unlock()
+	s.cannotAsk = true
 	return s.conn.Send(response{Ready: content})
 }
 
@@ -91,7 +105,7 @@ func supervise[Config any](run func(context.Context, Config, *Session) error) er
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	session := &Session{conn: conn}
+	session := &Session{conn: conn, answers: make(chan answer, 1)}
 	err = protect(func() error {
 		var r request
 		if _, err := conn.Receive(&r, 0); err != nil {
@@ -102,8 +116,16 @@ func supervise[Config any](run func(context.Context, Config, *Session) error) er
 			return err
 		}
 		go func() {
-			conn.Receive(new(request), 0) // returns when the front end closes the connection or ends
-			cancel()
+			defer cancel()
+			for {
+				var r request
+				if _, err := conn.Receive(&r, 0); err != nil {
+					return // The front end has closed the connection or has ended.
+				}
+				if r.Answer != nil {
+					session.answers <- *r.Answer
+				}
+			}
 		}()
 		return run(ctx, config, session)
 	})
@@ -130,10 +152,12 @@ func protect(f func() error) (err error) {
 
 // Supervisor is a running supervisor from the point of view of the front end.
 type Supervisor struct {
-	cmd   *exec.Cmd
-	conn  *ipc.Conn
-	ready chan json.RawMessage
-	done  chan struct{}
+	cmd       *exec.Cmd
+	conn      *ipc.Conn
+	ask       Asker // nil if nobody can answer questions
+	questions chan Question
+	ready     chan json.RawMessage
+	done      chan struct{}
 
 	// The following fields are valid when done is closed.
 	err        error // the reason for the end, including cleanupErr
@@ -150,12 +174,15 @@ type Supervisor struct {
 // If the setup fails or the context is cancelled, Start waits until the supervisor has cleaned up. The error is that of
 // the context only if nothing is left. After Start, the context has no effect. If the current process ends in any way, the
 // session ends as well.
-func Start(ctx context.Context, role string, config, information any) (*Supervisor, error) {
+//
+// The last function answers the questions of the setup. It is not called any more after Start. If it is nil, all questions
+// fail.
+func Start(ctx context.Context, role string, config, information any, ask Asker) (*Supervisor, error) {
 	attributes := &syscall.SysProcAttr{}
 	if !security.IsRoot() {
 		sysutil.MapUser(attributes, security.User{}, security.User{UID: os.Getuid(), GID: os.Getgid()})
 	}
-	s, err := start(role, config, attributes)
+	s, err := start(role, config, attributes, ask)
 	if err != nil {
 		return nil, fmt.Errorf("cannot start the supervisor of the session: %w", err)
 	}
@@ -165,7 +192,7 @@ func Start(ctx context.Context, role string, config, information any) (*Supervis
 	return s, nil
 }
 
-func start(role string, config any, attributes *syscall.SysProcAttr) (*Supervisor, error) {
+func start(role string, config any, attributes *syscall.SysProcAttr, ask Asker) (*Supervisor, error) {
 	content, err := json.Marshal(config)
 	if err != nil {
 		return nil, err
@@ -184,7 +211,10 @@ func start(role string, config any, attributes *syscall.SysProcAttr) (*Superviso
 		conn.Close()
 		return nil, sysutil.ExplainStartError(cmd, err)
 	}
-	s := &Supervisor{cmd: cmd, conn: conn, ready: make(chan json.RawMessage, 1), done: make(chan struct{})}
+	s := &Supervisor{
+		cmd: cmd, conn: conn, ask: ask,
+		questions: make(chan Question, 1), ready: make(chan json.RawMessage, 1), done: make(chan struct{}),
+	}
 	sendErr := conn.Send(request{Config: content})
 	go s.receive()
 	if sendErr != nil {
@@ -193,28 +223,37 @@ func start(role string, config any, attributes *syscall.SysProcAttr) (*Superviso
 	return s, nil
 }
 
-// waitUntilReady waits for the end of the setup. After an error, the supervisor has ended.
+// waitUntilReady waits for the end of the setup, and has questions answered in the meantime. After an error, the supervisor
+// has ended.
 func (s *Supervisor) waitUntilReady(ctx context.Context, information any) error {
-	select {
-	case content := <-s.ready:
-		if err := json.Unmarshal(content, information); err != nil {
-			return errors.Join(err, s.Stop(stopTimeout))
+	asking, stopAsking := context.WithCancel(ctx)
+	var questions sync.WaitGroup
+	defer questions.Wait() // The terminal must be in its original state.
+	defer stopAsking()
+	for {
+		select {
+		case question := <-s.questions:
+			questions.Go(func() { s.answer(asking, question) })
+		case content := <-s.ready:
+			if err := json.Unmarshal(content, information); err != nil {
+				return errors.Join(err, s.Stop(stopTimeout))
+			}
+			return nil
+		case <-s.done:
+			if s.err == nil {
+				return errEnded
+			}
+			return s.err
+		case <-ctx.Done():
+			// The error of the setup is only a consequence of the context.
+			if err := s.end(stopTimeout); err != nil {
+				return err
+			}
+			if s.cleanupErr != nil {
+				return s.cleanupErr
+			}
+			return context.Cause(ctx)
 		}
-		return nil
-	case <-s.done:
-		if s.err == nil {
-			return errEnded
-		}
-		return s.err
-	case <-ctx.Done():
-		// The error of the setup is only a consequence of the context.
-		if err := s.end(stopTimeout); err != nil {
-			return err
-		}
-		if s.cleanupErr != nil {
-			return s.cleanupErr
-		}
-		return context.Cause(ctx)
 	}
 }
 
@@ -231,6 +270,10 @@ func (s *Supervisor) receive() {
 			s.cleanupErr = r.Ended.CleanupError.Err()
 			s.err = errors.Join(r.Ended.Error.Err(), s.cleanupErr)
 			break
+		}
+		if r.Question != nil {
+			s.questions <- *r.Question // This does not block, because the next one follows only after the answer.
+			continue
 		}
 		select {
 		case s.ready <- r.Ready:

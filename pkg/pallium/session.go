@@ -29,6 +29,9 @@ func Init() { reexec.Init() }
 // SessionOptions changes how sessions start. The zero value contains the defaults.
 type SessionOptions = session.Options
 
+// Question is something that a program of a hop wants to know from the user during the start of a session.
+type Question = session.Question
+
 // Session is a running session.
 type Session struct {
 	session *session.Session

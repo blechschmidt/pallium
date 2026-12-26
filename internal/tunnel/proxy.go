@@ -61,7 +61,10 @@ func (c Config) startProxy(
 	if err := link.Inner.RouteFrom(c.Next, t.Versions, c.KillSwitch); err != nil {
 		return nil, err
 	}
-	var relay background
+	var relay interface {
+		background
+		PID() int
+	}
 	if program != "" {
 		device.Close() // Only one program can use it.
 		relay, err = c.startTun2socks(ctx, program, link.Inner, server, cleanup)
@@ -73,7 +76,7 @@ func (c Config) startProxy(
 	if err != nil {
 		return nil, err
 	}
-	c.watch(relay, cleanup)
+	c.watch(relay, cleanup, nil)
 	t.Relays = []network.Relay{network.RelayOf(c.Set, relay.PID())}
 	return t, nil
 }

@@ -451,7 +451,7 @@ func startSession(t *testing.T, config sessionConfig) sessionInfo {
 	ctx, cancel := context.WithTimeout(t.Context(), waitTime)
 	defer cancel()
 	var info sessionInfo
-	session, err := supervisor.Start(ctx, sessionRole, config, &info)
+	session, err := supervisor.Start(ctx, sessionRole, config, &info, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -487,7 +487,7 @@ func runFrontEnd(argument string) (syscall.WaitStatus, error) {
 	status, err := netns.RunInForeground(context.Background(), config.Program,
 		func(ctx context.Context, program netns.Program) (_ *netns.Process, err error) {
 			var info sessionInfo
-			if session, err = supervisor.Start(ctx, sessionRole, config.Session, &info); err != nil {
+			if session, err = supervisor.Start(ctx, sessionRole, config.Session, &info, nil); err != nil {
 				return nil, err
 			}
 			return info.join(config.Index)(ctx, program)

@@ -95,16 +95,18 @@ func TestIsTerminal(t *testing.T) {
 	}
 }
 
+func getMode(t *testing.T, terminal *os.File) unix.Termios {
+	t.Helper()
+	mode, err := unix.IoctlGetTermios(int(terminal.Fd()), unix.TCGETS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *mode
+}
+
 func TestMakeRaw(t *testing.T) {
 	controller, terminal := open(t, Size{})
-	mode := func() unix.Termios {
-		termios, err := unix.IoctlGetTermios(int(terminal.Fd()), unix.TCGETS)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return *termios
-	}
-	before := mode()
+	before := getMode(t, terminal)
 	restore, err := MakeRaw(terminal)
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +122,7 @@ func TestMakeRaw(t *testing.T) {
 	if err := restore(); err != nil {
 		t.Error(err)
 	}
-	if after := mode(); after != before {
+	if after := getMode(t, terminal); after != before {
 		t.Errorf("got the mode %+v, want the previous one %+v", after, before)
 	}
 }

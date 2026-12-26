@@ -30,8 +30,8 @@ func TestOutput(t *testing.T) {
 	for _, test := range []struct{ name, text, want string }{
 		{"nothing", "", ""},
 		{"lines", "\n first\nsecond \n\n", "first\nsecond"},
-		{"exactly the limit", strings.Repeat("a", outputLimit), strings.Repeat("a", outputLimit)},
-		{"long text", strings.Repeat("a", 3*outputLimit) + "end", strings.Repeat("a", outputLimit-3) + "end"},
+		{"exactly the limit", strings.Repeat("a", hiddenLimit), strings.Repeat("a", hiddenLimit)},
+		{"long text", strings.Repeat("a", 3*hiddenLimit) + "end", strings.Repeat("a", hiddenLimit-3) + "end"},
 		{"invalid character", "a\xffb", "a\uFFFDb"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -109,6 +109,46 @@ func TestOutputSecrets(t *testing.T) {
 	if got := strings.TrimSpace(forwarded.String()); got != want {
 		t.Errorf("got %q in the terminal, want %q", got, want)
 	}
+}
+
+// TestOutputRelease checks that everything that the program has written before the call belongs to the result.
+func TestOutputRelease(t *testing.T) {
+	output, file := startOutput(t, "")
+	if got := output.Release(); len(got) != 0 {
+		t.Errorf("got %q before the program has written anything", got)
+	}
+	for i := range 1000 {
+		want := strings.Repeat("line\n", i%7*1000)
+		if _, err := io.WriteString(file, want); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(output.Release()); got != want {
+			t.Fatalf("got %d bytes after %d", len(got), len(want))
+		}
+	}
+	output.Limit(10)
+	if _, err := io.WriteString(file, "a long reason"); err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+	if got := output.AfterEnd(); got != "ong reason" {
+		t.Errorf("got %q in the end", got)
+	}
+	if got := string(output.Release()); got != "ong reason" {
+		t.Errorf("got %q after the end", got)
+	}
+}
+
+// TestOutputDescribe checks that an error explains what a program does that has not ended.
+func TestOutputDescribe(t *testing.T) {
+	output, file := startOutput(t, " waiting\xff\n")
+	if got, want := output.Describe("test is not ready").Error(), "test is not ready\nwaiting\uFFFD"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got, want := output.Describe("test is not ready").Error(), "test is not ready"; got != want {
+		t.Errorf("got %q without new output, want %q", got, want)
+	}
+	file.Close()
 }
 
 func TestProgram(t *testing.T) {

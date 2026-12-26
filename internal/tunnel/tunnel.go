@@ -14,6 +14,8 @@ import (
 	"github.com/blechschmidt/pallium/internal/hops"
 	"github.com/blechschmidt/pallium/internal/netns"
 	"github.com/blechschmidt/pallium/internal/network"
+	"github.com/blechschmidt/pallium/internal/security"
+	"github.com/blechschmidt/pallium/internal/supervisor"
 	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
@@ -35,6 +37,12 @@ type Config struct {
 	Quiet bool
 	// Programs contains the paths of external programs from the global configuration.
 	Programs map[string]string
+	// User is the user who has started the session. The current process always sees itself as root.
+	User security.User
+	// TrustedFiles are the result of the function with the same name in the front end.
+	TrustedFiles []File
+	// Ask asks the user a question of a program. It is nil if this is not possible.
+	Ask supervisor.Asker
 }
 
 // Tunnel is a running hop.
@@ -56,14 +64,14 @@ type Tunnel struct {
 // Supports says whether Start can run a hop.
 func Supports(hop hops.Hop) bool {
 	switch hop.(type) {
-	case *hops.Dummy, *hops.SOCKS, *hops.HTTP:
+	case *hops.Dummy, *hops.SOCKS, *hops.HTTP, *hops.SSH:
 		return true
 	}
 	return false
 }
 
 // Programs returns the names of the external programs that hops use. Which ones are necessary depends on the profile.
-func Programs() []string { return []string{tun2socks} }
+func Programs() []string { return []string{ssh, tun2socks} }
 
 // Start starts a hop. If the result is nil, there is no tunnel, because the hop only forwards traffic to the previous
 // one. The pool provides the networks. The context applies only to the start.
@@ -77,6 +85,8 @@ func Start(ctx context.Context, hop hops.Hop, config Config, pool *network.Pool,
 	case *hops.HTTP:
 		config.warnAboutLoopback(hop.Address.Addr())
 		return config.startProxy(ctx, httpServer(hop), hop.Tun2socks, pool, cleanup)
+	case *hops.SSH:
+		return config.startSSH(ctx, hop, pool, cleanup)
 	}
 	return nil, fmt.Errorf("the hop type %q is not supported yet", hop.Type())
 }
@@ -91,7 +101,6 @@ func (c Config) warnAboutLoopback(address netip.Addr) {
 
 // background is something that must not end before the session.
 type background interface {
-	PID() int
 	Done() <-chan struct{}
 	// Wait returns the reason for the end.
 	Wait() error
@@ -128,8 +137,8 @@ func (c Config) output() io.Writer {
 	return os.Stderr
 }
 
-// watch tells the user if something ends before the cleanup.
-func (c Config) watch(b background, cleanup *sysutil.Cleanup) {
+// watch tells the user if something ends before the cleanup. It calls the function before that, unless it is nil.
+func (c Config) watch(b background, cleanup *sysutil.Cleanup, ended func() error) {
 	ending := make(chan struct{})
 	cleanup.Add(func() error {
 		close(ending)
@@ -141,6 +150,11 @@ func (c Config) watch(b background, cleanup *sysutil.Cleanup) {
 		case <-ending:
 			return
 		default:
+		}
+		if ended != nil {
+			if err := ended(); err != nil {
+				slog.Warn("Something has gone wrong after the end of a hop.", "hop", c.Index, "error", err)
+			}
 		}
 		consequence := "The hop does not work any more, so its traffic is blocked."
 		if !c.KillSwitch {

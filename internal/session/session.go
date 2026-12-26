@@ -20,6 +20,7 @@ import (
 	"github.com/blechschmidt/pallium/internal/security"
 	"github.com/blechschmidt/pallium/internal/supervisor"
 	"github.com/blechschmidt/pallium/internal/sysutil"
+	"github.com/blechschmidt/pallium/internal/tunnel"
 )
 
 // endTimeout is the time that a session has to end. The programs in each of its namespaces have a few seconds.
@@ -43,7 +44,14 @@ type Options struct {
 	// CaptureDir is an existing directory in which the packets of all links are recorded. If it is empty, there are no
 	// recordings.
 	CaptureDir string
+	// Ask asks the user a question from one of the programs that hops use, for example for the password of an SSH server, and
+	// returns the answer. This happens only during the start, and the context ends if nobody needs the answer any more. If it
+	// is nil, there is nobody whom the programs could ask.
+	Ask func(ctx context.Context, question Question) (string, error)
 }
+
+// Question is a question for the user.
+type Question = supervisor.Question
 
 // Start starts a session of a profile. It ends when the caller closes it, or together with the current process.
 //
@@ -71,13 +79,17 @@ func Start(ctx context.Context, dirs config.Dirs, profile *config.Profile, optio
 		return nil, err
 	}
 	p.RuntimeDir, p.Location = ipc.Bytes(runtimeDir), ipc.Bytes(profile.Location())
-	p.CaptureDir = ipc.Bytes(options.CaptureDir)
+	p.CaptureDir, p.CanAsk = ipc.Bytes(options.CaptureDir), options.Ask != nil
 	p.Another, p.Root, p.Programs, p.LogLevel = options.Another, root, global.Programs, logging.CurrentLevel()
+	p.User = security.User{UID: os.Getuid(), GID: os.Getgid()}
+	if !root {
+		p.TrustedFiles = tunnel.TrustedFiles(profile.Config.Network.Chain)
+	}
 	if p.Quiet = options.Quiet || profile.Config.Run.Quiet; p.Quiet {
 		p.LogLevel = max(p.LogLevel, slog.LevelWarn)
 	}
 	var info information
-	s, err := supervisor.Start(ctx, supervisorRole, p, &info)
+	s, err := supervisor.Start(ctx, supervisorRole, p, &info, options.Ask)
 	if err != nil {
 		return nil, identify(err)
 	}

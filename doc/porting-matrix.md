@@ -363,13 +363,13 @@ of the row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| HOP-44 | `ssh` | `doc/overview.md:19` | `pallium/hops/ssh.py`, `pallium/hops/socksapp.py` | `internal/hops` | `integration.TestSSH/egress` | todo T08 |
-| HOP-45 | `destination` in the form `[user@]host` | `pallium/hops/ssh.py:9` | `pallium/hops/ssh.py` | `internal/hops` | `TestSSHCommand/destination` | todo T08 |
-| HOP-46 | `user`: as root, the local user that runs `ssh` | `pallium/hops/ssh.py:10` | `pallium/hops/ssh.py`, `pallium/hops/socksapp.py` | `internal/hops` | `integration.TestSSH/local_user` | todo T08 |
-| HOP-47 | `ssh_args` | `pallium/hops/ssh.py:11` | `pallium/hops/ssh.py` | `internal/hops` | `TestSSHCommand/args` | todo T08 |
-| HOP-48 | `timeout` in seconds (default 30) ([F27](#findings)) | `pallium/hops/ssh.py:12` | `pallium/hops/ssh.py`, `pallium/hops/socksapp.py` | `internal/hops` | `integration.TestSSH/timeout` | stub T08 |
-| HOP-49 | Without root, `ssh` uses the home directory and the keys of the real user ([F61](#findings)) | `pallium/hops/ssh.py:28` | `pallium/hops/ssh.py` | `internal/hops` | `integration.TestSSH/real_home` | todo T08 |
-| HOP-50 | If `ssh` fails, the error contains its output | `pallium/hops/socksapp.py:98` | `pallium/hops/socksapp.py` | `internal/hops` | `integration.TestSSH/error_output` | todo T08 |
+| HOP-44 | `ssh` | `doc/overview.md:19` | `pallium/hops/ssh.py`, `pallium/hops/socksapp.py` | `internal/tunnel` | `integration.TestSSH/root/egress`, `integration.TestSSH/tester/egress`, `integration.TestSSH/root/questions`, `integration.TestSSH/tester/questions` | pass |
+| HOP-45 | `destination` in the form `[user@]host` | `pallium/hops/ssh.py:9` | `pallium/hops/ssh.py` | `internal/tunnel` | `TestSSHCommand/destination`, `integration.TestSSH/root/egress`, `integration.TestSSH/tester/egress` | pass |
+| HOP-46 | `user`: as root, the local user that runs `ssh` | `pallium/hops/ssh.py:10` | `pallium/hops/ssh.py`, `pallium/hops/socksapp.py` | `internal/tunnel` | `integration.TestSSH/root/local_user`, `integration.TestSSH/tester/local_user` | pass |
+| HOP-47 | `ssh_args` | `pallium/hops/ssh.py:11` | `pallium/hops/ssh.py` | `internal/tunnel` | `TestSSHCommand/args`, `integration.TestSSH/root/error_output`, `integration.TestSSH/tester/error_output` | pass |
+| HOP-48 | `timeout` in seconds (default 30) ([F27](#findings)) | `pallium/hops/ssh.py:12` | `pallium/hops/ssh.py`, `pallium/hops/socksapp.py` | `internal/tunnel` | `integration.TestSSH/root/timeout`, `integration.TestSSH/tester/timeout` | pass |
+| HOP-49 | Without root, `ssh` uses the home directory and the keys of the real user ([F61](#findings)) | `pallium/hops/ssh.py:28` | `pallium/hops/ssh.py` | `internal/tunnel` | `integration.TestSSH/root/real_home`, `integration.TestSSH/tester/real_home`, `integration.TestSSH/root/configuration_of_root`, `integration.TestSSH/tester/configuration_of_root` | pass |
+| HOP-50 | If `ssh` fails, the error contains its output | `pallium/hops/socksapp.py:98` | `pallium/hops/socksapp.py` | `internal/tunnel` | `integration.TestSSH/root/error_output`, `integration.TestSSH/tester/error_output` | pass |
 
 ### WireGuard
 
@@ -537,8 +537,8 @@ options `-device` and `-proxy` on with two dashes ([F59](#findings)).
 | PYT-03 | `test_no_chain` | `tests/test_api.py:187` | `pallium/profiles.py` | `internal/session` | `integration.TestNoChain/root/with_dns`, `integration.TestNoChain/tester/with_dns` | pass |
 | PYT-04 | `test_tor_simple` | `tests/test_api.py:203` | `pallium/hops/tor.py` | `internal/hops` | `integration.TestTor/exit_address` | todo T13 |
 | PYT-05 | `test_tor_onion_url` | `tests/test_api.py:220` | `pallium/hops/tor.py` | `internal/hops` | `integration.TestTor/onion_service` | todo T13 |
-| PYT-06 | `test_ssh_no_dns` | `tests/test_api.py:272` | `pallium/hops/ssh.py` | `internal/hops` | `integration.TestSSH/without_dns` | todo T13 |
-| PYT-07 | `test_ssh_dns` | `tests/test_api.py:277` | `pallium/hops/ssh.py`, `pallium/dnsproxy.py` | `internal/hops` | `integration.TestSSH/tcp_dns` | todo T13 |
+| PYT-06 | `test_ssh_no_dns` | `tests/test_api.py:272` | `pallium/hops/ssh.py` | `internal/tunnel` | `integration.TestSSH/root/without_dns`, `integration.TestSSH/tester/without_dns` | pass |
+| PYT-07 | `test_ssh_dns` | `tests/test_api.py:277` | `pallium/hops/ssh.py`, `pallium/dnsproxy.py` | `internal/tunnel`, `internal/dns` | `integration.TestSSH/root/tcp_dns`, `integration.TestSSH/tester/tcp_dns` | pass |
 | PYT-08 | `test_openvpn` | `tests/test_api.py:282` | `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestOpenVPN/tcp` | todo T13 |
 | PYT-09 | `test_openvpn_ipv6` | `tests/test_api.py:288` | `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestOpenVPN/ipv6` | todo T13 |
 | PYT-10 | `test_tor_openvpn_ipv4` | `tests/test_api.py:295` | `pallium/hops/tor.py`, `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestChain/tor_openvpn` | todo T13 |
@@ -635,8 +635,8 @@ Where the code of each file goes, and in which step.
 | `pallium/hops/ppp.py` | `internal/hops` | T09 |  |
 | `pallium/hops/script.py` | `internal/hops` | T09 |  |
 | `pallium/hops/socks.py` | `internal/hops`, `internal/tunnel`, `internal/proxy`, `internal/netstack` | T08 | pallium contains the client for proxies. `tun2socks` is optional |
-| `pallium/hops/socksapp.py` | `internal/hops` | T08 |  |
-| `pallium/hops/ssh.py` | `internal/hops` | T08 |  |
+| `pallium/hops/socksapp.py` | `internal/tunnel` | T08 | What the SSH hop and the Tor hop have in common |
+| `pallium/hops/ssh.py` | `internal/hops`, `internal/tunnel`, `internal/supervisor`, `internal/terminal` | T08 | Including questions in the terminal, for example for a password |
 | `pallium/hops/tor.py` | `internal/hops` | T08 |  |
 | `pallium/hops/wireguard.py` | `internal/hops` | T09 |  |
 | `pallium/netns.py` | `internal/netns`, `internal/reexec`, `internal/ipc`, `internal/supervisor` | T04 | A Go process cannot enter other namespaces. [`architecture.md`](architecture.md) describes the replacement |

@@ -27,6 +27,10 @@ func init() {
 		fmt.Printf("%q %q %s", os.Args, args, comm)
 		return 7
 	})
+	RegisterName("test-named", func(args []string) int {
+		fmt.Printf("%q", args)
+		return 8
+	})
 	Register("test-files", func([]string) int {
 		// A program must not inherit the files of this process, whatever their origin.
 		out, err := exec.Command("sh", "-c", "ls /proc/$$/fd").CombinedOutput()
@@ -51,6 +55,24 @@ func TestCommand(t *testing.T) {
 	want := `["pallium" "internal" "test-describe" "a" "b c"] ["a" "b c"] pallium` + "\n"
 	if string(out) != want {
 		t.Errorf("got %s, want %s", out, want)
+	}
+}
+
+// TestNamedRole checks that the arguments have no influence on the role, because another program chooses them.
+func TestNamedRole(t *testing.T) {
+	for _, test := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"/etc/test-named", "a", "b c"}, `["a" "b c"]`},
+		{[]string{"test-named"}, `[]`},
+		{[]string{"/etc/test-named", "internal", "test-describe"}, `["internal" "test-describe"]`},
+	} {
+		out, err := (&exec.Cmd{Path: self, Args: test.args}).Output()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 8 || string(out) != test.want {
+			t.Errorf("%q: got %s (%v), want %s and the exit status 8", test.args, out, err, test.want)
+		}
 	}
 }
 

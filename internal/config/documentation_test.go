@@ -176,6 +176,7 @@ func TestDocumentedProperties(t *testing.T) {
 		"doc/overview.md: OpenVPN":                     `{"chain": [{"type": "openvpn", "config": "a", "?": 0}]}`,
 		"doc/overview.md: SOCKS":                       `{"chain": [{"type": "socks", "address": "192.0.2.1", "?": 0}]}`,
 		"doc/overview.md: HTTP":                        `{"chain": [{"type": "http", "address": "192.0.2.1", "?": 0}]}`,
+		"doc/overview.md: SSH":                         `{"chain": [{"type": "ssh", "destination": "a", "?": 0}]}`,
 		"doc/overview.md: Tor":                         `{"chain": [{"type": "tor", "?": 0}]}`,
 		"doc/overview.md: WireGuard":                   `{"chain": [{"type": "wireguard", "config": "a", "?": 0}]}`,
 		"doc/overview.md: Network":                     `{"network": {"?": 0}}`,

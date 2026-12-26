@@ -23,6 +23,7 @@ import (
 	"github.com/blechschmidt/pallium/internal/netns"
 	"github.com/blechschmidt/pallium/internal/network"
 	"github.com/blechschmidt/pallium/internal/slirp"
+	"github.com/blechschmidt/pallium/internal/supervisor"
 	"github.com/blechschmidt/pallium/internal/sysutil"
 	"github.com/blechschmidt/pallium/internal/tunnel"
 )
@@ -46,6 +47,8 @@ type chain struct {
 	// end ends the session, for the given reason.
 	end     context.CancelCauseFunc
 	cleanup *sysutil.Cleanup
+	// ask asks the user a question. It is nil if this is not possible.
+	ask supervisor.Asker
 
 	host *network.Host // nil if the session does not change the network of the host
 	pool *network.Pool
@@ -213,7 +216,7 @@ func (c *chain) startHop(ctx context.Context, index int, hop hops.Hop, link netw
 	}
 	t, err := tunnel.Start(ctx, hop, tunnel.Config{
 		Index: index, Set: c.sets[index], Next: nextName, Versions: c.versions, KillSwitch: killSwitch, Root: c.Root, Quiet: quiet,
-		Programs: c.Programs,
+		Programs: c.Programs, User: c.User, TrustedFiles: c.TrustedFiles, Ask: c.ask,
 	}, c.pool, c.cleanup)
 	if err != nil {
 		return err

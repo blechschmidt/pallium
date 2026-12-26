@@ -9,13 +9,13 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/blechschmidt/pallium/internal/netns"
 	"github.com/blechschmidt/pallium/internal/network"
 	"github.com/blechschmidt/pallium/internal/proxy"
 	"github.com/blechschmidt/pallium/internal/security"
@@ -58,7 +58,7 @@ func (c Config) tun2socksCommand(path, device string, server proxy.Server) (_ *e
 	}
 	user := security.LeastPrivilegedUser()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(user.UID), Gid: uint32(user.GID)}}
-	if !isAccessible(path) {
+	if !mayExecute(path, netns.User{UID: user.UID, GID: user.GID}) { // for example because it is in a private directory
 		program, err := os.OpenFile(path, unix.O_PATH, 0)
 		if err != nil {
 			config.Close()
@@ -67,25 +67,6 @@ func (c Config) tun2socksCommand(path, device string, server proxy.Server) (_ *e
 		cmd.Path, cmd.ExtraFiles = fmt.Sprintf("/proc/self/fd/%d", programFD), append(cmd.ExtraFiles, program)
 	}
 	return cmd, nil
-}
-
-// isAccessible says whether all users can run a program, because it is not in a private directory.
-func isAccessible(path string) bool {
-	path, err := filepath.EvalSymlinks(path)
-	if err == nil {
-		path, err = filepath.Abs(path)
-	}
-	for err == nil {
-		var info os.FileInfo
-		if info, err = os.Stat(path); err == nil && info.Mode()&0o001 == 0 {
-			return false
-		}
-		if path == "/" {
-			return err == nil
-		}
-		path = filepath.Dir(path)
-	}
-	return false
 }
 
 // tun2socksConfig returns the configuration of the program as YAML. With the log level info, the program would write the

@@ -114,8 +114,13 @@ func programCommand(name, help, object string, rest *rest, run func(*process, ex
 // opener returns a session, and says whether the current process has started it and therefore has to end it.
 type opener func(ctx context.Context) (s *session.Session, started bool, err error)
 
-// startSession returns a function that starts a new session.
+// startSession returns a function that starts a new session. If there is a terminal, the user can answer questions in it.
 func (p *process) startSession(profile *config.Profile, options session.Options) opener {
+	if terminal.CanAsk() {
+		options.Ask = func(ctx context.Context, question session.Question) (string, error) {
+			return terminal.Ask(ctx, question.Text, question.Visible)
+		}
+	}
 	return func(ctx context.Context) (*session.Session, bool, error) {
 		s, err := session.Start(ctx, p.dirs, profile, options)
 		if errors.Is(err, session.ErrAlreadyRunning) {

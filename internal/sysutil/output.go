@@ -1,7 +1,6 @@
 package sysutil
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -11,69 +10,127 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
-// outputLimit is the number of bytes that an [Output] keeps.
-const outputLimit = 4096
+const (
+	// outputLimit is the number of bytes that an [Output] keeps if the user sees everything anyway.
+	outputLimit = 4 << 10
+	// hiddenLimit is the same if the user does not see the output.
+	hiddenLimit = 64 << 10
+	// partSize is the number of bytes that are read at once.
+	partSize = 4 << 10
+)
 
 // Output is what a program writes. It keeps the end, so that an error message can explain why the program has failed.
 type Output struct {
+	file    *os.File // from which the output is read
 	forward io.Writer
 	secrets []string
+	done    chan struct{} // closed when nobody can write any more
 
-	mu   sync.Mutex // protects data
-	data []byte
-	done chan struct{} // closed when nobody can write any more
+	mu    sync.Mutex // protects the following fields, and is held from reading a part until it is a part of the data
+	line  []byte     // the beginning of a line if there are secrets, because one of them could be incomplete
+	data  []byte
+	limit int
 }
 
 // NewOutput returns an Output and the file to which the program has to write. The caller closes the file after it has
 // started the program. Everything also goes to the given writer, unless it is nil. In both cases, the secrets are removed
-// from the lines that contain them. This does not work for lines that are longer than outputLimit.
+// from the lines that contain them. This does not work for lines that are longer than partSize.
 func NewOutput(forward io.Writer, secrets ...string) (*Output, *os.File, error) {
 	read, write, err := os.Pipe()
 	if err != nil {
 		return nil, nil, err
 	}
-	o := &Output{forward: forward, secrets: secrets, done: make(chan struct{})}
-	go o.collect(read)
+	o := &Output{file: read, forward: forward, secrets: secrets, done: make(chan struct{}), limit: outputLimit}
+	if forward == nil {
+		o.limit = hiddenLimit
+	}
+	go o.collect()
 	return o, write, nil
 }
 
-func (o *Output) collect(file *os.File) {
+func (o *Output) collect() {
 	defer close(o.done)
-	defer file.Close()
-	reader := bufio.NewReaderSize(file, outputLimit)
-	for {
-		part, err := o.next(reader)
-		o.mu.Lock()
-		o.data = append(o.data, part...)
-		o.data = o.data[max(0, len(o.data)-outputLimit):]
-		o.mu.Unlock()
-		if o.forward != nil && len(part) > 0 {
-			o.forward.Write(part) // If the user has closed the terminal, the program continues.
-		}
-		if err != nil && err != bufio.ErrBufferFull {
-			return
-		}
+	defer o.file.Close()
+	conn, err := o.file.SyscallConn()
+	if err != nil {
+		return
 	}
+	conn.Read(func(fd uintptr) bool {
+		for {
+			part, ended, err := o.read(int(fd))
+			if o.forward != nil && len(part) > 0 {
+				o.forward.Write(part) // If the user has closed the terminal, the program continues.
+			}
+			if ended || err != nil {
+				return err != unix.EAGAIN
+			}
+		}
+	})
 }
 
-// next returns the next part of the output. If there are secrets, this is a line, because one of them could be incomplete
-// otherwise. The part is only valid until the next call.
-func (o *Output) next(reader *bufio.Reader) ([]byte, error) {
+// read reads the next part of the output. The error is EAGAIN if the program has not written anything more so far.
+func (o *Output) read(fd int) (part []byte, ended bool, err error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	buffer := make([]byte, partSize)
+	n, err := unix.Read(fd, buffer)
+	if err == unix.EINTR {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	part = o.removeSecrets(buffer[:n])
+	o.data = append(o.data, part...)
+	o.data = o.data[max(0, len(o.data)-o.limit):]
+	return part, n == 0, nil
+}
+
+// removeSecrets returns the next part of the output without the secrets, if there are any. An empty part means that the
+// program does not write anything more.
+func (o *Output) removeSecrets(part []byte) []byte {
 	if len(o.secrets) == 0 {
-		if _, err := reader.Peek(1); err != nil {
-			return nil, err
-		}
-		part, _ := reader.Peek(reader.Buffered())
-		reader.Discard(len(part))
-		return part, nil
+		return part
 	}
-	line, err := reader.ReadSlice('\n')
+	o.line = append(o.line, part...)
+	end := bytes.LastIndexByte(o.line, '\n') + 1
+	if len(part) == 0 || end == 0 && len(o.line) >= partSize {
+		end = len(o.line)
+	}
+	lines := o.line[:end]
+	o.line = bytes.Clone(o.line[end:])
 	for _, secret := range o.secrets {
-		line = bytes.ReplaceAll(line, []byte(secret), nil)
+		lines = bytes.ReplaceAll(lines, []byte(secret), nil)
 	}
-	return line, err
+	return lines
+}
+
+// Release returns what the program has written so far. From then on, error messages only contain what follows. This is
+// useful if the output has not been forwarded, and the user needs to see it now.
+func (o *Output) Release() []byte {
+	if conn, err := o.file.SyscallConn(); err == nil {
+		conn.Control(func(fd uintptr) { // It fails if the other goroutine has read everything and has closed the file.
+			for ended := false; !ended && err == nil; {
+				_, ended, err = o.read(int(fd))
+			}
+		})
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	data := o.data
+	o.data = nil
+	return data
+}
+
+// Limit changes the number of bytes that the output keeps for error messages.
+func (o *Output) Limit(size int) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.limit = size
 }
 
 // AfterEnd returns the output of a program that has ended, without spaces at both ends. It is empty if the program has
@@ -85,20 +142,32 @@ func (o *Output) AfterEnd() string {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return strings.TrimSpace(strings.ToValidUTF8(string(o.data), "\uFFFD"))
+	return clean(o.data)
 }
 
 // Explain returns an error that says why a program has ended: the result, which can be nil, and what the program has
 // written.
 func (o *Output) Explain(name string, result error) error {
-	text := name + " has ended without an error"
+	problem := name + " has ended without an error"
 	if result != nil {
-		text = fmt.Sprintf("%s has ended: %v", name, result)
+		problem = fmt.Sprintf("%s has ended: %v", name, result)
 	}
-	if output := o.AfterEnd(); output != "" {
-		text += "\n" + output
+	return describe(problem, o.AfterEnd())
+}
+
+// Describe returns an error with a problem of a program that is still running, and with what the program has written.
+func (o *Output) Describe(problem string) error { return describe(problem, clean(o.Release())) }
+
+func describe(problem, output string) error {
+	if output != "" {
+		problem += "\n" + output
 	}
-	return errors.New(text)
+	return errors.New(problem)
+}
+
+// clean makes a part of the output suitable for an error message.
+func clean(output []byte) string {
+	return strings.TrimSpace(strings.ToValidUTF8(string(output), "\uFFFD"))
 }
 
 // Program is a program in the background that only ends if something is wrong or because it has to.

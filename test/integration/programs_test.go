@@ -443,6 +443,7 @@ type terminalUser struct {
 	controller *os.File
 	terminal   *os.File
 	seen       bytes.Buffer
+	next       []byte // the end of what has been seen, which has not been expected yet
 }
 
 func newTerminalUser(t *testing.T, size terminal.Size) *terminalUser {
@@ -475,18 +476,22 @@ func (u *terminalUser) enter(text string) {
 	}
 }
 
-// expect waits until the terminal shows a text. What has been typed appears there, too, so the text must be different.
+// expect waits until the terminal shows a text after the previous one. What has been typed appears there, too, so the text
+// must be different.
 func (u *terminalUser) expect(text string) {
 	u.t.Helper()
 	u.controller.SetReadDeadline(time.Now().Add(waitTime))
-	var output []byte
 	buffer := make([]byte, 4096)
-	for !bytes.Contains(output, []byte(text)) {
+	for {
+		if _, after, found := bytes.Cut(u.next, []byte(text)); found {
+			u.next = after
+			return
+		}
 		n, err := u.controller.Read(buffer)
-		output = append(output, buffer[:n]...)
+		u.next = append(u.next, buffer[:n]...)
 		u.seen.Write(buffer[:n])
 		if err != nil {
-			u.t.Fatalf("the terminal does not show %q (%v): %q", text, err, output)
+			u.t.Fatalf("the terminal does not show %q (%v): %q", text, err, u.next)
 		}
 	}
 }

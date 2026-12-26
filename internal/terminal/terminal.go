@@ -90,18 +90,26 @@ func Open(size Size) (controller, terminal *os.File, err error) {
 // MakeRaw makes a terminal pass on all input and output unchanged. For example, Ctrl+C does not cause a signal any more.
 // The returned function restores the previous mode.
 func MakeRaw(file *os.File) (restore func() error, err error) {
+	return changeMode(file, unix.TCSETS, func(mode *unix.Termios) { // This is the same as cfmakeraw in the C library.
+		mode.Iflag &^= unix.IGNBRK | unix.BRKINT | unix.PARMRK | unix.ISTRIP | unix.INLCR | unix.IGNCR | unix.ICRNL | unix.IXON
+		mode.Oflag &^= unix.OPOST
+		mode.Lflag &^= unix.ECHO | unix.ECHONL | unix.ICANON | unix.ISIG | unix.IEXTEN
+		mode.Cflag = mode.Cflag&^(unix.CSIZE|unix.PARENB) | unix.CS8
+		mode.Cc[unix.VMIN], mode.Cc[unix.VTIME] = 1, 0
+	})
+}
+
+// changeMode changes the mode of a terminal with one of the requests unix.TCSETS, unix.TCSETSW and unix.TCSETSF, see
+// ioctl_tty(2). The returned function restores the previous mode.
+func changeMode(file *os.File, request uint, change func(*unix.Termios)) (restore func() error, err error) {
 	fd := int(file.Fd())
 	original, err := unix.IoctlGetTermios(fd, unix.TCGETS)
 	if err != nil {
 		return nil, fmt.Errorf("cannot determine the mode of the terminal: %w", err)
 	}
-	raw := *original // The changes are those of cfmakeraw in the C library.
-	raw.Iflag &^= unix.IGNBRK | unix.BRKINT | unix.PARMRK | unix.ISTRIP | unix.INLCR | unix.IGNCR | unix.ICRNL | unix.IXON
-	raw.Oflag &^= unix.OPOST
-	raw.Lflag &^= unix.ECHO | unix.ECHONL | unix.ICANON | unix.ISIG | unix.IEXTEN
-	raw.Cflag = raw.Cflag&^(unix.CSIZE|unix.PARENB) | unix.CS8
-	raw.Cc[unix.VMIN], raw.Cc[unix.VTIME] = 1, 0
-	if err := unix.IoctlSetTermios(fd, unix.TCSETS, &raw); err != nil {
+	mode := *original
+	change(&mode)
+	if err := unix.IoctlSetTermios(fd, request, &mode); err != nil {
 		return nil, fmt.Errorf("cannot change the mode of the terminal: %w", err)
 	}
 	return func() error {

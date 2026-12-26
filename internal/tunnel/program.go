@@ -1,0 +1,166 @@
+package tunnel
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/user"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/blechschmidt/pallium/internal/netns"
+	"github.com/blechschmidt/pallium/internal/network"
+	"github.com/blechschmidt/pallium/internal/sysutil"
+)
+
+// programInterval is the time between two checks whether a program is ready.
+const programInterval = 50 * time.Millisecond
+
+// hopProgram is a program in the namespaces of a hop that must not end before the session.
+type hopProgram struct {
+	*netns.Process
+	name   string
+	output *sysutil.Output
+}
+
+// startProgram starts a program in the namespaces of the hop. The name is for messages. The output and the file for it come
+// from [sysutil.NewOutput].
+func (c Config) startProgram(
+	ctx context.Context, name string, program netns.Program, output *sysutil.Output, file *os.File,
+) (*hopProgram, error) {
+	program.Stdout, program.Stderr = file, file
+	process, err := c.Set.Start(ctx, program)
+	if err != nil {
+		return nil, err
+	}
+	return &hopProgram{process, name, output}, nil
+}
+
+// Wait waits until the program has ended, and returns the reason. It never returns nil.
+func (p *hopProgram) Wait() error {
+	status, err := p.Process.Wait()
+	switch {
+	case err != nil:
+	case status.Signaled():
+		err = fmt.Errorf("signal: %v", status.Signal())
+	case status.ExitStatus() != 0:
+		err = fmt.Errorf("exit status %d", status.ExitStatus())
+	}
+	return p.output.Explain(p.name, err)
+}
+
+// awaitIdle waits until the program has passed on the data of other programs, which have already ended. The port is the one
+// at which it accepts their connections.
+func (c Config) awaitIdle(p *hopProgram, port uint16) {
+	select {
+	case <-p.Done():
+		return
+	default:
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), finishTimeout)
+	defer cancel()
+	if !network.AwaitIdle(ctx, c.programs(), network.Memory{Port: port}) {
+		slog.Warn("Servers have not received everything that the programs have sent.", "program", p.name)
+	}
+}
+
+// programs returns all programs in the namespaces of the hop as a relay.
+func (c Config) programs() network.Relay { return network.Relay{Space: c.Set, PIDs: c.Set.Programs} }
+
+// account is the user who runs a program, and the environment of the program.
+type account struct {
+	user *netns.User // nil stands for root
+	env  []string
+}
+
+// currentAccount returns the user who has started the session.
+func (c Config) currentAccount() account {
+	a := account{env: os.Environ()}
+	if !c.Root {
+		a.user = &netns.User{UID: c.User.UID, GID: c.User.GID}
+	}
+	return a
+}
+
+// accountOf returns another user of the system. This requires root privileges.
+func accountOf(name string) (account, error) {
+	entry, err := user.Lookup(name)
+	if err != nil {
+		return account{}, fmt.Errorf("cannot find the user %q: %w", name, err)
+	}
+	ids := []string{entry.Uid, entry.Gid}
+	groups, err := entry.GroupIds()
+	if err != nil {
+		return account{}, fmt.Errorf("cannot determine the groups of the user %q: %w", name, err)
+	}
+	numbers := make([]int, 0, len(ids)+len(groups))
+	for _, id := range append(ids, groups...) {
+		number, err := strconv.Atoi(id)
+		if err != nil {
+			return account{}, fmt.Errorf("the user %q has the invalid ID %q", name, id)
+		}
+		numbers = append(numbers, number)
+	}
+	return account{
+		user: &netns.User{UID: numbers[0], GID: numbers[1], Groups: numbers[2:]},
+		env:  setVariables(os.Environ(), "HOME="+entry.HomeDir, "USER="+entry.Username, "LOGNAME="+entry.Username),
+	}, nil
+}
+
+// setVariables returns an environment in which the given variables have replaced those with the same names.
+func setVariables(env []string, variables ...string) []string {
+	result := slices.Clone(env)
+	for _, variable := range variables {
+		name := variable[:strings.Index(variable, "=")+1]
+		result = slices.DeleteFunc(result, func(other string) bool { return strings.HasPrefix(other, name) })
+		result = append(result, variable)
+	}
+	return result
+}
+
+// workingDirectory returns the directory in which the user has started pallium, because arguments of a program can be
+// relative to it. If the program must not use it, the result is the root directory.
+func (c Config) workingDirectory(a account) string {
+	directory, err := os.Getwd()
+	if err != nil || c.Root && a.user != nil && !mayExecute(directory, *a.user) {
+		return "/"
+	}
+	return directory
+}
+
+// mayExecute says whether a user has access to a directory, or may execute a file.
+func mayExecute(path string, user netns.User) bool {
+	if user.UID == 0 {
+		return true
+	}
+	path, err := filepath.EvalSymlinks(path)
+	if err == nil {
+		path, err = filepath.Abs(path)
+	}
+	for err == nil {
+		var info os.FileInfo
+		if info, err = os.Stat(path); err != nil {
+			break
+		}
+		permission := os.FileMode(0o001)
+		owner := info.Sys().(*syscall.Stat_t)
+		if int(owner.Uid) == user.UID {
+			permission = 0o100
+		} else if int(owner.Gid) == user.GID || slices.Contains(user.Groups, int(owner.Gid)) {
+			permission = 0o010
+		}
+		if info.Mode()&permission == 0 {
+			return false
+		}
+		if path == "/" {
+			return true
+		}
+		path = filepath.Dir(path)
+	}
+	return false
+}

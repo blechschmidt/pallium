@@ -4,13 +4,13 @@ import (
 	"io"
 	"net/netip"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/blechschmidt/pallium/internal/hops"
+	"github.com/blechschmidt/pallium/internal/netns"
 	"github.com/blechschmidt/pallium/internal/proxy"
 	"github.com/blechschmidt/pallium/internal/security"
 )
@@ -71,7 +71,7 @@ func TestTun2socksCommand(t *testing.T) {
 			}
 			want := test.want
 			if want == "" {
-				if want = path; !isAccessible(filepath.Dir(directory)) {
+				if want = path; !mayExecute(filepath.Dir(directory), netns.User{UID: nobody.UID, GID: nobody.GID}) {
 					continue // The directory for temporary files is private.
 				}
 			}
@@ -98,27 +98,6 @@ func TestCredentials(t *testing.T) {
 	got := credentials(server)
 	if len(got) != 1 || !strings.Contains(server.URL(), got[0]) || strings.ReplaceAll(server.URL(), got[0], "") != server.String() {
 		t.Errorf("got %q for the URL %s", got, server.URL())
-	}
-}
-
-func TestIsAccessible(t *testing.T) {
-	shell, err := exec.LookPath("sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	directory := t.TempDir()
-	private := filepath.Join(directory, "private")
-	if err := os.WriteFile(private, nil, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(directory, "link")
-	if err := os.Symlink(shell, link); err != nil {
-		t.Fatal(err)
-	}
-	for path, want := range map[string]bool{shell: true, link: true, private: false, "/nonexistent/program": false} {
-		if got := isAccessible(path); got != want {
-			t.Errorf("%s: got %t, want %t", path, got, want)
-		}
 	}
 }
 

@@ -15,7 +15,9 @@ import (
 	"github.com/blechschmidt/pallium/internal/ipc"
 	"github.com/blechschmidt/pallium/internal/logging"
 	"github.com/blechschmidt/pallium/internal/netns"
+	"github.com/blechschmidt/pallium/internal/security"
 	"github.com/blechschmidt/pallium/internal/supervisor"
+	"github.com/blechschmidt/pallium/internal/tunnel"
 )
 
 const supervisorRole = "supervisor"
@@ -42,6 +44,9 @@ type (
 		Another bool
 		// Root says whether the user has root privileges. The supervisor always sees itself as root.
 		Root bool
+		User security.User
+		// TrustedFiles contains what the supervisor cannot find out itself without root privileges.
+		TrustedFiles []tunnel.File
 		// Config is the configuration of the profile without the chain, which is encoded separately.
 		Config config.Config
 		Chain  json.RawMessage
@@ -52,6 +57,8 @@ type (
 		Quiet bool
 		// CaptureDir is a directory for recordings of all packets. If it is empty, there are none.
 		CaptureDir ipc.Bytes
+		// CanAsk says that the user can answer questions during the setup.
+		CanAsk bool
 	}
 
 	// information describes the session when the setup is complete.
@@ -108,6 +115,9 @@ func runSession(ctx context.Context, end context.CancelCauseFunc, p plan, resour
 	c := &chain{
 		plan: p, runtimeDir: runtimeDir, directory: directory, hops: completeChain(hopsOfProfile),
 		end: end, cleanup: &resources.Cleanup,
+	}
+	if p.CanAsk {
+		c.ask = resources.Ask
 	}
 	if err := c.connect(ctx); err != nil {
 		return err

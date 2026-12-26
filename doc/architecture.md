@@ -551,6 +551,34 @@ other users could read its arguments. Everything that it writes goes through pal
 password. With root privileges, the program runs as `nobody` as well, and may open its network interface, but not create
 others. At the end, pallium waits until it has nothing left to do.
 
+### Programs that are a proxy
+
+With the option `-D`, `ssh` is a SOCKS proxy. An SSH hop therefore consists of two parts: this program, and a network
+stack that sends the traffic of the next set to it. They use the loopback interface of the set, so that no other set can
+reach the program directly:
+
+```
+program ─────┼── next ── tun0 ═══ network stack ── lo ── ssh ── previous ──┼── next ── tun0 ── … ── server
+```
+
+- **User:** `ssh` runs as the user who has started pallium, or, with root privileges, as the one in the profile. It
+  finds their home directory in the list of users and has their agent. In contrast to the network stack, it runs in all
+  namespaces of the set.
+- **Files of root:** Without root privileges, root has no ID in the namespaces, see [User and group
+  IDs](#user-and-group-ids). `ssh` refuses to use configuration files if someone other than root or the user could have
+  changed them, and does not recognize root there. The front end sees the real owners. It reads the files that only root
+  can change, and the set gets copies that belong to the user. `ssh` still refuses all others.
+- **Kill switch:** `destination` can be an alias, so pallium does not know the address of the server. The set needs its
+  default route, and only the firewall and the additional route in the table of the tunnel block the traffic of the next
+  set. When the program ends, pallium removes the interface of the tunnel and explains the reason.
+- **Other connections:** `ssh` can use the connection of another process, the so-called master, even one outside of the
+  session. The traffic would then bypass the previous hops, so the first arguments of `ssh` prevent this. They have no
+  effect on the additional process for a jump host. Unless the hop is the first one, pallium therefore checks that a
+  program in the set is really connected with another computer.
+- **Output:** What the program writes during the start is a part of the error if it fails. Otherwise, the user sees it
+  afterwards, or before a [question](#questions-to-the-user). Later, pallium only keeps the last lines, which explain
+  why the program has ended.
+
 ### Decision: an own client for proxies
 
 The Python version requires tun2socks for SOCKS, HTTP, SSH and Tor. The Go version uses the network stack that it
@@ -709,8 +737,28 @@ because the program belongs to another session. The front end therefore has to d
 - A program that would get the terminal of the user directly gets `/dev/null` instead if it starts in the background.
   Otherwise, it could take away what the user types into the shell.
 
-The supervisor and its helpers have no controlling terminal. Their questions, for example for the password of an SSH
-key, have to be asked by the front end.
+### Questions to the user
+
+The supervisor and its helpers have no controlling terminal. Only the front end can ask the user something, for example
+the password of an SSH key. A question of `ssh` takes this way:
+
+```
+ssh ── pallium-askpass ── supervisor ── front end ── terminal
+```
+
+- `ssh` can start another program for its questions, whose path is in the variable `SSH_ASKPASS`. In the set, this is
+  pallium itself at a second place. The name of this file determines what it does, because `ssh` chooses the arguments.
+  It sends the question to a socket of the supervisor in the network namespace of the hop, which has no path.
+- The supervisor passes the question on to the front end. This is only possible during the setup, because the terminal
+  belongs to the program of the user later. If there are several questions, the user gets one after another.
+- The front end opens its controlling terminal, so that this works even if the output goes to a file. The user does not
+  see what they type, unless `ssh` wants to know whether a server is the right one. The front end restores the mode of
+  the terminal afterwards, also if the user interrupts it. The text can come from a server, so control characters in it
+  are replaced.
+- The answer is not written to any file, argument or variable.
+
+If there is no terminal, or if the user forces `ssh` to use another program with `SSH_ASKPASS_REQUIRE`, pallium does not
+interfere. Programs that use pallium as a package can answer the questions with the option `Ask`.
 
 ## Cleanup
 
@@ -742,11 +790,14 @@ The supervisor removes a session in this order:
    link, it first passes on what it has received. After that, the last set disappears.
 5. It repeats the steps 1 and 4 for the previous sets.
 
-The program tun2socks passes data on as well, but cannot tell how much it still has in its own memory. The supervisor
-waits until the kernel has nothing more for it, everything that it has sent has been confirmed, and it is not running.
-In addition, tun2socks accepts data from a program before the proxy has answered, and waits for the answer meanwhile.
-The kernel knows how much has arrived in each connection. As long as this is less than an answer, the program is not
-ready.
+The external programs of a hop pass data on as well, but cannot tell how much they still have in their own memory. The
+supervisor waits until the kernel has nothing more for them, everything that they have sent has been confirmed, and they
+are not running. This is not always sufficient:
+
+- `ssh` can have accepted a connection while the server is still opening it. The supervisor therefore also waits until
+  `ssh` has closed the connections of the network stack.
+- `tun2socks` accepts data from a program before the proxy has answered, and waits for the answer meanwhile. The kernel
+  knows how much has arrived in each connection. As long as this is less than an answer, the program is not ready.
 
 In each step, the supervisor stops waiting if other computers have not confirmed anything for two seconds, or after ten
 seconds at the latest, and warns the user that data has been lost. If the end of the session takes longer than three
@@ -815,7 +866,9 @@ There are only three reasons to start another program:
 - The user wants to run it in a session.
 - A profile asks for `slirpnetstack` or `slirp4netns` with the property `slirp_backend`, or for `tun2socks` with
   `tun2socks_path`.
-- It is an application that no Go library can replace, such as OpenVPN.
+- It is an application that no Go library can replace, such as OpenVPN. There are Go libraries for SSH, but they know
+  neither the configuration of the user, for example for jump hosts, nor all types of keys, nor the options in
+  `ssh_args`.
 
 `sysutil.LookupTool` finds such a program. The user can replace it in the global configuration, and `pallium debug`
 shows whether it is installed. `TestExternalPrograms` in `cmd/pallium` knows all places in the source code that may look
@@ -839,7 +892,7 @@ start any.
 | `internal/reexec` | Hidden commands: starting pallium again in another role |
 | `internal/ipc` | Messages with file descriptors over Unix sockets |
 | `internal/sysutil` | Cleanup, processes in the background, their output, external programs, kernel parameters |
-| `internal/supervisor` | Both sides of the connection between front end and supervisor |
+| `internal/supervisor` | Both sides of the connection between front end and supervisor, including questions to the user |
 | `internal/netns` | Sets of namespaces, the init process, mounts, starting programs and joining sessions |
 | `internal/network` | Links between namespaces, addresses, routes, forwarding, the bridge, TUN and TAP devices, the state of the host, and waiting until data has been delivered |
 | `internal/netstack` | The network stack in user space. This is the only package that uses gVisor |
@@ -851,7 +904,7 @@ start any.
 | `internal/nft` | Firewall rules, address translation and packet marks |
 | `internal/capture` | Recording the packets of network interfaces |
 | `internal/dhcp` | Configuration of the machines at a bridge: DHCP and router advertisements |
-| `internal/terminal` | Pseudoterminals, raw mode, copying between two terminals |
+| `internal/terminal` | Pseudoterminals, raw mode, copying between two terminals, and asking the user a question |
 | `internal/dns` | Reading and writing `resolv.conf`, and passing DNS queries on, also over TCP |
 
 ## Rules for new code

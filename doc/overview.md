@@ -52,8 +52,8 @@ another port than 53, for example `tcp://192.0.2.7:5353`.
 
 An empty array means that the programs have no DNS server.
 
-Services of the host that look up names, such as systemd-resolved, nscd or Avahi, are not available in a session, because
-they would not use the chain. This also applies to names that only they know, for example `printer.local`.
+Services of the host that look up names, such as systemd-resolved, nscd or Avahi, are not available in a session,
+because they would not use the chain. This also applies to names that only they know, for example `printer.local`.
 
 ### OpenVPN
 
@@ -94,6 +94,27 @@ A server on the same computer can only be used if it does not listen at a loopba
 
 The server must permit the method `CONNECT` for all ports that the programs use. Many servers do so only for port 443.
 UDP is not possible.
+
+### SSH
+
+| Name | Value |
+|---|---|
+| **type** | `ssh` |
+| **destination** | The server in the form `[user@]host`, or its name in your configuration of `ssh`. |
+| ssh_args | Array of arguments for `ssh`, such as `["-p", "2222"]`. |
+| user | As root: the user of the host who runs `ssh`, with their own configuration and keys. By default, this is root. Without root privileges, it is always your own user. |
+| timeout | Number of seconds after which `ssh` must be connected with the server. The default is 30. The time that you need to answer questions does not count. |
+
+The hop uses the program `ssh`, which reads your usual configuration, keys and known servers. If it needs a password or
+does not know the server yet, it asks you in the terminal. Without a terminal, for example in a profile that you start
+from a menu, use a key without a passphrase or an agent.
+
+The server opens the connections of the programs, so it has to permit TCP forwarding. UDP is not possible.
+
+`ssh` does not share a connection with other processes in a session, whatever your configuration says about
+`ControlMaster`. Otherwise, the connection could bypass the previous hops. If the server is behind a jump host and there
+is already a shared connection with that host, a hop that is not the first one fails. In this case, set `ControlPath` to
+`none` for the jump host.
 
 ### Tor
 

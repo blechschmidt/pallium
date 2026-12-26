@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -35,9 +36,15 @@ type testConfig struct {
 	// or nothing.
 	Failure      string
 	CleanupError bool
+	// Questions are asked at the same time during the setup.
+	Questions []Question
 }
 
-type testInformation struct{ PID int }
+type testInformation struct {
+	PID int
+	// Answers contains the answers to the questions in their order. Errors have the prefix "error: ".
+	Answers []string `json:",omitempty"`
+}
 
 func init() {
 	Register(testRole, func(ctx context.Context, config testConfig, session *Session) error {
@@ -62,8 +69,17 @@ func init() {
 			<-ctx.Done()
 			return errors.New("interrupted setup")
 		}
-		if err := session.Ready(testInformation{PID: os.Getpid()}); err != nil {
+		information := testInformation{PID: os.Getpid(), Answers: make([]string, len(config.Questions))}
+		var questions sync.WaitGroup
+		for i, question := range config.Questions {
+			questions.Go(func() { information.Answers[i] = askSession(ctx, session, question) })
+		}
+		questions.Wait()
+		if err := session.Ready(information); err != nil {
 			return err
+		}
+		if len(config.Questions) > 0 {
+			return errors.New(askSession(ctx, session, Question{Text: "Too late?"}))
 		}
 		switch config.Failure {
 		case "early":
@@ -76,7 +92,7 @@ func init() {
 	})
 	// This role plays the front end, so that the test can kill it.
 	reexec.Register("test-front-end", func(args []string) int {
-		s, err := start(testRole, testConfig{Path: args[0], CleanupError: true}, new(syscall.SysProcAttr))
+		s, err := start(testRole, testConfig{Path: args[0], CleanupError: true}, new(syscall.SysProcAttr), nil)
 		if err != nil {
 			fmt.Println(err)
 			return 1
@@ -87,10 +103,24 @@ func init() {
 	})
 }
 
+func askSession(ctx context.Context, session *Session, question Question) string {
+	answer, err := session.Ask(ctx, question)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	return answer
+}
+
 // startSession starts a session without a user namespace, which not all systems allow.
 func startSession(t *testing.T, config testConfig) *Supervisor {
 	t.Helper()
-	s, err := start(testRole, config, new(syscall.SysProcAttr))
+	return startAsking(t, config, nil)
+}
+
+// startAsking does the same with a function that answers questions.
+func startAsking(t *testing.T, config testConfig, ask Asker) *Supervisor {
+	t.Helper()
+	s, err := start(testRole, config, new(syscall.SysProcAttr), ask)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +323,7 @@ func TestFrontEndKilled(t *testing.T) {
 func TestStart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "file")
 	var information testInformation
-	s, err := Start(t.Context(), testRole, testConfig{Path: path}, &information)
+	s, err := Start(t.Context(), testRole, testConfig{Path: path}, &information, nil)
 	var pathError *fs.PathError
 	if errors.As(err, &pathError) && !security.IsRoot() && errors.Is(err, fs.ErrPermission) {
 		if want := "cannot start the supervisor of the session: "; !strings.HasPrefix(err.Error(), want) {
@@ -312,14 +342,14 @@ func TestStart(t *testing.T) {
 	}
 	checkRemoved(t, path)
 
-	_, err = Start(t.Context(), testRole, testConfig{Path: path, Failure: "error"}, &information)
+	_, err = Start(t.Context(), testRole, testConfig{Path: path, Failure: "error"}, &information, nil)
 	if !errors.Is(err, unix.ENODEV) || err.Error() != "broken setup: no such device" {
 		t.Errorf("got the error %v for a failed setup", err)
 	}
 	checkRemoved(t, path)
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := Start(ctx, testRole, testConfig{Path: path, Failure: "slow"}, &information); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := Start(ctx, testRole, testConfig{Path: path, Failure: "slow"}, &information, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("got the error %v after a timeout", err)
 	}
 	checkRemoved(t, path)

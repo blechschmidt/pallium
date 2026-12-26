@@ -29,7 +29,10 @@ const (
 	firstExtraFD = 3
 )
 
-var roles = make(map[string]func(args []string) int)
+var (
+	roles = make(map[string]func(args []string) int)
+	names = make(map[string]func(args []string) int)
+)
 
 // Register defines a role. The function gets the arguments from Command and returns the exit status. Call Register in
 // an init function.
@@ -40,18 +43,35 @@ func Register(name string, run func(args []string) int) {
 	roles[name] = run
 }
 
+// RegisterName defines a role for processes that other programs start, which choose the arguments. In this case, the role
+// depends on the name of the file, so pallium has to be mounted at a path with this name. The function gets the arguments
+// and returns the exit status. Call RegisterName in an init function.
+func RegisterName(name string, run func(args []string) int) {
+	if _, ok := names[name]; ok {
+		panic("the name " + name + " is already registered")
+	}
+	names[name] = run
+}
+
 // Init prepares the process. If pallium has started itself, Init runs the function of the role and does not return.
 // Every program that uses the other packages has to call it first in its main function.
 func Init() {
 	if err := closeOnExec(); err != nil {
 		exit(err)
 	}
-	if len(os.Args) < 2 || os.Args[1] != hiddenCommand {
+	var named func([]string) int
+	if len(os.Args) > 0 {
+		named = names[filepath.Base(os.Args[0])]
+	}
+	if named == nil && (len(os.Args) < 2 || os.Args[1] != hiddenCommand) {
 		return
 	}
 	// The command line checks this as well, but it does not run in this case.
 	if setuid, err := security.IsSetuid(); err != nil || setuid {
 		exit(errors.Join(err, errors.New("internal commands are not available to a set-user-ID program")))
+	}
+	if named != nil {
+		os.Exit(named(os.Args[1:]))
 	}
 	if len(os.Args) < 3 || roles[os.Args[2]] == nil {
 		exit(fmt.Errorf("unknown internal command: %q", os.Args[2:]))
