@@ -51,6 +51,7 @@ type (
 		Type           string               `json:",omitempty"`
 		Flags          uintptr              `json:",omitempty"`
 		Options        map[string]ipc.Bytes `json:",omitempty"`
+		SkipMissing    bool                 `json:",omitempty"`
 	}
 )
 
@@ -71,7 +72,7 @@ func encodeMounts(mounts []Mount) []mountInstruction {
 	for i, m := range mounts {
 		result[i] = mountInstruction{
 			Source: ipc.Bytes(m.Source), Target: ipc.Bytes(m.Target), Type: m.Type, Flags: m.Flags,
-			Options: convertValues[ipc.Bytes](m.Options),
+			Options: convertValues[ipc.Bytes](m.Options), SkipMissing: m.SkipMissing,
 		}
 	}
 	return result
@@ -82,7 +83,7 @@ func decodeMounts(instructions []mountInstruction) []Mount {
 	for i, m := range instructions {
 		result[i] = Mount{
 			Source: string(m.Source), Target: string(m.Target), Type: m.Type, Flags: m.Flags,
-			Options: convertValues[string](m.Options),
+			Options: convertValues[string](m.Options), SkipMissing: m.SkipMissing,
 		}
 	}
 	return result

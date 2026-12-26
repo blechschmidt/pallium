@@ -43,6 +43,8 @@ type Mount struct {
 	Flags uintptr
 	// Options are the options of the file system. An option without a value has an empty string.
 	Options map[string]string
+	// SkipMissing says that the mount only covers something. It is not necessary if the target is not a directory.
+	SkipMissing bool
 }
 
 func (m Mount) isBind() bool { return m.Type == "" }
@@ -128,6 +130,13 @@ func performMounts(mounts []Mount, prepared func() error) (err error) {
 }
 
 func performMount(m Mount, source *os.File) error {
+	if m.SkipMissing {
+		err := mountAt(m, source, m.Target)
+		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
+			return nil
+		}
+		return err
+	}
 	directory := true
 	if m.isBind() {
 		info, err := source.Stat()

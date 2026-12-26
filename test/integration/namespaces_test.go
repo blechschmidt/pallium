@@ -359,6 +359,22 @@ func TestMounts(t *testing.T) {
 		}
 		expectOutput(t, set.Start, "ls -d /mnt/x 2> /dev/null || echo missing", "missing")
 	})
+	t.Run("covers", func(t *testing.T) {
+		shell(t, set.Start, "mkdir -p /mnt/covers/directory; echo content | tee /mnt/covers/directory/file > /mnt/covers/file")
+		var mounts []netns.Mount
+		for _, name := range []string{"missing", "missing/directory", "file", "file/directory", "directory"} {
+			mounts = append(mounts, netns.Mount{Target: "/mnt/covers/" + name, Type: "tmpfs", SkipMissing: true})
+		}
+		if err := set.Mount(t.Context(), mounts); err != nil {
+			t.Fatal(err)
+		}
+		// There is nothing new, but the content of the directory has disappeared.
+		expectOutput(t, set.Start, "cd /mnt/covers; ls -A . directory; cat file", ".:\ndirectory\nfile\n\ndirectory:\ncontent")
+		unknown := []netns.Mount{{Target: "/mnt/covers/directory", Type: "nonexistent", SkipMissing: true}}
+		if err := set.Mount(t.Context(), unknown); !errors.Is(err, unix.ENODEV) {
+			t.Errorf("got the error %v for an unknown file system", err)
+		}
+	})
 	t.Run("missing source", func(t *testing.T) {
 		set, err := netns.Create(t.Context(), netns.Config{
 			UserNamespace: !privileged(), Mounts: []netns.Mount{{Source: "/nonexistent", Target: "/mnt"}},

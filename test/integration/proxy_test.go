@@ -576,6 +576,28 @@ func testDNS(t *testing.T, c palliumClient) {
 			t.Errorf("nscd has got the requests %q from the session", got)
 		}
 	})
+	t.Run("late_host_services", func(t *testing.T) {
+		// A service can start during the session, and then even replace its directory.
+		remove := func() { c.shell(t, "rm -rf /run/nscd") }
+		remove()
+		defer remove()
+		s, _ := start(t, chainOf(dummy(public4)))
+		for range 3 {
+			remove()
+			c.shell(t, "mkdir /run/nscd; touch /run/nscd/socket")
+			for index := range 2 {
+				eventually(t, func() error {
+					if got := s.exec(t, index, "ls -A /run/nscd"); got != "" {
+						return fmt.Errorf("the programs in namespace %d see the files %q", index, got)
+					}
+					return nil
+				})
+			}
+		}
+		if text := s.text(); text != "ready\n" {
+			t.Errorf("got the messages %q", text)
+		}
+	})
 	t.Run("propagation", func(t *testing.T) {
 		socks, http := socksHop(c.lab, c.lab.SOCKS.IPv4), httpHop(c.lab, c.lab.HTTPProxy.IPv4)
 		for name, test := range map[string]struct {

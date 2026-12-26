@@ -54,6 +54,8 @@ An empty array means that the programs have no DNS server.
 
 Services of the host that look up names, such as systemd-resolved, nscd or Avahi, are not available in a session,
 because they would not use the chain. This also applies to names that only they know, for example `printer.local`.
+However, programs can still reach some of these services over D-Bus. For example, the queries of `resolvectl` do not go
+through the chain.
 
 ### OpenVPN
 

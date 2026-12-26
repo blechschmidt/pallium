@@ -5,14 +5,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
 	"time"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/blechschmidt/pallium/internal/config"
 	"github.com/blechschmidt/pallium/internal/dhcp"
@@ -55,7 +52,8 @@ type chain struct {
 	// versions contains the IP versions that the system supports. Every link has a network of each.
 	versions []network.Version
 	// sets contains the namespaces of the hops that have been connected so far.
-	sets []*netns.Namespace
+	sets         []*netns.Namespace
+	nameServices *nameServiceGuard
 	// relays contains other processes that pass on data of the session.
 	relays []network.Relay
 
@@ -111,6 +109,7 @@ func (c *chain) connect(ctx context.Context) error {
 	c.pool = network.NewPool(c.reservedAddresses()...)
 	c.versions = network.Versions()
 	c.provided, c.withoutServers = c.versions, -1
+	c.nameServices = watchNameServices(nameServices, c.cleanup)
 	var err error
 	if c.resolvConf, c.localServer, err = hostResolvConf(); err != nil {
 		return err
@@ -305,29 +304,6 @@ func (c *chain) chooseServers(servers []hops.DNSServer, link network.Link) {
 	}
 }
 
-// nameServices contains the directories with the sockets of services that look up names for the programs of the host. The C
-// library prefers them to the servers in resolv.conf, so their queries would bypass the session.
-var nameServices = []string{
-	"/run/systemd/resolve", // systemd-resolved
-	"/run/nscd",
-	"/run/avahi-daemon",
-}
-
-// hideNameServices returns mounts that cover those of the directories that exist. It does not matter if their services
-// create new sockets in the meantime.
-func hideNameServices(directories []string) []netns.Mount {
-	var mounts []netns.Mount
-	for _, directory := range directories {
-		if info, err := os.Stat(directory); err == nil && info.IsDir() {
-			mounts = append(mounts, netns.Mount{
-				Target: directory, Type: "tmpfs", Flags: unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC | unix.MS_RDONLY,
-				Options: map[string]string{"mode": "0755"},
-			})
-		}
-	}
-	return mounts
-}
-
 func (c *chain) createNamespaces(ctx context.Context, index int) (*netns.Namespace, error) {
 	etcDir := c.etcDir(index)
 	if err := makeDirectory(etcDir, etcMode); err != nil {
@@ -335,7 +311,6 @@ func (c *chain) createNamespaces(ctx context.Context, index int) (*netns.Namespa
 	}
 	settings := netns.Config{
 		UserNamespace: !c.Root, EtcDir: etcDir, RuntimeDir: c.runtimeDir, Hostname: c.Config.Sandbox.Hostname,
-		Mounts: hideNameServices(nameServices),
 	}
 	if c.resolvConf != nil {
 		settings.Files = map[string][]byte{dns.ResolvConfPath: c.resolvConf}
@@ -345,7 +320,7 @@ func (c *chain) createNamespaces(ctx context.Context, index int) (*netns.Namespa
 		return nil, err
 	}
 	c.cleanup.Add(set.Close)
-	return set, nil
+	return set, c.nameServices.hideFrom(ctx, set)
 }
 
 // link connects the last set of namespaces with the one before it, or with the host.

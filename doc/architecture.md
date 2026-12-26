@@ -629,7 +629,10 @@ same as if the file contained it.
 
 **Name services of the host:** The C library asks services such as systemd-resolved, nscd and Avahi before it reads
 `resolv.conf`, if they are installed. They use the network of the host, so names that a program looks up would become
-known there. That is why the directories with their sockets are covered in every set. Programs then use `resolv.conf`.
+known there. That is why the directories with their sockets are covered in every set. Programs then use `resolv.conf`. A
+service can also start later than the session, or start again. systemd then creates its directory or replaces it, which
+removes what has covered the old one. The supervisor learns of new directories from the kernel (`inotify`) and covers
+them, too.
 
 **TCP:** The property can demand that a server is asked over TCP. pallium does the same with all servers if a tunnel in
 the chain does not support UDP. The next set then finds a server of the session in its `resolv.conf`:

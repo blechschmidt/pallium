@@ -290,18 +290,6 @@ func TestChooseServers(t *testing.T) {
 	}
 }
 
-func TestHideNameServices(t *testing.T) {
-	directory := t.TempDir()
-	existing, file := filepath.Join(directory, "directory"), filepath.Join(directory, "file")
-	if err := errors.Join(os.Mkdir(existing, 0o755), os.WriteFile(file, nil, 0o644)); err != nil {
-		t.Fatal(err)
-	}
-	mounts := hideNameServices([]string{filepath.Join(directory, "missing"), existing, file})
-	if len(mounts) != 1 || mounts[0].Source != "" || mounts[0].Target != existing || mounts[0].Type != "tmpfs" {
-		t.Errorf("got the mounts %+v, want only one at %s", mounts, existing)
-	}
-}
-
 func TestNamespaceList(t *testing.T) {
 	var list namespaceList
 	if _, err := list.find(-1); err != errBeingSetUp {
