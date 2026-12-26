@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -325,6 +326,16 @@ func testRootEnvironment(t *testing.T, home string) {
 		}
 		expectText(t, execIn(t, "john", "cat /tmp/planted 2> /dev/null || echo missing; rm -f /tmp/planted"), test.planted)
 	}
+}
+
+// identityOf returns what the program id prints about a user of the host.
+func identityOf(t *testing.T, name string) string {
+	t.Helper()
+	out, err := exec.Command("id", name).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
 }
 
 // ownerOfFile returns the ID of the user to whom a file belongs.
@@ -693,6 +704,13 @@ import threading; threading.Thread(target=print, args=("thread",)).start()`
 		expectText(t, inSandbox(t, `{"virtuser": "filtered", "unpriv_user_ns": false}`, "whoami; pwd; unshare --user true 2>&1 || true"),
 			"filtered\n/home/filtered\nunshare: unshare failed: Operation not permitted\n")
 	})
+
+	// Of the programs above, some have not even started. The session must not wait for the end of any of them.
+	start := time.Now()
+	f.end()
+	if waited := time.Since(start); waited > 4*time.Second {
+		t.Errorf("the session has ended only after %v", waited)
+	}
 }
 
 // TestKeyrings checks that programs in a sandbox cannot use the keys that the kernel stores for the user, for example those of
@@ -760,15 +778,13 @@ func TestRealUser(t *testing.T) {
 	defer f.end()
 
 	t.Run("identity", func(t *testing.T) {
-		groups, err := exec.Command("id", "tester").Output()
-		if err != nil {
-			t.Fatal(err)
-		}
 		expectText(t, execIn(t, "real", `id; pwd; echo "$HOME,$USER,$LOGNAME,$SHELL,$XDG_RUNTIME_DIR"; grep -E 'NoNewPrivs|Cap(Inh|Prm|Eff|Amb)' /proc/self/status | tr -s '\t' ' '`),
-			string(groups)+account.HomeDir+"\n"+account.HomeDir+",tester,tester,/bin/bash,\n"+
+			identityOf(t, "tester")+account.HomeDir+"\n"+account.HomeDir+",tester,tester,/bin/bash,\n"+
 				"CapInh: 0000000000000000\nCapPrm: 0000000000000000\nCapEff: 0000000000000000\nCapAmb: 0000000000000000\nNoNewPrivs: 1\n")
 		// The command of the profile runs as this user, too.
 		expectText(t, execIn(t, "real", "ps -o user= -C sleep"), "tester\n")
+		// This user is a member of further groups.
+		expectText(t, inSandbox(t, `{"user": "syslog"}`, "id"), identityOf(t, "syslog"))
 	})
 	t.Run("isolation", func(t *testing.T) {
 		for _, command := range []string{

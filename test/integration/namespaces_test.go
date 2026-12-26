@@ -503,13 +503,18 @@ func testDirectoryOfUser(t *testing.T) {
 		}
 	}
 	before := describeTree(t, directory+"/closed")
+	umask := unix.Umask(0o077) // The new files are for all users even so.
 	set := createSet(t, netns.Config{Mounts: []netns.Mount{
 		{Source: directory + "/source", Target: directory + "/open/a/file", Exact: true}, {Source: directory + "/source", Target: directory + "/closed/b/file", Exact: true},
 	}})
+	unix.Umask(umask)
 	expectOutput(t, set.Start, "cd "+directory+"; cat open/a/file closed/b/file closed/link; stat --format ' %u %g %a' open open/a closed; ls -A closed",
 		fmt.Sprintf("contentcontentown %d %d 750\n %[1]d %d 755\n %[1]d %[2]d 511\nb\nlink\nsub", user.UID, user.GID))
 	if owner := ownerOfFile(t, directory+"/open/a/file"); owner != user.UID {
 		t.Errorf("the new file belongs to the user %d", owner)
+	}
+	if mode := modeOf(t, directory+"/open/a/file"); mode != "644" {
+		t.Errorf("the new file has the permissions %s", mode)
 	}
 	if after := describeTree(t, directory+"/closed"); after != before {
 		t.Errorf("a directory that the user cannot change has changed from\n%s\nto\n%s", before, after)
@@ -572,13 +577,13 @@ func testSeparateDirectory(t *testing.T) {
 	}
 	defer listener.Close()
 	go http.Serve(listener, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "answer") }))
-	set := createSet(t, netns.Config{Mounts: []netns.Mount{{Target: directory + "/covered", Type: "tmpfs"}}})
-	shell(t, set.Start, "echo inside > "+directory+"/covered/file")
+	set := createSet(t, netns.Config{Mounts: []netns.Mount{{Target: directory + "/covered", Type: "tmpfs"}, {Target: directory + "/service/deeper", Type: "tmpfs"}}})
+	shell(t, set.Start, "cd "+directory+"; echo inside > covered/file; echo deeper > service/deeper/file")
 	if err := set.Separate(t.Context(), directory, "hidden", "missing"); err != nil {
 		t.Fatal(err)
 	}
-	expectOutput(t, set.Start, "cd "+directory+"; ls -A; stat --format %a .; readlink broken-link; cat link covered/file; stat --format %F fifo",
-		"broken-link\ncovered\nfifo\nlink\nservice\nsocket\n755\nnowhere\ncontentinside\nfifo")
+	expectOutput(t, set.Start, "cd "+directory+"; ls -A; stat --format %a .; readlink broken-link; cat link covered/file service/deeper/file; stat --format %F fifo",
+		"broken-link\ncovered\nfifo\nlink\nservice\nsocket\n755\nnowhere\ncontentinside\ndeeper\nfifo")
 	expectOutput(t, set.Start, "curl -sS --unix-socket "+directory+"/socket http://service", "answer")
 	shell(t, set.Start, "cd "+directory+"; echo changed > service/file; echo 2 > program.pid; mkdir hidden; touch hidden/new new")
 	checkFile(t, directory+"/service/file", "changed\n")

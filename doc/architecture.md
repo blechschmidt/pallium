@@ -287,7 +287,9 @@ not have.
 - A goroutine that is started in the function runs on another thread, and thus in the network namespace of the host. The
   same applies to functions that start goroutines, such as `net.Dial` with a host name.
 - Files in `/proc/sys/net` belong to the namespace of the thread that opens them.
-- The main thread of a Go program never ends. `Do` does not use it, because it would keep the namespace alive.
+- The main thread of a Go program never ends. `Do` does not use it, because it would keep the namespace alive. The init
+  process does not start programs on it either: `/proc/<pid>/root`, through which `pallium cp` finds the files of a
+  sandbox, belongs to this thread, and not to the one that has moved to the namespace of `runsc`.
 
 ## Links between namespaces
 
@@ -1116,9 +1118,13 @@ If standard input, output and error of the front end are all terminals, the prog
 - When the size of the window changes, the front end changes the size of the new terminal.
 - The front end restores the mode of the terminal on every way out.
 
-Otherwise, the program gets the files of the front end directly, for example if the output goes to another program. In
-both cases, the terminal of the user is not the controlling terminal of the program, so the program cannot type commands
-into it.
+Otherwise, the program gets the files of the front end directly, for example if the output goes to another program. If one
+of the files is a terminal, a second one with a copy of the data would not be suitable: the other program can use the
+terminal of the user at the same time, as `less` does, so the front end must not take its input. The disadvantage is that
+a process which remains in the session afterwards can still read from this terminal.
+
+In both cases, the terminal of the user is not the controlling terminal of the program, so the program cannot type
+commands into it.
 
 The front end passes `SIGINT`, `SIGQUIT`, `SIGTERM`, `SIGHUP`, `SIGUSR1` and `SIGUSR2` on to the process group of the
 program. It keeps ignoring signals that were already ignored when it was started, as is the case after `nohup`. If the
@@ -1266,8 +1272,9 @@ In a [sandbox](#sandbox), the following applies in addition:
   `/etc`, because the DNS servers can change later.
 - The home directory of a virtual user and all permitted files of the user can have been changed by the programs. pallium
   does not trust them in the next session.
-- The programs can use the terminal of the user only through pallium, which passes on the data, see [Terminal and
-  signals](#terminal-and-signals). They cannot simulate input for the shell of the user.
+- The programs cannot simulate input for the shell of the user. They can use the terminal only through pallium, which
+  passes on the data, unless the user redirects a part of the input or output, see [Terminal and
+  signals](#terminal-and-signals).
 
 With [gVisor](#gvisor), programs have no contact with the kernel of the host, and do not see any of its processes, not
 even the init process of the set. Root on gVisor has no power over them either. However, gVisor accesses the files of the

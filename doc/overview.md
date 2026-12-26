@@ -378,6 +378,11 @@ The programs get the environment variables of the shell in which you start palli
 such as a password or an access token, remove it before you start a program that you do not trust, for example with
 `env -u GITHUB_TOKEN pallium run my_profile`.
 
+If you redirect only a part of the input and output of `pallium exec` or `pallium shell`, as in
+`pallium exec my_profile program > file`, the program uses your terminal directly for the rest. A process that it leaves
+behind can read what you type there later, for example a password, until the session ends. In the case of a program that
+you do not trust, redirect either nothing or everything, for example with `< /dev/null 2>&1 | cat`.
+
 A sandbox does not limit how much memory, processor time and disk space the programs use. Without [gVisor](#gvisor), it
 does not protect the system from programs that exploit vulnerabilities of the Linux kernel. The programs can also use the
 network, including the [services of the host](#access-to-the-host), unless you restrict it with `routes`.

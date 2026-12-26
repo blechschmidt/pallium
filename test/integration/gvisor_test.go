@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -156,7 +157,7 @@ func TestGVisor(t *testing.T) {
 		busy.waitForText("ready")
 		start := time.Now()
 		f.end()
-		if waited := time.Since(start); waited > 12*time.Second {
+		if waited := time.Since(start); waited > 9*time.Second { // Without an orderly end, it takes 11 seconds.
 			t.Errorf("the session has ended only after %v", waited)
 		}
 		if status := busy.wait(); status == 0 {
@@ -323,7 +324,7 @@ func testGuestTerminal(t *testing.T) {
 		u.expect(want)
 	}
 	const prompt = "prompt> "
-	run("PS1='pro''mpt> '", prompt)
+	run("HISTFILE=; PS1='pro''mpt> '", prompt) // Without the first part, bash would leave a file behind.
 	run("echo \"size $(stty size)\"", "size 31 99\r\n"+prompt)
 	run("echo open-$((1 + 1)) > /dev/tty", "open-2\r\n"+prompt)
 	// The size changes together with that of the window, and the user can stop a program, continue it, and end it. The program
@@ -396,30 +397,32 @@ func testGuestIsolation(t *testing.T) {
 		expectText(t, execIn(t, "guest", "unshare --mount sh -ec 'umount /dev/pts /dev /sys /proc; ls -A /dev /sys /proc; mkdir /tmp/x; mount -t tmpfs x /tmp/x'; hostname changed; hostname"),
 			"/dev:\n\n/proc:\n\n/sys:\nchanged\n")
 		execIn(t, "guest", "hostname pallium")
-		for _, family := range []string{"AF_INET", "AF_INET6", "AF_PACKET"} {
-			got := pallium(t, "exec", "guest", "python3", "-c", "import socket; socket.socket(socket."+family+", socket.SOCK_RAW, 1)")
-			if got.status == 0 || !strings.Contains(got.stderr, "Operation not permitted") {
-				t.Errorf("%s: got %+v for a raw socket", family, got)
-			}
-		}
+		pallium(t, "exec", "guest", "python3", "-S", "-c", `import socket
+for family in socket.AF_INET, socket.AF_INET6, socket.AF_PACKET:
+    try:
+        socket.socket(family, socket.SOCK_RAW, 1)
+    except OSError as error:
+        print(error.strerror)`).expect(t, 0, strings.Repeat("Operation not permitted\n", 3), "")
 		if name, err := os.Hostname(); err != nil || name == "changed" {
 			t.Errorf("the host has the name %q (%v)", name, err)
 		}
 		return
 	}
 
-	// Each command prints something if it is successful.
-	var commands strings.Builder
-	for _, command := range []string{
+	commands := []string{
 		"umount /tmp", "umount --lazy /home/guest", "umount /proc", "mount -t tmpfs x /mnt", "hostname changed", "ip link set lo down", "ip address add 192.0.2.1/32 dev lo",
 		"chroot / true", "mknod /tmp/device b 8 0", "chown 1 /tmp", "nsenter --target 1 --mount true", "nsenter --target 1 --user true", "ls /proc/1/root/", "ls /proc/1/cwd/",
 		"ls /proc/1/fd/0", "cat /proc/1/environ", "cat /proc/1/mem", "cat /proc/1/maps", "cp /bin/true /proc/1/exe", "echo 0 > /proc/1/uid_map", "sudo --non-interactive true",
 		"cat /etc/shadow", "unshare --mount true", "unshare --net true", "unshare --user --map-root-user --mount umount /tmp", "unshare --user --map-root-user --mount umount /proc",
-		"unshare --user --map-root-user hostname changed", "unshare --user --map-root-user ip link set lo down", "touch /usr/changed", "touch /etc/shadow",
-	} {
-		fmt.Fprintf(&commands, "if (%s) > /dev/null 2>&1; then echo %q; fi\n", command, command)
+		"unshare --user --map-root-user hostname changed", "unshare --user --map-root-user ip link set lo down", "touch /usr/changed", "touch /etc/shadow", "kill -KILL 1",
 	}
-	expectText(t, execIn(t, "guest", commands.String()+"kill -KILL 1 2> /dev/null || hostname"), "pallium\n")
+	for some := range slices.Chunk(commands, 8) { // Programs start slowly on gVisor.
+		var script strings.Builder
+		for _, command := range some {
+			fmt.Fprintf(&script, "if (%s) > /dev/null 2>&1; then echo %q; fi\n", command, command)
+		}
+		expectText(t, execIn(t, "guest", script.String()+"hostname"), "pallium\n") // Successful commands would appear in the output.
+	}
 	expectText(t, execIn(t, "guest", "whoami; ls /home; ls -A /proc | grep -c version"), "guest\nguest\n1\n") // All this has had no effect.
 }
 
@@ -535,14 +538,11 @@ func TestGVisorUser(t *testing.T) {
 	addProfile(t, "real", `{"sandbox": {"gvisor": true, "user": "tester"}, "run": {"command": "echo ready; exec sleep 1206"}}`)
 	f := startWaiting(t, "real")
 	defer f.end()
-	identity, err := exec.Command("id", "tester").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	expectText(t, execIn(t, "real", "id; pwd; grep -E 'NoNewPrivs|Cap(Inh|Prm|Eff|Bnd|Amb)' /proc/self/status | tr -s '\\t' ' '; ps -o user= -C sleep"), string(identity)+"/home/tester\n"+
+	expectText(t, execIn(t, "real", "id; pwd; grep -E 'NoNewPrivs|Cap(Inh|Prm|Eff|Bnd|Amb)' /proc/self/status | tr -s '\\t' ' '; ps -o user= -C sleep"), identityOf(t, "tester")+"/home/tester\n"+
 		"CapInh: 0000000000000000\nCapPrm: 0000000000000000\nCapEff: 0000000000000000\nCapBnd: 0000000000000000\nCapAmb: 0000000000000000\nNoNewPrivs: 1\ntester\n")
 	expectText(t, execIn(t, "real", "grep -E 'Uid|CapEff' /proc/$PPID/status | tr -s '\\t' ' '"), // the wrapper of the program
 		fmt.Sprintf("Uid: %d %[1]d %[1]d %[1]d\nCapEff: 0000000000000000\n", user.UID))
+	expectText(t, inSandbox(t, `{"gvisor": true, "user": "syslog"}`, "id"), identityOf(t, "syslog")) // a member of further groups
 	expectText(t, execIn(t, "real", "cd "+directory+"/own; cat file; echo new > new"), "own")
 	if owner := ownerOfFile(t, directory+"/own/new"); owner != user.UID {
 		t.Errorf("a new file belongs to the user %d", owner)
@@ -645,15 +645,7 @@ func TestGVisorFailure(t *testing.T) {
 	t.Run("unexpected end", func(t *testing.T) {
 		f := startPallium(t, "exec", `{"sandbox": {"gvisor": true}}`, "sh", "-c", "echo ready; exec sleep 1208")
 		f.waitForText("ready")
-		eventually(t, func() error {
-			out, _ := exec.Command("pgrep", "--full", "^runsc-(sandbox|sentry) ").Output()
-			for _, process := range strings.Fields(string(out)) {
-				if pid, err := strconv.Atoi(process); err == nil && isDescendant(process, f.cmd.Process.Pid) { // not one of another session
-					return unix.Kill(pid, unix.SIGKILL)
-				}
-			}
-			return errors.New("the process that runs all programs does not exist")
-		})
+		killGuest(t, f.cmd.Process.Pid)
 		start := time.Now()
 		if status := f.wait(); status != 1 || !strings.Contains(f.text(), "gVisor has ended unexpectedly") {
 			t.Errorf("got the status %d and the output %q", status, f.text())
@@ -663,6 +655,20 @@ func TestGVisorFailure(t *testing.T) {
 		}
 	})
 	check.nothingRemains()
+}
+
+// killGuest ends gVisor by force. The given process has to be the one that has started the session, or an ancestor of it.
+func killGuest(t *testing.T, ancestor int) {
+	t.Helper()
+	eventually(t, func() error {
+		out, _ := exec.Command("pgrep", "--full", "^runsc-(sandbox|sentry) ").Output()
+		for _, process := range strings.Fields(string(out)) {
+			if pid, err := strconv.Atoi(process); err == nil && isDescendant(process, ancestor) { // not one of another session
+				return unix.Kill(pid, unix.SIGKILL)
+			}
+		}
+		return errors.New("the process that runs all programs does not exist")
+	})
 }
 
 // onGVisor is what follows the properties of the network in a profile, so that programs run on gVisor.
@@ -756,6 +762,7 @@ func TestGuestNamespace(t *testing.T) {
 	if err := set.StartGuest(ctx); err != nil {
 		t.Fatal(err)
 	}
+	ctx = t.Context()
 	script := "cd " + directory + "; cat /etc/resolv.conf; echo; for name in covered new; do echo $name: $(ls -A $name 2> /dev/null); done; cat new/target 2> /dev/null || echo missing"
 	expectOutput(t, set.Start, script, "first\ncovered: file\nnew:\nmissing")
 	if err := set.ReplaceFiles(ctx, resolvConf("second")); err != nil {
@@ -773,5 +780,16 @@ func TestGuestNamespace(t *testing.T) {
 	expectOutput(t, set.Start, "umask; hostname; echo changed > /etc/resolv.conf; cat /etc/resolv.conf", "0027\nguest\nchanged")
 	if content, err := os.ReadFile(dns.ResolvConfPath); err != nil || strings.Contains(string(content), "changed") {
 		t.Errorf("the file of the host contains %q (%v)", content, err)
+	}
+	// Without gVisor, the set cannot run programs any more, so it ends as well.
+	killGuest(t, os.Getpid())
+	select {
+	case <-set.Done():
+	case <-time.After(waitTime):
+		t.Fatal("the namespaces still exist")
+	}
+	const want = "the init process has ended unexpectedly: exit status 1"
+	if err := set.Mount(t.Context(), []netns.Mount{{Target: "/mnt", Type: "tmpfs"}}); err == nil || err.Error() != want {
+		t.Errorf("got the error %v, want %s", err, want)
 	}
 }
