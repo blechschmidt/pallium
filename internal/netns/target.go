@@ -180,7 +180,7 @@ func openTarget(path string, exact bool, create func(name string, last bool) fun
 		}
 		next.Close()
 		if exact {
-			return nil, fmt.Errorf("%s is a symbolic link, which a program could have created. Use the path to which it leads", filepath.Join(where, name))
+			return nil, fmt.Errorf("%s is a symbolic link, which a program could have created. Remove it, or use the path to which it leads", filepath.Join(where, name))
 		}
 		if links++; links > maxLinks {
 			return nil, unix.ELOOP

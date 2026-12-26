@@ -234,7 +234,7 @@ func TestExactPath(t *testing.T) {
 		"real/file": "", "real": "", "real/link": "real/link", "real/outside/new": "real/outside", "through/file": "through", "through": "through",
 	} {
 		path := filepath.Join(directory, name)
-		want := fmt.Sprintf("open %s: %s is a symbolic link, which a program could have created. Use the path to which it leads", path, filepath.Join(directory, link))
+		want := fmt.Sprintf("open %s: %s is a symbolic link, which a program could have created. Remove it, or use the path to which it leads", path, filepath.Join(directory, link))
 		check := func(what string, err error) {
 			t.Helper()
 			if (link != "" || err != nil) && (err == nil || !strings.HasSuffix(err.Error(), want)) {

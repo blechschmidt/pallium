@@ -2,12 +2,15 @@ package sandbox
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/blechschmidt/pallium/internal/netns"
 )
 
 const arrow = " -> "
@@ -16,10 +19,16 @@ const arrow = " -> "
 // path, an arrow, and its text.
 func newHost(t *testing.T, files ...string) host {
 	t.Helper()
-	root := t.TempDir()
+	h := host{root: t.TempDir()}
+	writeFiles(t, h, files...)
+	return h
+}
+
+func writeFiles(t *testing.T, h host, files ...string) {
+	t.Helper()
 	for _, file := range files {
 		name, text, isLink := strings.Cut(file, arrow)
-		path := filepath.Join(root, name)
+		path := filepath.Join(h.root, name)
 		err := os.MkdirAll(filepath.Dir(path), 0o755)
 		switch {
 		case isLink:
@@ -33,7 +42,6 @@ func newHost(t *testing.T, files ...string) host {
 			t.Fatal(err)
 		}
 	}
-	return host{root: root}
 }
 
 func TestFind(t *testing.T) {
@@ -88,32 +96,53 @@ func TestFind(t *testing.T) {
 		"plus":               {"/dev/video0+*", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := h.find(test.pattern)
+			search := lookup{host: h}
+			got, err := search.find(test.pattern)
 			slices.Sort(got)
-			if err != nil || !slices.Equal(got, test.want) {
-				t.Errorf("%s: got (%q, %v), want %q", test.pattern, got, err, test.want)
+			if err != nil || !slices.Equal(got, test.want) || len(search.failures) > 0 {
+				t.Errorf("%s: got (%q, %v), want %q; failures: %v", test.pattern, got, err, test.want, search.failures)
 			}
 		})
 	}
 
 	t.Run("invalid", func(t *testing.T) {
 		const want = "the pattern /dev/[z-a] is invalid"
-		if got, err := h.find("/dev/[z-a]"); err == nil || !strings.HasPrefix(err.Error(), want) {
+		if got, err := (&lookup{host: h}).find("/dev/[z-a]"); err == nil || !strings.HasPrefix(err.Error(), want) {
 			t.Errorf("got (%q, %v), want the error %q", got, err, want)
 		}
 	})
-	t.Run("unreadable", func(t *testing.T) {
+	t.Run("without permission", func(t *testing.T) {
 		if os.Getuid() == 0 {
 			t.Skip("root can read every directory")
 		}
-		h := newHost(t, "/secret/file", "/open/file")
-		if err := os.Chmod(h.root+"/secret", 0o100); err != nil {
-			t.Fatal(err)
+		h := newHost(t, "/unreadable/file", "/closed/directory/file", "/open/file")
+		for name, mode := range map[string]fs.FileMode{"/unreadable": 0o100, "/closed": 0o600} {
+			if err := os.Chmod(h.root+name, mode); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(h.root+name, 0o700) })
 		}
-		t.Cleanup(func() { os.Chmod(h.root+"/secret", 0o700) })
-		got, err := h.find("/*/*")
-		if err != nil || !slices.Equal(got, []string{"/open/file"}) {
-			t.Errorf("got (%q, %v)", got, err)
+		for pattern, test := range map[string]struct{ files, failures []string }{
+			"/*/*":                    {[]string{"/open/file"}, []string{"/unreadable", "/closed/directory"}},
+			"/*/file":                 {[]string{"/open/file", "/unreadable/file"}, []string{"/closed/file"}},
+			"/closed/directory/file":  {nil, []string{"/closed/directory/file"}},
+			"/closed/directory/":      {nil, []string{"/closed/directory"}},
+			"/unreadable/**/file":     {[]string{"/unreadable/file"}, []string{"/unreadable"}},
+			"/closed/**/file":         {nil, []string{"/closed/directory", "/closed/file"}},
+			"/open/file/below/a/file": {},
+		} {
+			search := lookup{host: h}
+			files, err := search.find(pattern)
+			slices.Sort(files)
+			var failures []string
+			for _, failure := range search.failures {
+				if failures = append(failures, failure.path); !errors.Is(failure.err, fs.ErrPermission) {
+					t.Errorf("%s: got the error %v for %s", pattern, failure.err, failure.path)
+				}
+			}
+			if err != nil || !slices.Equal(files, test.files) || !slices.Equal(failures, test.failures) {
+				t.Errorf("%s: got (%q, %v) and the failures %q", pattern, files, err, failures)
+			}
 		}
 	})
 }
@@ -122,6 +151,7 @@ func TestTrace(t *testing.T) {
 	h := newHost(t,
 		"/usr/bin/tool", "/bin -> usr/bin", "/absolute -> /bin/tool", "/a/b/absolute -> /usr", "/a/b/up -> ../../bin", "/a/b/beyond -> ../../../../usr", "/loop -> loop",
 		"/dangling -> missing/file", "/self -> .", "/proc/", "/mounts -> /proc/self/mounts", "/proc-parent -> /proc/../bin", "/root -> /",
+		"/through-file -> usr/bin/tool/../tool", "/in-file -> usr/bin/tool/.",
 	)
 	h.replaced = []string{"/etc/resolv.conf"}
 	for name, test := range map[string]struct {
@@ -143,24 +173,75 @@ func TestTrace(t *testing.T) {
 		"in proc":      {"/mounts", "/proc/self/mounts", []link{{"/mounts", "/proc/self/mounts"}}},
 		"through proc": {"/proc-parent", "/usr/bin", []link{{"/proc-parent", "/proc/../bin"}, {"/bin", "usr/bin"}}},
 		"replaced":     {"/etc/resolv.conf", "", nil}, // The directory does not exist.
+		"through file": {"/through-file", "", []link{{"/through-file", "usr/bin/tool/../tool"}}},
+		"in file":      {"/in-file", "", []link{{"/in-file", "usr/bin/tool/."}}},
+		"file as path": {"/usr/bin/tool/..", "", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, links := h.trace(test.path)
+			got, links := (&lookup{host: h}).trace(test.path)
 			if got != test.want || !reflect.DeepEqual(links, test.links) {
 				t.Errorf("%s: got (%q, %q), want (%q, %q)", test.path, got, links, test.want, test.links)
 			}
 		})
 	}
 	t.Run("loop", func(t *testing.T) {
-		if got, links := h.trace("/loop"); got != "" || len(links) != maxLinks+1 {
+		if got, links := (&lookup{host: h}).trace("/loop"); got != "" || len(links) != maxLinks+1 {
 			t.Errorf("got (%q, %q)", got, links)
 		}
 	})
 	t.Run("replaced link", func(t *testing.T) {
 		h := newHost(t, "/etc/resolv.conf -> /run/missing")
 		h.replaced = []string{"/etc/resolv.conf"}
-		if got, links := h.trace("/etc/resolv.conf"); got != "/etc/resolv.conf" || links != nil {
+		if got, links := (&lookup{host: h}).trace("/etc/resolv.conf"); got != "/etc/resolv.conf" || links != nil {
 			t.Errorf("got (%q, %q)", got, links)
 		}
 	})
+}
+
+func TestPermissions(t *testing.T) {
+	const user, group, otherGroup = 12345, 12346, 12347
+	h := newHost(t, "/closed/", "/group/", "/open/", "/private/")
+	own := uint32(os.Getgid()) // the group of the new files
+	for name, mode := range map[string]fs.FileMode{"/closed": 0o755, "/group": 0o775, "/open": 0o757, "/private": 0o700} {
+		if err := os.Chmod(h.root+name, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, test := range map[string]struct {
+		programs   *netns.User
+		changeable []string
+	}{
+		"root":        {nil, nil},
+		"other":       {&netns.User{UID: user, GID: group, Groups: []int{otherGroup}}, []string{"/missing", "/open"}},
+		"same group":  {&netns.User{UID: user, GID: int(own)}, []string{"/group", "/missing", "/open"}},
+		"other group": {&netns.User{UID: user, GID: group, Groups: []int{otherGroup, int(own)}}, []string{"/group", "/missing", "/open"}},
+		"owner":       {&netns.User{UID: os.Getuid(), GID: group}, []string{"/closed", "/group", "/missing", "/open", "/private"}},
+	} {
+		h.programs = test.programs
+		var changeable []string
+		for _, directory := range []string{"/closed", "/group", "/missing", "/open", "/private"} {
+			if h.canChange(directory) {
+				changeable = append(changeable, directory)
+			}
+		}
+		if !slices.Equal(changeable, test.changeable) {
+			t.Errorf("%s: the programs can change %q, want %q", name, changeable, test.changeable)
+		}
+	}
+
+	if os.Getuid() == 0 {
+		return
+	}
+	// The kernel answers for the current user.
+	system := host{programs: &netns.User{UID: os.Getuid(), GID: os.Getgid()}}
+	for directory, want := range map[string]struct{ change, enter bool }{"/usr": {false, true}, "/root": {false, false}, "/tmp": {true, true}, h.root: {true, true}} {
+		if change, enter := system.canChange(directory), system.canEnter(directory); change != want.change || enter != want.enter {
+			t.Errorf("%s: the current user can change it: %v, can enter it: %v", directory, change, enter)
+		}
+	}
+	// This process does not know what others can access, except for programs of the real root.
+	system.programs = &netns.User{UID: user}
+	if other := system.canEnter("/root"); !other || (host{}).canEnter("/root") {
+		t.Error("the answer for other users is wrong")
+	}
 }

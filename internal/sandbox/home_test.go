@@ -283,7 +283,7 @@ func TestNew(t *testing.T) {
 	t.Run("persistent home", func(t *testing.T) {
 		homes := t.TempDir()
 		got := create(t, config.Sandbox{VirtualUser: &config.VirtualUser{Name: "jane", NoSkeleton: true}}, homes)
-		want := netns.Mount{Source: homes + "/jane/home", Target: "/home/jane", Original: true}
+		want := netns.Mount{Source: homes + "/jane/home", Target: "/home/jane", Original: true, Exact: true}
 		if home := find(got.Mounts, "/home/jane"); home == nil || !reflect.DeepEqual(*home, want) {
 			t.Errorf("got the mount %+v, want %+v", home, want)
 		}
@@ -313,7 +313,7 @@ func TestNew(t *testing.T) {
 			account.User = user
 			got := create(t, config.Sandbox{VirtualUser: &config.VirtualUser{Name: "$tmp"}}, homes)
 			want := netns.Mount{
-				Source: "pallium", Target: "/home/jane", Type: "tmpfs", Flags: unix.MS_NOSUID | unix.MS_NODEV, Options: map[string]string{"mode": "0700"},
+				Source: "pallium", Target: "/home/jane", Type: "tmpfs", Flags: unix.MS_NOSUID | unix.MS_NODEV, Options: map[string]string{"mode": "0700"}, Exact: true,
 			}
 			if user != nil {
 				want.Options["uid"], want.Options["gid"] = "1234", "1235"

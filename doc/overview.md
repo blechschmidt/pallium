@@ -423,7 +423,8 @@ With a virtual user or the property `paths`, programs can only access the follow
 
 | Path | Content |
 |---|---|
-| `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/etc` | The files of the host. Changes of files directly in `/etc` are lost at the end of the session. |
+| `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64` | The files of the host |
+| `/etc` | The files of the host with the changes of the session, for example of the DNS servers. Programs cannot change them. |
 | `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`, `/dev/tty` | The devices of the host |
 | `/tmp`, `/var/tmp`, `/run`, `/dev/shm` | Empty directories in memory |
 | `/proc`, `/sys`, `/dev/pts`, `/dev/mqueue` | New file systems with the processes, the network interfaces, the terminals and the message queues of the session |
@@ -434,7 +435,7 @@ usual permissions apply in addition, so a program cannot read any file that you 
 
 The directory with your profiles and the home directories of all virtual users is never available, not even if it is in a
 directory that is, such as `/etc/pallium` for root. It can contain passwords. Only a rule for exactly this directory or
-for something in it changes this, and `bind`, which makes a directory available with everything in it.
+for something in it changes this.
 
 The object `paths` changes this selection:
 
@@ -472,19 +473,41 @@ a name, so `/home/you/*` does not include hidden files. `**` stands for any numb
 `/usr/**/test`. A path with a slash at the end only stands for a directory.
 
 Files that do not exist when the session starts are ignored. This also means that a rule in `blacklist` has no effect on
-files that appear later. It is therefore better to specify a directory than a pattern for the files in it.
+files that appear later. It is therefore better to specify a directory than a pattern for the files in it. The same
+applies to a single file that is replaced during a session, which many programs do when they save a file: the new one is
+not excluded in this session.
 
 #### Which rule applies
 
 - A rule for a directory applies to everything in it for which there is no other rule. In this way, you can exclude a
   directory in one that is available, and the other way around.
-- For the same path, a rule of the profile takes precedence over the table above. Among the rules of the profile, one for
-  the path itself takes precedence over a pattern.
+- For the same path, a rule of the profile takes precedence over the table above.
+- A rule for the path itself takes precedence over a pattern. This includes the paths in the table, and `/usr/lib`,
+  `/usr/lib64` and `/usr/share`. For example, `/usr/*` in `blacklist` does not exclude them, but `/usr/share` does.
 - If two rules of the profile contradict each other, pallium reports an error and does not start any program.
 - If a path is a symbolic link, or contains one, the rule applies to the file to which it leads. If this file is
-  excluded, it is not available under any other path either.
+  excluded, it is not available under any other path either, not even with `bind`.
+- If programs can create files in the directory of such a link, pallium does not start the session. Otherwise, a program
+  could let the link lead to another of your files. Specify the path of the file itself instead.
+- The root directory itself cannot be in `whitelist`. The pattern `/*` stands for everything in it.
 - Programs always see `/proc` with the processes of the session. It cannot be excluded, because pallium needs it itself.
   You can exclude files in it, such as `/proc/sys`.
+
+#### Excluded files in available directories
+
+It is safer to make exactly those files available that a program needs than to make a whole directory available and to
+exclude some files in it. In particular, do not make your complete home directory available to programs that you do not
+trust. They could change the settings of your shell, for example, and thus gain access to everything.
+
+Programs cannot read excluded files. However, if a program can change the directory of such a file, it can rename or
+delete the file in some cases, because every program can create mount namespaces of its own. The next session would not
+exclude it under the new name. pallium notices this at the end of the session and shows a warning. If you move the file
+back, the rule applies again. pallium also warns you if there is no file at an excluded path. With
+[`"unpriv_user_ns": false`](#user-namespaces) or [`"gvisor": true`](#gvisor), programs cannot do this.
+
+Programs also cannot rename a directory that contains an excluded file. They get the error message "Device or resource
+busy". It is also a separate file system for them, so they have to copy files instead of moving them there. Most programs
+do this on their own.
 
 #### Mount points
 

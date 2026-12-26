@@ -119,12 +119,19 @@ func runSession(ctx context.Context, end context.CancelCauseFunc, p plan, resour
 	}
 	slog.Debug("the session starts", "index", index, "directory", string(directory))
 	restrictions, err := sandbox.New(ctx, sandbox.Settings{
-		Config: p.Config.Sandbox, Account: p.Account, Homes: string(p.Homes), ConfigDir: string(p.ConfigDir),
+		Config: p.Config.Sandbox, Root: p.Root, Account: p.Account, Homes: string(p.Homes), ConfigDir: string(p.ConfigDir),
 		Programs: p.Programs,
 	})
 	if err != nil {
 		return err
 	}
+	warn := func(warnings []string) {
+		for _, warning := range warnings {
+			slog.Warn(warning)
+		}
+	}
+	warn(restrictions.Warnings())
+	resources.Cleanup.Add(func() error { warn(restrictions.Close()); return nil }) // The namespaces end before that.
 
 	c := &chain{
 		plan: p, runtimeDir: runtimeDir, directory: directory, hops: completeChain(hopsOfProfile), sandbox: restrictions,

@@ -940,6 +940,37 @@ result with a simulation of the mounts, which looks up every path like the kerne
 **Order.** A directory always comes before what is in it. Otherwise, its mount would cover the others. The order in the
 profile has no influence.
 
+**Files at two places.** With `bind`, a file of the host can appear at another path. The rules for its own path apply
+there, too, unless there is a rule for the path in the sandbox. A file that a profile excludes is therefore not
+available at any place.
+
+**Protection of the rules.** The meaning of a rule must not change because programs have changed files in a previous
+session. This is only possible in directories in which they can create and rename files. `host.canChange` determines
+this from the owner and the permissions. For these directories, `view` and `builder` do the following:
+
+| What a program could do | What pallium does |
+|---|---|
+| Replace a path in the profile by a symbolic link, so that the rule applies to another file | If there is a link in such a directory, the session does not start. The only exception are links that match a pattern in `blacklist`. They can only exclude more files |
+| Rename a directory that contains an excluded file or the place of another mount | The kernel does not permit to rename the place of a mount. If necessary, the directory is therefore mounted on itself (`needsProtection`) |
+| Rename the excluded file | It is the place of a mount as well. This is only a protection in the mount namespace of the sandbox, see below |
+| Make sure that nothing is at the path of an excluded file at the start of a session | pallium shows a warning, because the file could have another name |
+| Withdraw the permission for a directory, so that it is unknown what is in it | If a rule may exclude something in it, and if programs could access it, the session does not start |
+
+A program can create a mount namespace in a user namespace of its own, and remove all mounts there. The kernel makes
+sure that it still cannot read what they cover. However, with a directory that it has opened before, it can rename or
+delete an excluded file, because the kernel only considers the mounts of the current namespace. The next session would
+then find the file under a name for which there is no rule. pallium cannot prevent this. The supervisor keeps the
+excluded files open (`guard.go`), compares their paths at the end of the session, and warns the user if one of them has
+changed. Without user namespaces, or on [gVisor](#gvisor), programs do not have this possibility.
+
+If root runs the programs, none of this is necessary, because nothing restricts them anyway. This does not apply to
+gVisor. pallium does not examine directories that are not available in the session, although programs in a session of
+another profile could change them.
+
+**Read-only files.** The programs cannot change anything in `/etc`. Otherwise, a file that belongs to the user could for
+example determine which libraries a program loads that runs as root of the set. The init process changes these files
+through its own descriptor.
+
 **New files on the host.** Only the target of a mount can create files on the host, see [Mounts](#mounts). The home
 directory of a new virtual user has another name until the skeleton has been copied, and a lock makes a second session
 wait. Otherwise, the rest of the skeleton would be missing forever if the user interrupted the first start. A temporary
@@ -1218,8 +1249,8 @@ the profile contains the property `user`.
 In a [sandbox](#sandbox), the following applies in addition:
 
 - Files that are not permitted are not only hidden: there is no mount below which they could appear again. Paths that a
-  profile excludes in a permitted directory are the only exception. As the programs cannot remove mounts, this is no
-  difference for them, but it is one for programs that run as root of the set.
+  profile excludes in a permitted directory are the only exception. The programs cannot read them, but [rename or delete
+  them](#sandbox) in some cases. Programs that run as root of the set can remove the mount.
 - A program that runs as root of the set belongs to the same user namespace as the init process, and can control it. The
   init process therefore closes all files outside of the sandbox after the mounts. It only keeps its own version of
   `/etc`, because the DNS servers can change later.

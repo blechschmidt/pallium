@@ -410,7 +410,7 @@ func TestPaths(t *testing.T) {
 		checkFile(t, "single", "changed\n")
 		writeFile(t, "single", "single")
 		pallium(t, "exec", `{"sandbox": {"paths": {"bind": [["/x", "/nonexistent"]]}}}`, "true").expect(t, 1, "",
-			"Error: cannot set up hop 0 (dummy): cannot create the namespaces: cannot mount /nonexistent at /x: open /nonexistent: no such file or directory\n")
+			"Error: cannot restrict the file system: cannot mount /nonexistent at /x: open /nonexistent: no such file or directory\n")
 	})
 
 	t.Run("missing_target", func(t *testing.T) { // the test test_mount of the Python version
@@ -475,6 +475,126 @@ func TestPaths(t *testing.T) {
 			if want := isAffected && os.Getuid() == 0; got.status != 0 || strings.Contains(got.stderr, message) != want {
 				t.Errorf("%s: got %+v, want a warning: %t", sandbox, got, want)
 			}
+		}
+	})
+}
+
+// renameScript renames a file regardless of the mounts of the sandbox. Every program can do this in a mount namespace of its own. The
+// arguments are the directory, the old name and the new one. The number of the system call pivot_root is that for amd64.
+const renameScript = `import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+def call(function, *arguments):
+    if function(*arguments) < 0: sys.exit(os.strerror(ctypes.get_errno()))
+directory, user, group = os.open(sys.argv[1], os.O_RDONLY), os.getuid(), os.getgid()
+call(libc.unshare, 0x10020000)
+for name, content in ("setgroups", "deny"), ("uid_map", "0 %d 1" % user), ("gid_map", "0 %d 1" % group):
+    with open("/proc/self/" + name, "w") as file: file.write(content)
+os.mkdir("/tmp/new")
+call(libc.mount, b"x", b"/tmp/new", b"tmpfs", 0, None)
+os.chdir("/tmp/new")
+os.mkdir("old")
+call(libc.syscall, 155, b".", b"old")
+call(libc.umount2, b"/old", 2)
+os.rename(sys.argv[2], sys.argv[3], src_dir_fd=directory, dst_dir_fd=directory)`
+
+// excludedFiles creates a directory with files that programs can change, and returns its path. The last result is a property for
+// the sandbox that makes the programs run as the owner of the files.
+func excludedFiles(t *testing.T) (directory, user string) {
+	t.Helper()
+	directory = t.TempDir()
+	for _, name := range []string{"visible", "key", "a/b/secret", "a/b/visible", "hidden/file"} {
+		writeFile(t, directory+"/tree/"+name, name)
+	}
+	if err := os.Symlink("a/b/secret", directory+"/tree/link"); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getuid() != 0 {
+		return directory, ""
+	}
+	// Nothing restricts root in a sandbox.
+	succeedsCommand(t, "chown", "-R", "tester:", directory+"/tree")
+	succeedsCommand(t, "chmod", "755", directory, filepath.Dir(directory))
+	return directory, `"user": "tester", `
+}
+
+func succeedsCommand(t *testing.T, name string, args ...string) {
+	t.Helper()
+	if out, err := exec.Command(name, args...).CombinedOutput(); err != nil {
+		t.Fatalf("%s %q: %s (%v)", name, args, out, err)
+	}
+}
+
+// TestExcludedFiles checks that programs cannot get access to files that the profile excludes by changing other files, neither in
+// the same session nor in a later one.
+func TestExcludedFiles(t *testing.T) {
+	directory, user := excludedFiles(t)
+	tree := directory + "/tree"
+	const rules = `"blacklist": ["%s/tree/key", "%[1]s/tree/hidden", "%[1]s/tree/a/b/secret"]`
+	sandbox := func(rules string) string {
+		return "{" + user + `"paths": {` + strings.ReplaceAll(rules, "%[1]s", "%s") + "}}"
+	}
+	fill := func(text string) string { return strings.ReplaceAll(text, "%s", directory) }
+	profile := fill(sandbox(`"whitelist": ["%s/tree"], ` + rules))
+	unchanged := func(t *testing.T) {
+		t.Helper()
+		for _, name := range []string{"key", "a/b/secret", "hidden/file"} {
+			checkFile(t, tree+"/"+name, name)
+		}
+	}
+
+	t.Run("rename", func(t *testing.T) {
+		// The kernel protects the places of the mounts, and those in the directories between them.
+		script := "cd " + tree + `; try() { if "$@" 2> error; then echo "possible: $*"; else sed 's/.*: //' error; fi; }
+			for file in key hidden a/b/secret a/b a; do try mv $file $file.new; done; for file in key hidden a/b/secret; do try rm -rf $file; done
+			try cat a/b/secret; try ls hidden; mv visible moved; echo new > a/b/new; mv a/b/visible a/b/moved; ls -A . a/b; rm error`
+		expectText(t, inSandbox(t, profile, script), strings.Repeat("Device or resource busy\n", 8)+strings.Repeat("Permission denied\n", 2)+
+			".:\na\nerror\nhidden\nkey\nlink\nmoved\n\na/b:\nmoved\nnew\nsecret\n")
+		unchanged(t)
+		checkFile(t, tree+"/a/b/new", "new\n") // The other files are those of the host.
+	})
+	t.Run("bind", func(t *testing.T) {
+		script := `cat /data/key /data/a/b/secret 2>&1 | sed 's/.*: //'; ls /data/hidden 2>&1 | sed 's/.*: //'; mv /data/a /data/new 2>&1 | sed 's/.*: //'; cat /data/a/b/moved`
+		expectText(t, inSandbox(t, fill(sandbox(`"bind": [["/data", "%s/tree"]], `+rules)), script),
+			strings.Repeat("Permission denied\n", 3)+"Device or resource busy\na/b/visible")
+		unchanged(t)
+	})
+	t.Run("etc", func(t *testing.T) {
+		expectText(t, inSandbox(t, profile, `(echo x > /etc/resolv.conf) 2>&1 | sed 's/.*: //'; (echo x > /etc/new) 2>&1 | sed 's/.*: //'`), strings.Repeat("Read-only file system\n", 2))
+	})
+	t.Run("link", func(t *testing.T) {
+		for rules, want := range map[string]string{
+			`"whitelist": ["%s/tree"], "blacklist": ["%s/tree/link"]`:                     "",
+			`"whitelist": ["%s/tree"], "bind": [["/data", "%s/tree/link"]]`:               "",
+			`"whitelist": ["%s/tree", "%s/tree/link"]`:                                    "",
+			`"whitelist": ["%s/tree"], "blacklist": ["%s/tree/l*", "%s/tree/a/b/secret"]`: "Permission denied\n",
+			`"whitelist": ["%s/tree/link"]`:                                               "a/b/secret",
+			`"bind": [["/data", "%s/tree/link"]]`:                                         "No such file or directory\n",
+		} {
+			got := pallium(t, "exec", fmt.Sprintf(`{"sandbox": %s}`, fill(sandbox(rules))), "sh", "-c", "cat "+tree+"/link 2>&1 | sed 's/.*: //'")
+			if want == "" {
+				got.expect(t, 1, "", fill("Error: cannot restrict the file system: %s/tree/link is a symbolic link, and the programs in the sandbox could "+
+					"change where it leads. Use the path %s/tree/a/b/secret instead\n"))
+			} else {
+				got.expect(t, 0, want, "")
+			}
+		}
+	})
+	t.Run("missing", func(t *testing.T) {
+		got := runCommand(t, exec.Command("pallium", "exec", fmt.Sprintf(`{"sandbox": %s}`, fill(sandbox(`"whitelist": ["%s/tree"], "blacklist": ["%s/tree/missing"]`))), "true"), "")
+		if want := "The sandbox does not exclude " + tree + "/missing, because there is no such file."; got.status != 0 || !strings.Contains(got.stderr, want) {
+			t.Errorf("got %+v, want the warning %q", got, want)
+		}
+	})
+	t.Run("other namespace", func(t *testing.T) {
+		script := "python3 -c '" + renameScript + "' " + tree + "/a/b secret renamed; cat " + tree + "/a/b/renamed"
+		got := pallium(t, "exec", strings.Replace(fmt.Sprintf(`{"sandbox": %s}`, profile), `"paths"`, `"unpriv_user_ns": false, "paths"`, 1), "sh", "-c", script)
+		got.expect(t, 1, "", "Operation not permitted\ncat: "+tree+"/a/b/renamed: No such file or directory\n")
+		unchanged(t)
+
+		got = runCommand(t, exec.Command("pallium", "exec", fmt.Sprintf(`{"sandbox": %s}`, profile), "sh", "-c", script), "")
+		if got.status != 1 || got.stdout != "" || !strings.Contains(got.stderr, "cat: "+tree+"/a/b/renamed: Permission denied\n") ||
+			!strings.Contains(got.stderr, fill("%s/tree/a/b/secret, which the profile excludes, is now at %s/tree/a/b/renamed.")) {
+			t.Errorf("got %+v, want no access and a warning", got)
 		}
 	})
 }

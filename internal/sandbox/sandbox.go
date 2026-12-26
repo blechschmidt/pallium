@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -21,6 +22,8 @@ import (
 // Settings are what a sandbox depends on.
 type Settings struct {
 	Config config.Sandbox
+	// Root says whether the user has root privileges. The current process always sees itself as root.
+	Root bool
 	// Account is the one for the programs, see [FindAccount].
 	Account Account
 	// Homes is the directory with the files of the virtual users.
@@ -35,7 +38,8 @@ type Settings struct {
 // Sandbox describes the restrictions for the last namespaces of a session.
 type Sandbox struct {
 	Settings
-	mounts []netns.Mount
+	layout layout
+	guard  *guard // nil if programs have access to all files
 	files  map[string]netns.File
 	gvisor *gvisor.Installation // nil if the programs run on the kernel of the host
 }
@@ -88,18 +92,45 @@ func New(ctx context.Context, settings Settings) (*Sandbox, error) {
 			mounts = append(mounts, netns.Mount{Source: path, Target: path})
 		}
 	}
+	h := host{replaced: append(slices.Collect(maps.Keys(s.files)), dns.ResolvConfPath), hidden: settings.ConfigDir, programs: s.programs()}
 	var err error
-	if s.mounts, err = build(host{replaced: replacedFiles, hidden: settings.ConfigDir}, settings.Config.Paths, mounts); err != nil {
+	if s.layout, err = build(h, settings.Config.Paths, mounts); err != nil {
 		return nil, fmt.Errorf("cannot restrict the file system: %w", err)
 	}
+	if count := len(s.layout.excluded); count > maxGuarded {
+		s.layout.warnings = append(s.layout.warnings, fmt.Sprintf("The profile excludes %d files that programs could rename. The sandbox only "+
+			"notices it for %d of them. Exclude whole directories instead.", count, maxGuarded))
+	}
+	s.guard = newGuard(s.layout.excluded)
 	return s, nil
 }
 
-// replacedFiles contains all files for which a session can have its own version.
-var replacedFiles = []string{dns.ResolvConfPath, passwdPath, groupPath, hostnamePath}
+// programs returns the user who runs the programs, or nil if this is the real root. On gVisor, root has no power over mounts.
+func (s *Sandbox) programs() *netns.User {
+	switch user := s.Account.User; {
+	case user != nil && user.UID != 0:
+		return user
+	case s.Root && !s.Config.GVisor:
+		return nil
+	default:
+		return &netns.User{UID: os.Getuid(), GID: os.Getgid()}
+	}
+}
+
+// Warnings returns messages for the user about rules that may not do what the user expects.
+func (s *Sandbox) Warnings() []string { return s.layout.warnings }
+
+// Close releases all resources after the programs have ended. It returns messages for the user about excluded files that
+// have got another name meanwhile.
+func (s *Sandbox) Close() []string {
+	if s.guard == nil {
+		return nil
+	}
+	return s.guard.close()
+}
 
 // build applies the rules for the file system. The additional mounts are defaults, which the profile can replace.
-func build(h host, paths *config.Paths, additional []netns.Mount) ([]netns.Mount, error) {
+func build(h host, paths *config.Paths, additional []netns.Mount) (layout, error) {
 	v := newView(h)
 	isDefault := paths == nil || paths.Mode == config.PathModeAppend
 	if paths == nil {
@@ -109,7 +140,7 @@ func build(h host, paths *config.Paths, additional []netns.Mount) ([]netns.Mount
 	if isDefault {
 		for _, path := range systemFiles {
 			if err := v.add(path, rule{kind: allowed}); err != nil {
-				return nil, err
+				return layout{}, err
 			}
 		}
 		for _, link := range deviceLinks {
@@ -117,9 +148,10 @@ func build(h host, paths *config.Paths, additional []netns.Mount) ([]netns.Mount
 		}
 	}
 	if h.hidden != "" {
-		if directory, _ := h.trace(h.hidden); directory != "" {
+		search := lookup{host: h}
+		if directory, _ := search.trace(h.hidden); directory != "" {
 			if err := v.node(directory).apply(rule{kind: denied}); err != nil {
-				return nil, err
+				return layout{}, err
 			}
 		}
 	}
@@ -129,7 +161,7 @@ func build(h host, paths *config.Paths, additional []netns.Mount) ([]netns.Mount
 	}{{denied, paths.Blacklist}, {allowed, paths.Whitelist}} {
 		for _, pattern := range list.patterns {
 			if err := v.add(pattern, rule{kind: list.kind, custom: true}); err != nil {
-				return nil, err
+				return layout{}, err
 			}
 		}
 	}
@@ -143,29 +175,29 @@ func build(h host, paths *config.Paths, additional []netns.Mount) ([]netns.Mount
 			continue
 		}
 		if err := v.place(m, false); err != nil {
-			return nil, err
+			return layout{}, err
 		}
 	}
 	for _, m := range paths.Bind {
 		source, err := filepath.Abs(m.Source) // Like other relative paths, it refers to the current directory of the user.
 		if err != nil {
-			return nil, err
+			return layout{}, err
 		}
 		if err := v.place(netns.Mount{Source: source, Target: m.Target}, true); err != nil {
-			return nil, err
+			return layout{}, err
 		}
 	}
 	for _, m := range paths.FSMount {
 		if err := v.place(newFileSystem(m), true); err != nil {
-			return nil, err
+			return layout{}, err
 		}
 	}
-	return v.mounts(), nil
+	return v.mounts()
 }
 
 // Configure adds the restrictions to the configuration of the last namespaces.
 func (s *Sandbox) Configure(c *netns.Config) {
-	c.Mounts = append(c.Mounts, s.mounts...)
+	c.Mounts = append(c.Mounts, s.layout.mounts...)
 	for path, file := range s.files {
 		if c.Files == nil {
 			c.Files = make(map[string]netns.File)
