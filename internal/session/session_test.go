@@ -286,17 +286,6 @@ func TestEnter(t *testing.T) {
 	}
 }
 
-func TestIsLocalServer(t *testing.T) {
-	c := chain{ownServer: []netip.Addr{netip.MustParseAddr("10.112.108.1"), netip.MustParseAddr("fd70::1")}}
-	for address, want := range map[string]bool{
-		"127.0.0.53": true, "::1": true, "10.112.108.1": true, "fd70::1": true, "10.112.108.2": false, "1.1.1.1": false,
-	} {
-		if got := c.isLocalServer(netip.MustParseAddr(address)); got != want {
-			t.Errorf("got %v for %s", got, address)
-		}
-	}
-}
-
 func TestChooseServers(t *testing.T) {
 	const own = "10.0.0.2" // at the end of the link
 	link := network.Link{Networks: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/30"), netip.MustParsePrefix("fd00::/64")}}
@@ -322,7 +311,9 @@ func TestChooseServers(t *testing.T) {
 		"hop without UDP": {servers: []hops.DNSServer{server("192.0.2.1:53", false)}, noUDP: true, content: own, overTCP: "192.0.2.1:53"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := &chain{noUDP: test.noUDP, localServer: loopbackIPv4, ownServer: []netip.Addr{loopbackIPv4}, withoutServers: 1}
+			c := &chain{
+				noUDP: test.noUDP, localServer: loopbackIPv4, ownServer: []netip.Addr{loopbackIPv4}, provider: new(provider), withoutServers: 1,
+			}
 			c.chooseServers(test.servers, link)
 			var content, overTCP []string
 			for _, server := range dns.ParseResolvConf(c.resolvConf) {
@@ -344,8 +335,8 @@ func TestChooseServers(t *testing.T) {
 			if !slices.Equal(c.ownServer, want) {
 				t.Errorf("got the own server %v, want %v", c.ownServer, want)
 			}
-			if c.localServer.IsValid() || c.withoutServers != -1 {
-				t.Errorf("got the local server %v and hop %d without servers", c.localServer, c.withoutServers)
+			if c.localServer.IsValid() || c.provider != nil || c.withoutServers != -1 {
+				t.Errorf("got the local server %v, the provider %v and hop %d without servers", c.localServer, c.provider, c.withoutServers)
 			}
 		})
 	}

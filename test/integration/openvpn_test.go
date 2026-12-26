@@ -345,6 +345,48 @@ func (c palliumClient) testOpenVPNReconnection(t *testing.T) {
 		interrupt(t, s)
 		expectConnection(t, s)
 	})
+
+	// The server can change its mind until the next connection.
+	changeOptions := func(t *testing.T, tunnel services.OpenVPNTunnel, options string) {
+		t.Helper()
+		writeFile(t, tunnel.ClientOptions, options)
+		t.Cleanup(func() {
+			if err := os.Remove(tunnel.ClientOptions); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	for name, options := range map[string]string{"new interface": "nobind", "same interface": sameInterface} {
+		t.Run("other DNS server, "+name, func(t *testing.T) {
+			dummy := object{"type": "dummy"}
+			s := c.start(t, chainOf(c.changedOpenVPNHop(t, server.UDP, "nobind", options).with("quiet", false), dummy, dummy).String())
+			changeOptions(t, server.UDP, "push-remove \"dhcp-option DNS\"\npush \"dhcp-option DNS "+public4+"\"\n")
+			interrupt(t, s)
+			eventually(t, func() error {
+				for _, namespace := range []int{1, 2} {
+					if got := s.exec(t, namespace, "cat /etc/resolv.conf"); got != "nameserver "+public4 {
+						return fmt.Errorf("resolv.conf in the namespace %d contains %q", namespace, got)
+					}
+				}
+				return nil
+			})
+			expectConnection(t, s)
+			if got := s.exec(t, 0, "cat /etc/resolv.conf"); got == "nameserver "+public4 {
+				t.Error("openvpn would use the server in the tunnel")
+			}
+			c.pallium(t, "exec", s.profile, "curl", "-sS", "--max-time", "60", "http://"+services.WebIPv4Name).expect(t, 0, server.IPv4.String(), "")
+		})
+	}
+	t.Run("rejected credentials", func(t *testing.T) {
+		// The option makes openvpn ask pallium for others without an end.
+		s := c.start(t, chainOf(c.changedOpenVPNHop(t, server.UserPass, "nobind", "nobind\nauth-retry interact\nconnect-retry 1").with(
+			"username", server.Username).with("password", server.Password)).String())
+		s.last(t).expectSeenAs(t, public4, server.IPv4)
+		changeOptions(t, server.UserPass, "disable\n")
+		kill(t, s.program(t, 0, "openvpn"), syscall.SIGUSR1)
+		s.waitForText(`The hop does not work any more, so its traffic is blocked. hop=0 reason="the server has rejected the username or the password`)
+		s.last(t).expectRejected(t, public4)
+	})
 }
 
 // testOpenVPNQuestions enters the credentials for the server in the terminal in which pallium runs.

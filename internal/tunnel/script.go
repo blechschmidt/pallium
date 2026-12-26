@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -90,10 +89,12 @@ func (c Config) startScript(ctx context.Context, hop *hops.Script, cleanup *sysu
 		return nil, err
 	}
 	// The script can have changed the file, or the servers of the previous hop are supposed to be used through the tunnel.
-	if t.ResolvConf, err = c.Set.ReadFile(ctx, dns.ResolvConfPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	t.Servers, err = c.serversIn(ctx, dns.ResolvConfPath, func(content []byte) Servers {
+		return Servers{dns.ParseResolvConf(content), content}
+	}, cleanup)
+	if err != nil {
 		return nil, err
 	}
-	t.DNS = dns.ParseResolvConf(t.ResolvConf)
 	removal, err := device.WatchRemoval()
 	if err != nil {
 		return nil, err

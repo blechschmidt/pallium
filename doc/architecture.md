@@ -667,8 +667,8 @@ A script does the same with any other client. pallium does not know what happens
 - **End of the setup:** Programs in the background may still have to set up the network interface when the script has
   ended. As long as there are any, pallium waits until the interface has an address and routes, and until they do not
   change any more. Otherwise, it only looks once.
-- **DNS:** The next set gets the content of `/etc/resolv.conf` at this time, including search domains and options. Only
-  the servers that it cannot reach are missing, such as those with a loopback address.
+- **DNS:** The next set gets the content of `/etc/resolv.conf`, including search domains and options. Only the servers that
+  it cannot reach are missing, such as those with a loopback address.
 - **Failure:** The kernel reports when the network interface disappears. If there is no new one with the same name after
   five seconds, the user gets a message. The kill switch works in the meantime, too.
 
@@ -749,6 +749,10 @@ case with systemd-resolved, it gets those that systemd-resolved uses itself. If 
 user space passes the queries on, and there is a warning in all other cases. If the file `resolv.conf` of the host does
 not exist or does not contain any server, programs on the host use the one at `127.0.0.1`. For a session, this is the
 same as if the file contained it.
+
+**Changes:** A VPN can get other servers when it connects again. The supervisor then replaces `resolv.conf` in all sets
+that use the servers of this hop. `openvpn` reports them after every connection. For `pppd` and scripts, the supervisor
+watches the file that they write (`inotify`). The DHCP server of a [bridge](#bridge) still announces the old ones.
 
 **Name services of the host:** The C library asks services such as systemd-resolved, nscd and Avahi before it reads
 `resolv.conf`, if they are installed. They use the network of the host, so names that a program looks up would become

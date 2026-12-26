@@ -1,14 +1,18 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"net/netip"
 	"os"
 	"slices"
+	"sync"
 
 	"github.com/blechschmidt/pallium/internal/dns"
 	"github.com/blechschmidt/pallium/internal/netns"
+	"github.com/blechschmidt/pallium/internal/tunnel"
 )
 
 // resolvedPath is the path of a file in which systemd-resolved lists the DNS servers that it uses itself.
@@ -48,6 +52,73 @@ func findResolvConf(path, alternative string) (content []byte, local netip.Addr,
 }
 
 func isReachable(server netip.Addr) bool { return !dns.IsLocal(server) }
+
+// provider is a hop whose DNS servers the following ones use, up to the next one with servers of its own. A VPN can get others
+// while the session runs, for example when it connects again.
+type provider struct {
+	hop int
+	// ownServer contains the addresses of the DNS server that belongs to the session. It answers only this hop.
+	ownServer []netip.Addr
+
+	mu sync.Mutex
+	// users contains the namespaces of the hops that use the servers.
+	users []fileReplacer
+	// changed is the file /etc/resolv.conf for them if the servers have changed since the start of the hop.
+	changed []byte
+}
+
+// fileReplacer is the part of [netns.Namespace] that a provider needs.
+type fileReplacer interface {
+	ReplaceFiles(ctx context.Context, files map[string]netns.File) error
+	Done() <-chan struct{}
+}
+
+// usable leaves out the DNS servers that only answer the hop itself, the previous one or the host. They cannot be reached
+// through a tunnel.
+func (p *provider) usable(servers tunnel.Servers) tunnel.Servers {
+	servers.DNS = slices.DeleteFunc(slices.Clone(servers.DNS), func(server netip.Addr) bool {
+		return dns.IsLocal(server) || slices.Contains(p.ownServer, server)
+	})
+	return servers
+}
+
+// addUser makes sure that a set of namespaces gets to know about changes of the servers.
+func (p *provider) addUser(ctx context.Context, set fileReplacer) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.users = append(p.users, set)
+	if p.changed == nil {
+		return nil
+	}
+	return set.ReplaceFiles(ctx, resolvConfFile(p.changed))
+}
+
+// change makes all users use other servers.
+func (p *provider) change(servers tunnel.Servers) {
+	servers = p.usable(servers)
+	if len(servers.DNS) == 0 {
+		return // The old ones may work again.
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	slog.Debug("the DNS servers of a hop have changed", "hop", p.hop, "servers", servers.DNS)
+	p.changed = formatServers(servers)
+	for _, set := range p.users {
+		if err := set.ReplaceFiles(context.Background(), resolvConfFile(p.changed)); err != nil {
+			select {
+			case <-set.Done():
+			default:
+				slog.Warn("Programs may be unable to look up names, because they do not use the new DNS servers of a hop.", "hop", p.hop,
+					"error", err)
+			}
+		}
+	}
+}
+
+// formatServers returns the content of /etc/resolv.conf for the hops behind a tunnel.
+func formatServers(servers tunnel.Servers) []byte {
+	return dns.ReplaceServers(servers.ResolvConf, servers.DNS...)
+}
 
 // resolvConfFile returns the file /etc/resolv.conf for namespaces. All users have to be able to read it.
 func resolvConfFile(content []byte) map[string]netns.File {

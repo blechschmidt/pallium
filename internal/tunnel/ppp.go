@@ -94,11 +94,12 @@ func (c Config) startPPP(ctx context.Context, hop *hops.PPP, cleanup *sysutil.Cl
 	if err != nil {
 		return nil, err
 	}
-	servers, err := c.Set.ReadFile(ctx, pppResolvConf)
+	t.Servers, err = c.serversIn(ctx, pppResolvConf, func(content []byte) Servers {
+		return Servers{DNS: slices.Compact(dns.ParseResolvConf(content))} // Some providers send the same one twice.
+	}, cleanup)
 	if err != nil {
 		return nil, err
 	}
-	t.DNS = slices.Compact(dns.ParseResolvConf(servers)) // Some providers send the same one twice.
 	c.watch(program, cleanup, nil)
 	return t, nil
 }

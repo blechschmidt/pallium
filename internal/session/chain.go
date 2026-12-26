@@ -89,6 +89,8 @@ type chain struct {
 	// last hop. It starts together with the next hop, and nothing has to start if both are empty.
 	tcpServers []netip.AddrPort
 	resolver   netip.AddrPort
+	// provider is the hop whose DNS servers are in resolvConf. It is nil if they do not belong to a hop.
+	provider *provider
 	// withoutServers is the number of the hop because of which there is no DNS server, although the profile does not say so.
 	// If there is none, it is -1.
 	withoutServers int
@@ -238,6 +240,7 @@ func (c *chain) startHop(ctx context.Context, index int, hop hops.Hop, link netw
 	if options.Quiet != nil {
 		quiet = *options.Quiet
 	}
+	p := &provider{hop: index, ownServer: c.ownServer}
 	t, err := tunnel.Start(ctx, hop, tunnel.Config{
 		Index: index, Via: c.via(index), Set: c.sets[index],
 		Uplink: tunnel.Uplink{
@@ -245,6 +248,7 @@ func (c *chain) startHop(ctx context.Context, index int, hop hops.Hop, link netw
 		},
 		Next: nextName, Versions: c.versions, KillSwitch: killSwitch,
 		Root: c.Root, Quiet: quiet, Programs: c.Programs, User: c.User, TrustedFiles: c.TrustedFiles, Ask: c.ask, Input: c.input,
+		ChangeServers: p.change,
 	}, c.pool, c.cleanup)
 	if err != nil {
 		return err
@@ -279,15 +283,13 @@ func (c *chain) startHop(ctx context.Context, index int, hop hops.Hop, link netw
 		c.resolver = t.Resolver
 		c.useOwnServer(link)
 	default:
-		servers := slices.DeleteFunc(slices.Clone(t.DNS), c.isLocalServer)
-		if len(servers) == 0 && bypassed {
+		servers := p.usable(t.Servers)
+		if len(servers.DNS) == 0 && bypassed {
 			return nil // The servers of the previous hop still work.
 		}
-		c.setServers(servers)
-		if t.ResolvConf != nil {
-			c.resolvConf = dns.ReplaceServers(t.ResolvConf, servers...)
-		}
-		if len(servers) == 0 {
+		c.setServers(servers.DNS)
+		c.resolvConf, c.provider = formatServers(servers), p
+		if len(servers.DNS) == 0 {
 			c.withoutServers = index
 		}
 	}
@@ -314,12 +316,6 @@ func (c *chain) enter(t *tunnel.Tunnel, bypassed bool) {
 	c.mtu = min(cmp.Or(c.mtu, usualMTU), mtu)
 }
 
-// isLocalServer says whether a DNS server only answers the hop itself, the previous one or the host. It cannot be reached
-// through a tunnel.
-func (c *chain) isLocalServer(server netip.Addr) bool {
-	return dns.IsLocal(server) || slices.Contains(c.ownServer, server)
-}
-
 // via describes what the connections of a hop have to use. The result is empty if there is no such requirement.
 func (c *chain) via(index int) string {
 	switch {
@@ -335,7 +331,7 @@ func (c *chain) via(index int) string {
 // setServers makes the next hop use the given DNS servers, none of which belongs to the session.
 func (c *chain) setServers(servers []netip.Addr) {
 	c.resolvConf = dns.FormatResolvConf(servers)
-	c.localServer, c.ownServer, c.withoutServers = netip.Addr{}, nil, -1
+	c.localServer, c.ownServer, c.provider, c.withoutServers = netip.Addr{}, nil, nil, -1
 }
 
 // useOwnServer makes the next hop use a DNS server that belongs to the session, and the other given ones. It has the
@@ -383,6 +379,11 @@ func (c *chain) createNamespaces(ctx context.Context, index int) (*netns.Namespa
 		return nil, err
 	}
 	c.cleanup.Add(set.Close)
+	if c.provider != nil {
+		if err := c.provider.addUser(ctx, set); err != nil {
+			return nil, err
+		}
+	}
 	return set, c.nameServices.hideFrom(ctx, set)
 }
 

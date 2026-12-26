@@ -51,6 +51,9 @@ type Config struct {
 	Ask supervisor.Asker
 	// Input is the standard input for scripts. It can be nil.
 	Input *os.File
+	// ChangeServers makes the next hop use other DNS servers than those in the [Tunnel]. A hop can call it at any time after its
+	// start, for example when it has connected again.
+	ChangeServers func(Servers)
 }
 
 // Uplink describes how the programs of a hop reach servers, either through the previous hop or through the host.
@@ -77,15 +80,20 @@ type Tunnel struct {
 	Reach network.Reach
 	// NoUDP says that the next hop can only use TCP.
 	NoUDP bool
-	// DNS contains the servers that the next hop uses by default.
-	DNS []netip.Addr
-	// ResolvConf is a file /etc/resolv.conf with further settings for the next hop, such as search domains. It can be nil.
-	ResolvConf []byte
+	Servers
 	// Resolver takes the place of these servers if it is valid. Only the programs of the hop can reach it, so there has to be
 	// a relay. As the hop does not support UDP, it should also answer the queries that programs send to other servers.
 	Resolver netip.AddrPort
 	// Relays pass on the data of the next hop.
 	Relays []network.Relay
+}
+
+// Servers says how the next hop looks up names by default.
+type Servers struct {
+	// DNS contains the addresses of the DNS servers.
+	DNS []netip.Addr
+	// ResolvConf is a file /etc/resolv.conf with further settings, such as search domains. It can be nil.
+	ResolvConf []byte
 }
 
 // Programs returns the names of the external programs that hops use. Which ones are necessary depends on the profile.

@@ -53,6 +53,8 @@ type openVPNControl struct {
 	listener net.Listener
 	// done is closed when there will be no more messages.
 	done chan struct{}
+	// connections gets a value when openvpn has connected with the server.
+	connections chan struct{}
 
 	// The following fields belong to the goroutine that handles the messages.
 
@@ -111,7 +113,7 @@ func (c Config) controlOpenVPN(
 
 func (c Config) newOpenVPNControl(ctx context.Context, hop *hops.OpenVPN) *openVPNControl {
 	o := &openVPNControl{
-		hop: hop, log: slog.With("hop", c.Index), ask: c.Ask, done: make(chan struct{}),
+		hop: hop, log: slog.With("hop", c.Index), ask: c.Ask, done: make(chan struct{}), connections: make(chan struct{}, 1),
 		credentials: make(map[string]*openVPNCredentials),
 	}
 	if c.Quiet {
@@ -140,6 +142,17 @@ func (o *openVPNControl) tunnel() ([]string, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.environment, o.err
+}
+
+// awaitConnection waits until openvpn has connected with the server since the last call. It returns false after the end of
+// openvpn.
+func (o *openVPNControl) awaitConnection() bool {
+	select {
+	case <-o.connections:
+		return true
+	case <-o.done:
+		return false
+	}
 }
 
 // problem returns the reason why openvpn cannot connect to the server, as far as the messages reveal it.
@@ -271,6 +284,10 @@ func (o *openVPNControl) changeState(fields []string) error {
 		}
 		if detail != "SUCCESS" {
 			o.log.Warn("openvpn could not set up everything, for example a route.", "result", detail)
+		}
+		select {
+		case o.connections <- struct{}{}:
+		default:
 		}
 	case "RECONNECTING":
 		if o.environment != nil && !o.lost {

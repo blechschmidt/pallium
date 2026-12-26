@@ -223,6 +223,18 @@ func (c palliumClient) testPPPInterruption(t *testing.T) {
 	hop := c.writeProvider(t, "persistent", fmt.Sprintf("plugin rp-pppoe.so %s\nuser %q\nnoauth\npersist\nholdoff 5\nmaxfail 0", server.Interface, server.Username))
 	c.testPPPoE(t, chainOf(hop), func(s clientSession, own netip.Addr) {
 		s.last(t).expectSeenAs(t, public4, own)
+		expectServer := func(server string) {
+			t.Helper()
+			eventually(t, func() error {
+				if got := s.exec(t, 1, "cat /etc/resolv.conf"); got != "nameserver "+server {
+					return fmt.Errorf("resolv.conf contains %q, want the server %s", got, server)
+				}
+				return nil
+			})
+		}
+		expectServer(server.DNS.String())
+		s.exec(t, 0, "echo nameserver 9.9.9.9 > /etc/ppp/resolv.conf") // as if the provider had sent another one
+		expectServer("9.9.9.9")
 		for _, id := range c.pppConnections(t) {
 			kill(t, id, unix.SIGTERM)
 		}
@@ -240,6 +252,7 @@ func (c palliumClient) testPPPInterruption(t *testing.T) {
 			return nil
 		})
 		s.last(t).expectSeenAs(t, public4, s.pppAddress(t))
+		expectServer(server.DNS.String()) // because pppd has written the file again
 	})
 }
 

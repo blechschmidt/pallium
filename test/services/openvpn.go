@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -37,6 +38,9 @@ type OpenVPNTunnel struct {
 	// DNS has the addresses of a DNS server that can only be reached through the VPN. The server tells its clients to use
 	// it, except for RouteOnly.
 	DNS Addresses `json:"dns"`
+	// ClientOptions is the path of a file that does not exist. The server reads it whenever a client connects, so the options
+	// for clients can change, see --client-config-dir in openvpn(8).
+	ClientOptions string `json:"client_options"`
 
 	name     string // of the network interface
 	protocol string // udp or tcp
@@ -97,6 +101,11 @@ func (s *OpenVPNServer) start(ctx context.Context, l *Lab) error {
 	ca := inline("ca", l.authority.certificatePEM())
 	starts := make([]func(context.Context) error, 0, len(s.tunnels()))
 	for _, t := range s.tunnels() {
+		directory, err := l.addDirectory("openvpn/" + t.name + "-clients")
+		if err != nil {
+			return err
+		}
+		t.ClientOptions = filepath.Join(directory, "DEFAULT")
 		serverConfig := t.serverConfig(passwordFile) + ca + serverIdentity
 		clientConfig := t.clientConfig(s.IPv4) + ca
 		if !t.userPass {
@@ -165,6 +174,7 @@ func (t *OpenVPNTunnel) serverConfig(passwordFile string) string {
 		fmt.Sprintf("server-ipv6 %s", t.network6),
 		"dh none",
 		"duplicate-cn", // All clients have the same certificate.
+		"client-config-dir " + filepath.Dir(t.ClientOptions),
 		"keepalive 10 60",
 		"verb 3",
 	}

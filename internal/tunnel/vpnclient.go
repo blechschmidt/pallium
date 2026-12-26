@@ -3,15 +3,22 @@ package tunnel
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/netip"
 	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/blechschmidt/pallium/internal/dns"
 	"github.com/blechschmidt/pallium/internal/netns"
 	"github.com/blechschmidt/pallium/internal/network"
+	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
 // The client of a VPN creates the network interface of the tunnel itself, and sets its addresses and routes. The traffic of
@@ -45,19 +52,77 @@ func (c Config) externalTunnel(name string, reach network.Reach) (*Tunnel, error
 	return &Tunnel{Device: name, MTU: device.MTU, Reach: reach}, nil
 }
 
-// ownServers returns the DNS servers in the file /etc/resolv.conf of the hop, which its programs can have changed.
-func (c Config) ownServers(ctx context.Context) ([]netip.Addr, error) {
-	content, err := c.Set.ReadFile(ctx, dns.ResolvConfPath)
+// addedServers returns the DNS servers that the programs of the hop have added to its file /etc/resolv.conf.
+func (c Config) addedServers(ctx context.Context) ([]netip.Addr, error) {
+	content, err := c.readFile(ctx, dns.ResolvConfPath)
+	isOld := func(server netip.Addr) bool { return slices.Contains(c.Uplink.DNS, server) }
+	return slices.DeleteFunc(dns.ParseResolvConf(content), isOld), err
+}
+
+// readFile returns the content of a file of the hop. If the file does not exist, the result is nil.
+func (c Config) readFile(ctx context.Context, path string) ([]byte, error) {
+	content, err := c.Set.ReadFile(ctx, path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
-	return dns.ParseResolvConf(content), err
+	return content, err
 }
 
-// addedServers does the same, but leaves out the servers that the hop has had from the beginning.
-func (c Config) addedServers(ctx context.Context) ([]netip.Addr, error) {
-	servers, err := c.ownServers(ctx)
-	return slices.DeleteFunc(servers, func(server netip.Addr) bool { return slices.Contains(c.Uplink.DNS, server) }), err
+// serversIn returns the DNS servers in a file that programs of the hop write, and passes on later changes until the cleanup.
+func (c Config) serversIn(
+	ctx context.Context, path string, parse func(content []byte) Servers, cleanup *sysutil.Cleanup,
+) (Servers, error) {
+	look := func(ctx context.Context) (Servers, error) {
+		content, err := c.readFile(ctx, path)
+		return parse(content), err
+	}
+	awaitChange, watchErr := c.watchDirectory(filepath.Dir(path), cleanup) // from now on, so no change gets lost
+	servers, err := look(ctx)
+	switch {
+	case err != nil:
+		return Servers{}, err
+	case watchErr != nil:
+		slog.Warn("If the hop changes its DNS servers later, programs continue to use the old ones.", "hop", c.Index, "error", watchErr)
+	default:
+		go c.followServers(servers, awaitChange, look)
+	}
+	return servers, nil
+}
+
+// watchDirectory returns a function that waits until a program has written a file in a directory of the hop. It returns false
+// after the cleanup.
+func (c Config) watchDirectory(directory string, cleanup *sysutil.Cleanup) (func() bool, error) {
+	root, err := c.Set.OpenRoot()
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	path := fmt.Sprintf("/proc/self/fd/%d%s", root.Fd(), directory)
+	events, err := sysutil.WatchDirectories(unix.IN_CLOSE_WRITE|unix.IN_MOVED_TO, path)
+	if err != nil {
+		return nil, err
+	}
+	cleanup.Add(events.Close)
+	buffer := make([]byte, 4<<10)
+	return func() bool {
+		_, err := events.Read(buffer)
+		return err == nil
+	}, nil
+}
+
+// followServers looks for the DNS servers after every possible change, and passes them on if they are different. If there are
+// none, the old ones remain. The function returns as soon as awaitChange returns false.
+func (c Config) followServers(current Servers, awaitChange func() bool, look func(context.Context) (Servers, error)) {
+	for awaitChange() {
+		servers, err := look(context.Background())
+		switch {
+		case err != nil:
+			slog.Debug("The DNS servers of the hop are unknown.", "hop", c.Index, "error", err) // Usually, the session ends.
+		case len(servers.DNS) > 0 && !reflect.DeepEqual(servers, current):
+			current = servers
+			c.ChangeServers(servers)
+		}
+	}
 }
 
 // stopwatch measures how long something takes, but without the time that the user needs to answer questions.

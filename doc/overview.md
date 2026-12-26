@@ -257,7 +257,8 @@ the session.
   question if the hop is `quiet`.
 * **DNS:** The next hop and the programs of the session use the servers and search domains that are in
   `/etc/resolv.conf` at the end of the program. If it does not change the file, these are the servers of the previous
-  hop. The file of the host remains as it is.
+  hop. If the file changes later, for example because the VPN connects again, they use the new ones. The file of the host
+  remains as it is.
 * **Routes:** If the network interface does not lead to the internet, see [Kill switch](#kill-switch).
 * **Files:** Changes in `/etc` and `/run` are only visible in the hop. All other files are those of the host. In `/run`,
   the program finds the sockets of services on the host, but not D-Bus.

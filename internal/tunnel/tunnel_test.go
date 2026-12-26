@@ -1,10 +1,13 @@
 package tunnel
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/blechschmidt/pallium/internal/hops"
@@ -71,5 +74,34 @@ func TestFindServer(t *testing.T) {
 		} else if got != netip.MustParseAddr(test.want) {
 			t.Errorf("%s: got %v, want %s", test.name, got, test.want)
 		}
+	}
+}
+
+func TestFollowServers(t *testing.T) {
+	first := Servers{DNS: []netip.Addr{netip.MustParseAddr("192.0.2.1")}}
+	second := Servers{DNS: []netip.Addr{netip.MustParseAddr("192.0.2.2")}}
+	withDomain := Servers{DNS: second.DNS, ResolvConf: []byte("search example.org\nnameserver 192.0.2.2\n")}
+	looks := []Servers{first, {}, second, second, withDomain, {ResolvConf: withDomain.ResolvConf}, withDomain, first}
+	broken := 2 // the number of the look that fails
+	next := 0
+	var got []Servers
+	Config{ChangeServers: func(servers Servers) { got = append(got, servers) }}.followServers(first,
+		func() bool { return next <= len(looks) },
+		func(context.Context) (Servers, error) {
+			number := next
+			next++
+			switch {
+			case number == broken:
+				return withDomain, errors.New("this has not worked")
+			case number > broken:
+				number--
+			}
+			return looks[number], nil
+		})
+	if want := []Servers{second, withDomain, first}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got the changes %v, want %v", got, want)
+	}
+	if next != len(looks)+1 {
+		t.Errorf("there have been %d looks, want %d", next, len(looks)+1)
 	}
 }

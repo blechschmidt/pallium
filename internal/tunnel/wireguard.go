@@ -70,7 +70,7 @@ func (c Config) startWireGuard(ctx context.Context, hop *hops.WireGuard) (*Tunne
 	if err := device.Create(); err != nil {
 		return nil, err
 	}
-	t := &Tunnel{Device: wireGuardName, MTU: device.MTU, Reach: network.ReachOf(destinations), DNS: file.DNS}
+	t := &Tunnel{Device: wireGuardName, MTU: device.MTU, Reach: network.ReachOf(destinations), Servers: Servers{DNS: file.DNS}}
 	if err := device.RouteFrom(c.Next, destinations, t.Reach.Restricted(c.Versions, c.KillSwitch)); err != nil {
 		return nil, err
 	}

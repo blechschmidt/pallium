@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"errors"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -44,7 +42,11 @@ type namespaceMounter interface {
 // watchNameServices returns a guard for the given directories, which watches them until the cleanup.
 func watchNameServices(directories []string, cleanup *sysutil.Cleanup) *nameServiceGuard {
 	g := &nameServiceGuard{directories: directories}
-	events, err := watchEntries(directories)
+	parents := make([]string, len(directories))
+	for i, directory := range directories {
+		parents[i] = filepath.Dir(directory) // If there is none, the system does not have the service.
+	}
+	events, err := sysutil.WatchDirectories(unix.IN_CREATE|unix.IN_MOVED_TO, parents...)
 	if err != nil {
 		slog.Warn("If a name service of the system starts during the session, programs may use it. Their queries would not go "+
 			"through the session.", "error", err)
@@ -62,24 +64,6 @@ func watchNameServices(directories []string, cleanup *sysutil.Cleanup) *nameServ
 		}
 	}()
 	return g
-}
-
-// watchEntries returns a file from which the kernel reports new entries with the paths, whether they exist or not.
-func watchEntries(paths []string) (*os.File, error) {
-	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
-	if err != nil {
-		return nil, os.NewSyscallError("inotify_init1", err)
-	}
-	events := os.NewFile(uintptr(fd), "inotify")
-	for _, path := range paths {
-		// A system without the directory does not have the service.
-		_, err := unix.InotifyAddWatch(fd, filepath.Dir(path), unix.IN_CREATE|unix.IN_MOVED_TO|unix.IN_ONLYDIR)
-		if err != nil && !errors.Is(err, unix.ENOENT) {
-			events.Close()
-			return nil, &os.PathError{Op: "inotify_add_watch", Path: filepath.Dir(path), Err: err}
-		}
-	}
-	return events, nil
 }
 
 // hideFrom hides the services from the programs in a set of namespaces. Call it before the first of them starts.

@@ -229,6 +229,35 @@ func (c palliumClient) testScriptResolvConf(t *testing.T, hop, dummy object) {
 			t.Errorf("%s: got the file %q, want %q", name, got, test.want)
 		}
 	}
+
+	// The program of a VPN remains in the background, and can connect again. The next hop with other servers keeps them.
+	directory := c.ownDir(t)
+	s := c.start(t, chainOf(scriptHop(setUpDummy+`
+		await() { until [ -e "$1" ]; do sleep 0.1; done; }
+		echo nameserver 9.9.9.1 > /etc/resolv.conf
+		{
+			await "$1/first"; printf 'search example.org\nnameserver 9.9.9.2\n' > /etc/resolv.conf
+			await "$1/second"; echo nameserver 9.9.9.3 > /etc/resolv.new; mv /etc/resolv.new /etc/resolv.conf
+			await "$1/third"; : > /etc/resolv.conf; echo > /etc/other; echo > "$1/end"; exec sleep 1000
+		} > /dev/null 2>&1 &`, directory), object{"type": "dummy"}, object{"type": "dummy", "dns": []string{"1.2.3.4"}}).String())
+	expect := func(want string) {
+		t.Helper()
+		eventually(t, func() error {
+			for namespace, want := range map[int]string{1: want, 2: want, 3: "nameserver 1.2.3.4"} {
+				if got := s.exec(t, namespace, "cat /etc/resolv.conf"); got != want {
+					return fmt.Errorf("resolv.conf in the namespace %d contains %q, want %q", namespace, got, want)
+				}
+			}
+			return nil
+		})
+	}
+	expect("nameserver 9.9.9.1")
+	c.shell(t, "touch "+directory+"/first")
+	expect("search example.org\nnameserver 9.9.9.2")
+	c.shell(t, "touch "+directory+"/second")
+	expect("nameserver 9.9.9.3")
+	c.shell(t, "touch "+directory+"/third; until [ -e "+directory+"/end ]; do sleep 0.1; done; sleep 0.5")
+	expect("nameserver 9.9.9.3") // Without any server, the old ones remain.
 }
 
 // testRunDirectory checks that a script can use services of the host, but does not change its state.

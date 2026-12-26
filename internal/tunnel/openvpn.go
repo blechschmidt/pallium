@@ -149,12 +149,19 @@ func (c Config) startOpenVPN(ctx context.Context, hop *hops.OpenVPN, cleanup *sy
 	if err != nil {
 		return nil, err
 	}
-	if t.DNS = dns.ParseOpenVPNOptions(environment); len(t.DNS) == 0 {
-		// Since version 2.7, openvpn changes the file itself, and there are servers that it does not report.
-		if t.DNS, err = c.addedServers(ctx); err != nil {
-			return nil, err
+	findServers := func(ctx context.Context) (Servers, error) {
+		environment, _ := control.tunnel()
+		servers := dns.ParseOpenVPNOptions(environment)
+		if len(servers) == 0 {
+			servers, err := c.addedServers(ctx) // A script in the configuration file can have changed them.
+			return Servers{DNS: servers}, err
 		}
+		return Servers{DNS: servers}, nil
 	}
+	if t.Servers, err = findServers(ctx); err != nil {
+		return nil, err
+	}
+	go c.followServers(t.Servers, control.awaitConnection, findServers)
 	c.watch(client, cleanup, nil)
 	return t, nil
 }
