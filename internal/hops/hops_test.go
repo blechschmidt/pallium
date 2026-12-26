@@ -283,9 +283,17 @@ func TestParseHop(t *testing.T) {
 				document: `{"type": "openvpn", "config": "/etc/client.ovpn", "username": "jane", "password": "secret",
 					"timeout": 2.5, "openvpn_path": "/opt/openvpn"}`,
 				want: &OpenVPN{
-					Config: "/etc/client.ovpn", Username: "jane", Password: "secret", Timeout: 2500 * time.Millisecond,
+					Config: "/etc/client.ovpn", Username: new("jane"), Password: new("secret"), Timeout: 2500 * time.Millisecond,
 					Program: "/opt/openvpn",
 				},
+			},
+			"no password": {
+				document: `{"type": "openvpn", "config": "a", "username": "jane", "password": null}`,
+				want:     &OpenVPN{Config: "a", Username: new("jane"), Timeout: time.Minute},
+			},
+			"empty password": {
+				document: `{"type": "openvpn", "config": "a", "username": "jane", "password": ""}`,
+				want:     &OpenVPN{Config: "a", Username: new("jane"), Password: new(""), Timeout: time.Minute},
 			},
 			"no configuration": {document: `{"type": "openvpn"}`, wantErr: `the property "config" is required`},
 			"wrong timeout": {

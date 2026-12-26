@@ -97,7 +97,7 @@ func setUpChain(ctx context.Context, space network.Space, config chainConfig, cl
 	if config.Tunnel == nil {
 		err = c.first.AddRoutes(defaultRoutes(config.Versions)...)
 	} else {
-		versions, filter.KillSwitch = bothVersions, firstName
+		versions, filter.KillSwitch, filter.Restricted = bothVersions, firstName, bothVersions
 		err = c.startTunnel(ctx, *config.Tunnel)
 	}
 	if err != nil {

@@ -3,6 +3,7 @@ package netns
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -24,6 +25,8 @@ const (
 	endInterval = 10 * time.Millisecond
 	// killTime is the time in which the kernel must be able to end all programs.
 	killTime = time.Second
+	// maxFile is the size of the largest file that the supervisor can read.
+	maxFile = 1 << 20
 )
 
 func init() {
@@ -69,6 +72,7 @@ func runInit() error {
 			server.endAll()
 			return nil
 		}
+		var content []byte
 		switch {
 		case len(files) == 1:
 			if client, err := ipc.FromFile(files[0]); err == nil {
@@ -79,10 +83,12 @@ func runInit() error {
 			err = replaceFiles(request.Files)
 		case request.Mounts != nil:
 			err = performMounts(decodeMounts(request.Mounts), func() error { return nil })
+		case request.Read != "":
+			content, err = readFile(string(request.Read))
 		default:
 			err = errors.New("unknown request")
 		}
-		if err := conn.Send(controlResponse{Error: ipc.NewError(err)}); err != nil {
+		if err := conn.Send(controlResponse{Error: ipc.NewError(err), Content: content}); err != nil {
 			server.endAll()
 			return nil
 		}
@@ -176,6 +182,23 @@ func replaceFiles(files map[string][]byte) error {
 		}
 	}
 	return nil
+}
+
+// readFile reads a file that belongs to other programs. Whatever they have put there, this does not take long.
+func readFile(path string) ([]byte, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxFile {
+		return nil, fmt.Errorf("%s is not a regular file of at most %d bytes", path, maxFile)
+	}
+	return io.ReadAll(io.LimitReader(file, maxFile))
 }
 
 // endAll ends all processes in the PID namespace: first with SIGTERM, and after a grace period with SIGKILL. After that,

@@ -2,6 +2,7 @@ package network
 
 import (
 	"net/netip"
+	"slices"
 
 	"github.com/blechschmidt/pallium/internal/nft"
 )
@@ -24,6 +25,8 @@ type Filter struct {
 	// If it is set, the traffic can only leave through the interface that the hop provides, or not at all while the hop
 	// does not work. In this case, the programs get an error at once.
 	KillSwitch string
+	// Restricted contains the IP versions to which this applies.
+	Restricted []Version
 	// Exceptions precede the other rules. They can accept traffic in spite of KillSwitch, for example DNS queries to a
 	// server in the previous namespace.
 	Exceptions []nft.Rule
@@ -41,12 +44,12 @@ func setTable(name string, networks []netip.Prefix, filter Filter) nft.Table {
 	rules = append(rules, nft.Rule{nft.Out(name), nft.InState(answers), nft.Accept()})
 	for _, network := range networks {
 		rule := nft.Rule{nft.In(name)}
-		if filter.KillSwitch != "" {
+		if slices.Contains(filter.Restricted, VersionOf(network.Addr())) {
 			rule = append(rule, nft.NotOut(filter.KillSwitch))
 		}
 		rules = append(rules, append(rule, nft.From(network), nft.Accept()))
 	}
-	if filter.KillSwitch != "" {
+	if len(filter.Restricted) > 0 {
 		rules = append(rules, nft.Rule{nft.In(name), nft.Out(filter.KillSwitch), nft.Reject()})
 	}
 	table := nft.Table{Name: tablePrefix + name, Chains: []nft.Chain{

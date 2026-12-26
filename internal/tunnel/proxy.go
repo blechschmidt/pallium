@@ -62,7 +62,7 @@ func (c Config) startProxy(
 		return nil, err
 	}
 	defer device.Close()
-	if err := link.Inner.RouteFrom(c.Next, destinations, c.restricted(t.Reach)); err != nil {
+	if err := link.Inner.RouteFrom(c.Next, destinations, t.Reach.Restricted(c.Versions, c.KillSwitch)); err != nil {
 		return nil, err
 	}
 	var relay interface {

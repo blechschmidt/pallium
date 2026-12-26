@@ -25,15 +25,23 @@ func TestSetTable(t *testing.T) {
 			without: []string{"dnat", "reject"},
 		},
 		"kill switch": {
-			filter: Filter{KillSwitch: "previous"},
+			filter: Filter{KillSwitch: "previous", Restricted: both},
 			want: []string{
 				`iifname "next" oifname != "previous" ip saddr 10.0.0.0/28 accept`, `iifname "next" oifname != "previous" ip6 saddr fd00::/64 accept`,
 				`iifname "next" oifname "previous" reject with icmpx no-route`,
 			},
 			without: []string{"dnat", `iifname "next" ip saddr`, `iifname "next" ip6 saddr`},
 		},
+		"kill switch for IPv6": {
+			filter: Filter{KillSwitch: "previous", Restricted: ip6},
+			want: []string{
+				`iifname "next" ip saddr 10.0.0.0/28 accept`, `iifname "next" oifname != "previous" ip6 saddr fd00::/64 accept`,
+				`iifname "next" oifname "previous" reject with icmpx no-route`,
+			},
+			without: []string{`iifname "next" ip6 saddr`},
+		},
 		"exceptions": {
-			filter: Filter{KillSwitch: "previous", Exceptions: []nft.Rule{{nft.ToPort(nft.UDP, 1), nft.Accept()}}},
+			filter: Filter{KillSwitch: "previous", Restricted: both, Exceptions: []nft.Rule{{nft.ToPort(nft.UDP, 1), nft.Accept()}}},
 			want:   []string{"udp dport 1 accept"},
 		},
 		"DNS server":  {filter: Filter{DNS: []netip.Addr{server4}}, want: []string{dns4}, without: []string{dns6}},

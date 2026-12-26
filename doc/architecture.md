@@ -533,8 +533,9 @@ program ─────┼── next ── tun0 ═══ network stack ──
 - **Networks:** Some VPNs do not lead to the internet. The table of the tunnel then only has routes to their networks,
   and the kill switch rejects everything else. Without a kill switch, the rest uses the usual table, and thus the
   previous hop.
-- **IP versions:** If a tunnel supports only one, the other one is rejected, even with `"kill_switch": false`, unless the
-  tunnel does not lead to the internet at all. A program then uses the other address of the server.
+- **IP versions:** If a tunnel leads to the internet with only one of them, nothing bypasses it with the other one, even
+  with `"kill_switch": false`. Otherwise, servers would see the address of the user. A program then uses the other address
+  of the server.
 
 The network stack for a proxy has some differences to that for the host:
 
@@ -576,6 +577,40 @@ rules for the server. This makes it possible to use the same server twice.
 The module `wgctrl` offers the same connection to the kernel, but it has no released versions, and it would add another
 module for generic netlink. Our own code for this consists of about 200 lines and uses `mdlayher/netlink`, as the
 firewall does.
+
+### Programs with their own network interface
+
+`openvpn` creates the network interface of its tunnel itself. It also sets the addresses and routes, because only the
+server knows them. They are in the usual routing table, so the traffic of the next set takes the same way as that of the
+hop:
+
+```
+program ─────┼── next ── tun0 ═══ openvpn ── previous ──┼── next ── tun0 ── … ── server
+```
+
+- **Kill switch:** The firewall rejects the traffic of the next set that would leave through `previous`. This is also the
+  way to the server, so programs cannot reach anything else at its address.
+- **Networks:** When the tunnel is ready, pallium determines from its addresses and routes which IP versions it supports,
+  and whether it leads to the internet.
+- **DNS servers of the host:** Many VPN clients start scripts that change the DNS servers of the system. The file
+  `/etc/resolv.conf` only belongs to the set, but some of these scripts use a service of the host over D-Bus, or the
+  program `resolvconf`. Neither is available in the set.
+
+pallium controls `openvpn` through its management interface. This is a Unix socket in a directory that only exists in the
+set, and that only root can access. `openvpn` connects to pallium, which only accepts this one connection, so nobody else
+can use it. When pallium closes it, or does not exist any more, `openvpn` ends.
+
+- **Start:** `openvpn` waits until pallium tells it to begin. Then it reports its state and the variables that it has for
+  scripts. They contain the name of the interface and the DNS servers.
+- **Credentials:** `openvpn` asks for them, so they are neither in its arguments nor in a file. If they are missing in the
+  profile, pallium asks the [user](#questions-to-the-user). The option `auth-retry` in the configuration file determines
+  what `openvpn` does if they are wrong. pallium never sends the same wrong credentials again on its own, because some
+  servers lock the account then.
+- **Interruptions:** `openvpn` connects again on its own. It possibly creates its interface anew. The traffic of the next
+  set is rejected until then.
+- **Configuration file:** Some options do not work in a session, for example `daemon`, because pallium would not notice the
+  end of the program. If the file contains any of them, `openvpn` sees a copy in which these lines are comments. The
+  numbers of the lines in its messages remain correct.
 
 ### Programs that are a proxy
 
@@ -820,6 +855,8 @@ ssh ── pallium-askpass ── supervisor ── front end ── terminal
   continues a job, and it has to end then instead of stopping again. When the user continues the front end in the
   foreground, it asks the question again.
 - The answer is not written to any file, argument or variable.
+
+The questions of `openvpn` arrive through its management interface instead. The rest of the way is the same.
 
 If there is no terminal, or if the user forces `ssh` to use another program with `SSH_ASKPASS_REQUIRE`, pallium does not
 interfere. If the hop runs `ssh` as a user who is not permitted to execute pallium, questions are not possible, and

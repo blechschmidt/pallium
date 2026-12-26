@@ -34,6 +34,7 @@ type (
 		Setup  *setupRequest      `json:",omitempty"`
 		Files  map[string][]byte  `json:",omitempty"`
 		Mounts []mountInstruction `json:",omitempty"`
+		Read   ipc.Bytes          `json:",omitempty"` // the path of a file whose content is the answer
 	}
 
 	setupRequest struct {
@@ -57,7 +58,8 @@ type (
 
 // controlResponse is the answer of the init process.
 type controlResponse struct {
-	Error *ipc.Error `json:",omitempty"`
+	Error   *ipc.Error `json:",omitempty"`
+	Content []byte     `json:",omitempty"`
 }
 
 func newSetupRequest(c Config) *setupRequest {

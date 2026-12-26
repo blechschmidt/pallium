@@ -162,6 +162,17 @@ func testWireGuard(t *testing.T, c palliumClient) {
 			capture.CheckLeaks(t, server.IPv4)
 		}
 	})
+	t.Run("private_ipv6", func(t *testing.T) {
+		// The tunnel only leads to the internet with IPv4. Without a kill switch, IPv6 must not reveal the address of the user.
+		hop := c.wireGuardHop(t, withSetting(t, minimal, "AllowedIPs", "0.0.0.0/0, 2001:db8:192::/64"))
+		capture := c.lab.Capture(t)
+		s := c.start(t, chainOf(hop).with("kill_switch", false).String())
+		s.last(t).expectSeenAs(t, public4, server.IPv4)
+		s.last(t).expectSeenAs(t, reserved6, server.IPv6)
+		s.last(t).expectRejected(t, public6)
+		s.end()
+		capture.CheckLeaks(t, server.IPv4)
+	})
 	t.Run("kill_switch", func(t *testing.T) {
 		for _, killSwitch := range []bool{true, false} {
 			s := c.start(t, chainOf(hop).with("kill_switch", killSwitch).String())

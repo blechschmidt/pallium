@@ -28,10 +28,7 @@ func (o *Options) Servers() []netip.Addr { return nil }
 func (o *Options) readProperties(v jsonconf.Value, properties jsonconf.Properties) error {
 	properties["type"] = func(jsonconf.Value) error { return nil } // It has been used to create the hop.
 	properties["dns"] = jsonconf.Set(&o.DNS, jsonconf.List(readDNSServer))
-	properties["quiet"] = jsonconf.Set(&o.Quiet, jsonconf.Nullable(func(v jsonconf.Value) (*bool, error) {
-		quiet, err := v.Bool()
-		return &quiet, err
-	}))
+	properties["quiet"] = jsonconf.Set(&o.Quiet, jsonconf.Optional(jsonconf.Value.Bool))
 	return v.Object(properties)
 }
 

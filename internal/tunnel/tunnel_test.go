@@ -2,41 +2,10 @@ package tunnel
 
 import (
 	"net/netip"
-	"slices"
 	"testing"
 
 	"github.com/blechschmidt/pallium/internal/network"
 )
-
-func TestRestricted(t *testing.T) {
-	ip4, ip6 := []network.Version{network.IPv4}, []network.Version{network.IPv6}
-	both := []network.Version{network.IPv4, network.IPv6}
-	for _, test := range []struct {
-		name       string
-		killSwitch bool
-		reach      network.Reach
-		want       []network.Version
-	}{
-		{"kill switch", true, network.Reach{Versions: both, Internet: true}, both},
-		{"kill switch, some networks", true, network.Reach{Versions: ip4}, both},
-		{"everything", false, network.Reach{Versions: both, Internet: true}, nil},
-		{"some networks", false, network.Reach{Versions: ip4}, nil},
-		{"only IPv4", false, network.Reach{Versions: ip4, Internet: true}, ip6},
-		{"only IPv6", false, network.Reach{Versions: ip6, Internet: true}, ip4},
-	} {
-		c := Config{Versions: both, KillSwitch: test.killSwitch}
-		if got := c.restricted(test.reach); !slices.Equal(got, test.want) {
-			t.Errorf("%s: got %v, want %v", test.name, got, test.want)
-		}
-		if !slices.Equal(c.Versions, []network.Version{network.IPv4, network.IPv6}) {
-			t.Fatalf("%s: the versions of the system have become %v", test.name, c.Versions)
-		}
-	}
-	// There is no route to reject if the system does not support the version.
-	if got := (Config{Versions: ip4}).restricted(network.Reach{Versions: ip4, Internet: true}); len(got) > 0 {
-		t.Errorf("got %v without IPv6", got)
-	}
-}
 
 func TestFindServer(t *testing.T) {
 	ip4, ip6 := []network.Version{network.IPv4}, []network.Version{network.IPv6}

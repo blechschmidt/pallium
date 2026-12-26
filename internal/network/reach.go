@@ -14,9 +14,22 @@ import (
 type Reach struct {
 	// Versions contains the IP versions with which the tunnel can be used at all.
 	Versions []Version
-	// Internet says whether the tunnel leads to the internet, at least with one of the versions. Otherwise, it only leads to
-	// some other networks.
-	Internet bool
+	// Internet contains those of them with which the tunnel leads to the internet. With the others, it only leads to some
+	// other networks.
+	Internet []Version
+}
+
+// Restricted returns those of the given IP versions whose packets must not bypass the tunnel. With a kill switch, these are
+// all. Otherwise, packets for other networks can bypass it. But if it leads to the internet with IPv4 only, for example,
+// programs would reveal the IPv6 address of the user.
+func (r Reach) Restricted(versions []Version, killSwitch bool) []Version {
+	switch {
+	case killSwitch:
+		return versions
+	case len(r.Internet) == 0:
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(versions), func(version Version) bool { return slices.Contains(r.Internet, version) })
 }
 
 // ReachOf returns the reach of a tunnel to the given networks.
@@ -25,7 +38,9 @@ func ReachOf(networks []netip.Prefix) Reach {
 	for _, version := range []Version{IPv4, IPv6} {
 		if own := filterVersion(networks, version); len(own) > 0 {
 			r.Versions = append(r.Versions, version)
-			r.Internet = r.Internet || slices.ContainsFunc(own, func(network netip.Prefix) bool { return network.Contains(distant[version]) })
+			if slices.ContainsFunc(own, func(network netip.Prefix) bool { return network.Contains(distant[version]) }) {
+				r.Internet = append(r.Internet, version)
+			}
 		}
 	}
 	return r
@@ -51,7 +66,7 @@ func (e End) Reach() (Reach, error) {
 					return err
 				}
 				if route != nil && route.LinkIndex == link.Attrs().Index {
-					usable, r.Internet = true, true
+					usable, r.Internet = true, append(r.Internet, version)
 				}
 				if usable {
 					r.Versions = append(r.Versions, version)

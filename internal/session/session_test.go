@@ -248,10 +248,10 @@ func TestEnter(t *testing.T) {
 		want     chain
 	}{
 		{"everything uses the tunnel", chain{provided: both, available: ip4, noUDP: true, mtu: 9000},
-			tunnel.Tunnel{MTU: 1420, Reach: network.Reach{Versions: both, Internet: true}}, false,
+			tunnel.Tunnel{MTU: 1420, Reach: network.Reach{Versions: both, Internet: both}}, false,
 			chain{provided: both, available: both, mtu: 1420}},
 		{"the tunnel supports less than the previous hop", chain{provided: both, available: both},
-			tunnel.Tunnel{MTU: 65520, NoUDP: true, Reach: network.Reach{Versions: ip4, Internet: true}}, false,
+			tunnel.Tunnel{MTU: 65520, NoUDP: true, Reach: network.Reach{Versions: ip4, Internet: ip4}}, false,
 			chain{provided: ip4, available: ip4, noUDP: true, mtu: 65520}},
 		{"a small MTU", chain{provided: ip4, available: ip4},
 			tunnel.Tunnel{MTU: 1200, Reach: network.Reach{Versions: ip4}}, false,

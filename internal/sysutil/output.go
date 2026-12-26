@@ -108,16 +108,24 @@ func (o *Output) removeSecrets(part []byte) []byte {
 	return lines
 }
 
+// Flush waits until what the program has written so far has been forwarded, for example because the user has to see it before
+// something else.
+func (o *Output) Flush() {
+	conn, err := o.file.SyscallConn()
+	if err != nil {
+		return
+	}
+	conn.Control(func(fd uintptr) { // It fails if the other goroutine has read everything and has closed the file.
+		for ended := false; !ended && err == nil; {
+			ended, err = o.read(int(fd))
+		}
+	})
+}
+
 // Release returns what the program has written so far. What follows is not forwarded any more, but only for error
 // messages. This is useful for a program that only has something to say to the user while it starts.
 func (o *Output) Release() []byte {
-	if conn, err := o.file.SyscallConn(); err == nil {
-		conn.Control(func(fd uintptr) { // It fails if the other goroutine has read everything and has closed the file.
-			for ended := false; !ended && err == nil; {
-				ended, err = o.read(int(fd))
-			}
-		})
-	}
+	o.Flush()
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	data := o.data

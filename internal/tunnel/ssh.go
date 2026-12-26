@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
-	"time"
 
 	"github.com/blechschmidt/pallium/internal/hops"
 	"github.com/blechschmidt/pallium/internal/netns"
@@ -73,13 +72,9 @@ func (c Config) startSSH(ctx context.Context, hop *hops.SSH, pool *network.Pool,
 	file.Close() // Otherwise, the output would never end.
 	cleanup.Add(program.Close)
 
-	last, waited := time.Now(), time.Duration(0)
+	stopwatch := newStopwatch()
 	err = awaitReady(ctx, program, programInterval, func() (bool, error) {
-		now := time.Now()
-		if !questions.isOpen() { // The user can take their time.
-			waited += now.Sub(last)
-		}
-		last = now
+		waited := stopwatch.read(questions.isOpen())
 		ready, err := network.HasListener(c.Set, nft.TCP, sshProxy.Port())
 		if !ready && err == nil && waited > hop.Timeout {
 			err = output.Describe(fmt.Sprintf("ssh has not connected to the server within %v", hop.Timeout))

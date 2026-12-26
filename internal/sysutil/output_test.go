@@ -89,6 +89,33 @@ func TestOutputForward(t *testing.T) {
 	}
 }
 
+// TestOutputFlush checks that the user has seen everything as soon as the function returns.
+func TestOutputFlush(t *testing.T) {
+	var forwarded lockedBuffer
+	output, file, err := NewOutput(&forwarded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	want := ""
+	for range 100 {
+		if _, err := io.WriteString(file, "line\n"); err != nil {
+			t.Fatal(err)
+		}
+		want += "line\n"
+		output.Flush()
+		if got := forwarded.String(); got != want {
+			t.Fatalf("the user has seen %d bytes, want %d", len(got), len(want))
+		}
+	}
+	file.Close()
+	output.AfterEnd()
+	output.Flush() // has no effect any more
+	if got := forwarded.String(); got != want {
+		t.Errorf("the user has seen %q in the end", got)
+	}
+}
+
 // TestOutputHide checks that the user sees everything that the program has written before the release, and nothing else.
 func TestOutputHide(t *testing.T) {
 	var forwarded lockedBuffer

@@ -121,7 +121,7 @@ func after(text, part string) string {
 func TestFilter(t *testing.T) {
 	text := func(server netip.Addr) string {
 		filter := filter(server)
-		if filter.KillSwitch != "" {
+		if filter.KillSwitch != "" || len(filter.Restricted) > 0 {
 			t.Errorf("there is a kill switch for %s", filter.KillSwitch)
 		}
 		return nft.Table{Name: "test", Chains: []nft.Chain{{Name: "forward", Hook: nft.Forward, Rules: filter.Exceptions}}}.String()

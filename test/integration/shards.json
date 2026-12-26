@@ -102,6 +102,18 @@
     "user": "root"
   },
   {
+    "name": "openvpn-root",
+    "description": "Hops with OpenVPN, as root",
+    "tests": "^TestOpenVPN$/^root$",
+    "user": "root"
+  },
+  {
+    "name": "openvpn-user",
+    "description": "Hops with OpenVPN, without root privileges",
+    "tests": "^TestOpenVPN$/^tester$",
+    "user": "root"
+  },
+  {
     "name": "wireguard",
     "description": "Hops with WireGuard, for root and other users",
     "tests": "^TestWireGuard$",

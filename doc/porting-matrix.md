@@ -312,16 +312,16 @@ of the row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| HOP-13 | `openvpn` | `doc/overview.md:35` | `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestOpenVPN/udp` | todo T09 |
-| HOP-14 | `config` | `doc/overview.md:36` | `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestOpenVPN/udp` | todo T09 |
-| HOP-15 | `username` ([F30](#findings)) | `doc/overview.md:37` | `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestOpenVPN/password` | todo T09 |
-| HOP-16 | `password` | `doc/overview.md:38` | `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestOpenVPN/password` | todo T09 |
-| HOP-17 | `openvpn_path` | `doc/overview.md:39` | `pallium/hops/openvpn.py` | `internal/hops` | `TestOpenVPNCommand/path` | todo T09 |
-| HOP-18 | `timeout` in seconds (default 60) | `pallium/hops/openvpn.py:16` | `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestOpenVPN/timeout` | todo T09 |
-| HOP-19 | DNS servers pushed by the server are used | `pallium/hops/openvpn.py:85` | `pallium/hops/openvpn.py`, `pallium/resolvconf.py` | `internal/hops` | `integration.TestOpenVPN/pushed_dns` | todo T09 |
-| HOP-20 | IPv6 through the tunnel | `tests/test_api.py:288` | `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestOpenVPN/ipv6` | todo T09 |
-| HOP-21 | OpenVPN over TCP, as required behind Tor | `README.md:134` | `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestOpenVPN/tcp` | todo T09 |
-| HOP-22 | Wrong credentials cause an error | `pallium/hops/openvpn.py:69` | `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestOpenVPN/wrong_password` | todo T09 |
+| HOP-13 | `openvpn` | `doc/overview.md:35` | `pallium/hops/openvpn.py` | `internal/hops`, `internal/tunnel` | `integration.TestOpenVPN/root/udp`, `integration.TestOpenVPN/tester/udp` | pass |
+| HOP-14 | `config` | `doc/overview.md:36` | `pallium/hops/openvpn.py` | `internal/tunnel` | `TestAdaptOpenVPN`, `integration.TestOpenVPN/root/udp`, `integration.TestOpenVPN/tester/udp`, `integration.TestOpenVPN/root/options/files`, `integration.TestOpenVPN/tester/options/files` | pass |
+| HOP-15 | `username` ([F30](#findings)) | `doc/overview.md:37` | `pallium/hops/openvpn.py` | `internal/tunnel` | `TestOpenVPNControl/no_username`, `integration.TestOpenVPN/root/password`, `integration.TestOpenVPN/tester/password`, `integration.TestOpenVPN/root/questions`, `integration.TestOpenVPN/tester/questions` | pass |
+| HOP-16 | `password` | `doc/overview.md:38` | `pallium/hops/openvpn.py` | `internal/tunnel` | `TestOpenVPNControl/no_password`, `integration.TestOpenVPN/root/password`, `integration.TestOpenVPN/tester/password`, `integration.TestOpenVPN/root/questions`, `integration.TestOpenVPN/tester/questions` | pass |
+| HOP-17 | `openvpn_path` | `doc/overview.md:39` | `pallium/hops/openvpn.py` | `internal/tunnel` | `integration.TestOpenVPN/root/openvpn_path`, `integration.TestOpenVPN/tester/openvpn_path` | pass |
+| HOP-18 | `timeout` in seconds (default 60) | `pallium/hops/openvpn.py:16` | `pallium/hops/openvpn.py` | `internal/tunnel` | `integration.TestOpenVPN/root/timeout`, `integration.TestOpenVPN/tester/timeout` | pass |
+| HOP-19 | DNS servers pushed by the server are used | `pallium/hops/openvpn.py:85` | `pallium/hops/openvpn.py`, `pallium/resolvconf.py` | `internal/tunnel` | `integration.TestOpenVPN/root/pushed_dns`, `integration.TestOpenVPN/tester/pushed_dns` | pass |
+| HOP-20 | IPv6 through the tunnel | `tests/test_api.py:288` | `pallium/hops/openvpn.py` | `internal/tunnel` | `integration.TestOpenVPN/root/udp`, `integration.TestOpenVPN/tester/udp` | pass |
+| HOP-21 | OpenVPN over TCP, as required behind Tor | `README.md:134` | `pallium/hops/openvpn.py` | `internal/tunnel` | `integration.TestOpenVPN/root/tcp`, `integration.TestOpenVPN/tester/tcp`, `integration.TestTor/root/chain/before_OpenVPN`, `integration.TestTor/tester/chain/before_OpenVPN` | pass |
+| HOP-22 | Wrong credentials cause an error | `pallium/hops/openvpn.py:69` | `pallium/hops/openvpn.py` | `internal/tunnel` | `integration.TestOpenVPN/root/wrong_password`, `integration.TestOpenVPN/tester/wrong_password` | pass |
 
 ### SOCKS
 
@@ -539,20 +539,20 @@ options `-device` and `-proxy` on with two dashes ([F59](#findings)).
 | PYT-05 | `test_tor_onion_url` | `tests/test_api.py:220` | `pallium/hops/tor.py` | `internal/tunnel` | `integration.TestTor/root/onion_service`, `integration.TestTor/tester/onion_service` | pass |
 | PYT-06 | `test_ssh_no_dns` | `tests/test_api.py:272` | `pallium/hops/ssh.py` | `internal/tunnel` | `integration.TestSSH/root/without_dns`, `integration.TestSSH/tester/without_dns` | pass |
 | PYT-07 | `test_ssh_dns` | `tests/test_api.py:277` | `pallium/hops/ssh.py`, `pallium/dnsproxy.py` | `internal/tunnel`, `internal/dns` | `integration.TestSSH/root/tcp_dns`, `integration.TestSSH/tester/tcp_dns` | pass |
-| PYT-08 | `test_openvpn` | `tests/test_api.py:282` | `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestOpenVPN/tcp` | todo T13 |
-| PYT-09 | `test_openvpn_ipv6` | `tests/test_api.py:288` | `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestOpenVPN/ipv6` | todo T13 |
-| PYT-10 | `test_tor_openvpn_ipv4` | `tests/test_api.py:295` | `pallium/hops/tor.py`, `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestChain/tor_openvpn` | todo T13 |
+| PYT-08 | `test_openvpn` | `tests/test_api.py:282` | `pallium/hops/openvpn.py` | `internal/tunnel` | `integration.TestOpenVPN/root/tcp`, `integration.TestOpenVPN/tester/tcp` | pass |
+| PYT-09 | `test_openvpn_ipv6` | `tests/test_api.py:288` | `pallium/hops/openvpn.py` | `internal/tunnel` | `integration.TestOpenVPN/root/udp`, `integration.TestOpenVPN/tester/udp` | pass |
+| PYT-10 | `test_tor_openvpn_ipv4` | `tests/test_api.py:295` | `pallium/hops/tor.py`, `pallium/hops/openvpn.py` | `internal/tunnel` | `integration.TestTor/root/chain/before_OpenVPN`, `integration.TestTor/tester/chain/before_OpenVPN` | pass |
 | PYT-11 | `test_socks5_dns_udp` | `tests/test_api.py:302` | `pallium/hops/socks.py` | `internal/tunnel`, `internal/netstack` | `integration.TestSOCKS/root/udp_dns`, `integration.TestSOCKS/tester/udp_dns` | pass |
 | PYT-12 | `test_http_no_dns` | `tests/test_api.py:310` | `pallium/hops/socks.py` | `internal/tunnel`, `internal/netstack` | `integration.TestHTTPProxy/root/egress`, `integration.TestHTTPProxy/tester/egress` | pass |
 | PYT-13 | `test_exception` | `tests/test_api.py:321` | `pallium/netns.py`, `pallium/profiles.py` | `pkg/pallium` | `integration.TestAPI/error` | pass |
-| PYT-14 | `test_openvpn_custom_dns_resolv_conf` | `tests/test_api.py:333` | `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestOpenVPN/custom_dns` | todo T13 |
+| PYT-14 | `test_openvpn_custom_dns_resolv_conf` | `tests/test_api.py:333` | `pallium/hops/openvpn.py` | `internal/tunnel`, `internal/session` | `integration.TestOpenVPN/root/custom_dns`, `integration.TestOpenVPN/tester/custom_dns` | pass |
 | PYT-15 | `test_bridge_ipv4` | `tests/test_api.py:343` | `pallium/profiles.py` | `internal/session`, `internal/network` | `integration.TestBridge/route_all_ipv4` | ported T13 |
 | PYT-16 | `test_bridge_ipv6` | `tests/test_api.py:352` | `pallium/profiles.py` | `internal/session`, `internal/network` | `integration.TestBridge/route_all_ipv6` | ported T13 |
-| PYT-17 | `test_openvpn_ipv4_route_only` | `tests/test_api.py:361` | `pallium/hops/openvpn.py`, `pallium/profiles.py` | `internal/hops` | `integration.TestOpenVPN/ipv4_route_only` | todo T13 |
+| PYT-17 | `test_openvpn_ipv4_route_only` | `tests/test_api.py:361` | `pallium/hops/openvpn.py`, `pallium/profiles.py` | `internal/tunnel`, `internal/session` | `integration.TestOpenVPN/root/ipv4_route_only`, `integration.TestOpenVPN/tester/ipv4_route_only` | pass |
 | PYT-18 | `test_bridge_dhcp` | `tests/test_api.py:379` | `pallium/dhcp.py`, `pallium/profiles.py` | `internal/dhcp` | `integration.TestBridge/dhcp` | ported T13 |
 | PYT-19 | `test_bridge_dhcp_dns` | `tests/test_api.py:383` | `pallium/dhcp.py`, `pallium/profiles.py` | `internal/dhcp` | `integration.TestBridge/dhcp_dns` | ported T13 |
 | PYT-20 | `test_bridge_eth`, which is commented out | `tests/test_api.py:386` | `pallium/profiles.py` | `internal/session`, `internal/network` | `integration.TestBridge/eth_bridge` | ported T13 |
-| PYT-21 | `test_openvpn_kill_switch` | `tests/test_api.py:461` | `pallium/profiles.py`, `pallium/hops/openvpn.py` | `internal/nft` | `integration.TestKillSwitch/enabled`, `integration.TestKillSwitch/disabled` | todo T13 |
+| PYT-21 | `test_openvpn_kill_switch` | `tests/test_api.py:461` | `pallium/profiles.py`, `pallium/hops/openvpn.py` | `internal/tunnel`, `internal/nft` | `integration.TestOpenVPN/root/kill_switch`, `integration.TestOpenVPN/tester/kill_switch` | pass |
 
 ### `tests/test_cli.py`
 
@@ -631,7 +631,7 @@ Where the code of each file goes, and in which step.
 | `pallium/hops/dummy.py` | `internal/hops`, `internal/session` | T06 | The session adds the last hop |
 | `pallium/hops/hop.py` | `internal/hops`, `internal/session`, `internal/tunnel` | T03, T08 | Parsing first, then DNS and routes |
 | `pallium/hops/openconnect.py` | `internal/hops` | T03 | Replaced by an error that points to the type `script` |
-| `pallium/hops/openvpn.py` | `internal/hops` | T09 |  |
+| `pallium/hops/openvpn.py` | `internal/hops`, `internal/tunnel` | T09 | Including questions in the terminal, for example for a password |
 | `pallium/hops/ppp.py` | `internal/hops` | T09 |  |
 | `pallium/hops/script.py` | `internal/hops` | T09 |  |
 | `pallium/hops/socks.py` | `internal/hops`, `internal/tunnel`, `internal/proxy`, `internal/netstack` | T08 | pallium contains the client for proxies. `tun2socks` is optional |

@@ -21,7 +21,7 @@ import (
 const torPort = 9001
 
 func TestTor(t *testing.T) {
-	newPalliumClient(t, services.Tor, services.SOCKS, services.HTTPProxy, services.SSH).forEachUser(t, testTor)
+	newPalliumClient(t, services.Tor, services.SOCKS, services.HTTPProxy, services.SSH, services.OpenVPN).forEachUser(t, testTor)
 }
 
 func testTor(t *testing.T, c palliumClient) {
@@ -75,7 +75,7 @@ func testTor(t *testing.T, c palliumClient) {
 	t.Run("tor_path", func(t *testing.T) { c.testTorPath(t, hop) })
 	t.Run("separate_sessions", func(t *testing.T) { c.testSeparateCircuits(t, hop) })
 	t.Run("chain", func(t *testing.T) {
-		client, socks, http, ssh := c.lab.Client, c.lab.SOCKS, c.lab.HTTPProxy, c.lab.SSH
+		client, socks, http, ssh, openVPN := c.lab.Client, c.lab.SOCKS, c.lab.HTTPProxy, c.lab.SSH, c.lab.OpenVPN
 		last := socksHop(c.lab, socks.IPv4).with("dns", []string{public4})
 		for name, test := range map[string]struct {
 			hops  []object
@@ -91,6 +91,10 @@ func testTor(t *testing.T, c palliumClient) {
 			"before SOCKS": {
 				[]object{hop, last}, socks.Addresses, entries,
 				map[services.Service][]netip.Addr{services.Tor: {client.IPv4}, services.SOCKS: {exit.IPv4}},
+			},
+			"before OpenVPN": {
+				[]object{hop, openVPNHop(openVPN.TCP)}, openVPN.Addresses, entries,
+				map[services.Service][]netip.Addr{services.Tor: {client.IPv4}, services.OpenVPN: {exit.IPv4}},
 			},
 			"all types": {
 				[]object{httpHop(c.lab, http.IPv4), sshHop(c.lab, ssh.IPv4), hop, last}, socks.Addresses, []netip.Addr{http.IPv4},
@@ -114,6 +118,7 @@ func testTor(t *testing.T, c palliumClient) {
 				capture.CheckLeaksToAny(t, test.first...)
 				ports := map[services.Service]uint16{
 					services.SOCKS: socks.Port, services.HTTPProxy: http.Port, services.SSH: ssh.Port, services.Tor: torPort,
+					services.OpenVPN: 1194,
 				}
 				for service, want := range test.seen {
 					if got := captures[service].Clients(t, ports[service]); !slices.Equal(got, want) {

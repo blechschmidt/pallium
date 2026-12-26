@@ -25,6 +25,7 @@ var programUses = map[string]string{
 	"internal/slirp/tool.go: exec.Command":             "starts slirpnetstack or slirp4netns, only if a profile asks for it",
 	"internal/slirp/tool.go: sysutil.LookupTool":       "looks for slirpnetstack or slirp4netns, only if a profile asks for it",
 	"internal/sysutil/tool.go: exec.LookPath":          "implements LookupTool",
+	"internal/tunnel/openvpn.go: sysutil.LookupTool":   "looks for openvpn, only if a profile asks for it",
 	"internal/tunnel/ssh.go: sysutil.LookupTool":       "looks for ssh, only if a profile asks for it",
 	"internal/tunnel/tor.go: sysutil.LookupTool":       "looks for tor, only if a profile asks for it",
 	"internal/tunnel/tun2socks.go: exec.Command":       "starts tun2socks, only if a profile or the global configuration asks for it",

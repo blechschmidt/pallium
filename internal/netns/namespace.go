@@ -70,7 +70,7 @@ func Create(ctx context.Context, config Config) (_ *Namespace, err error) {
 	if err := n.startInit(config.UserNamespace); err != nil {
 		return nil, err
 	}
-	if err := n.request(ctx, controlRequest{Setup: newSetupRequest(config)}); err != nil {
+	if _, err := n.request(ctx, controlRequest{Setup: newSetupRequest(config)}); err != nil {
 		return nil, err
 	}
 	if n.proc, err = os.Open(fmt.Sprintf("/proc/%d", n.init.PID())); err != nil {
@@ -170,23 +170,23 @@ func (n *Namespace) EndPrograms() error {
 
 // request sends a request to the init process and waits for its answer. After an error of the context, the connection
 // cannot be used any more.
-func (n *Namespace) request(ctx context.Context, request controlRequest) error {
+func (n *Namespace) request(ctx context.Context, request controlRequest) (controlResponse, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	stop := context.AfterFunc(ctx, func() { n.control.SetReceiveDeadline(time.Now()) })
 	defer stop()
-	if err := n.control.Send(request); err != nil {
-		return n.explain(err)
-	}
 	var response controlResponse
+	if err := n.control.Send(request); err != nil {
+		return response, n.explain(err)
+	}
 	_, err := n.control.Receive(&response, 0)
 	switch {
 	case ctx.Err() != nil:
-		return context.Cause(ctx)
+		return response, context.Cause(ctx)
 	case err != nil:
-		return n.explain(err)
+		return response, n.explain(err)
 	default:
-		return response.Error.Err()
+		return response, response.Error.Err()
 	}
 }
 
@@ -257,7 +257,14 @@ func (n *Namespace) ReplaceFiles(ctx context.Context, files map[string][]byte) e
 	if !n.overlay {
 		return errNoOverlay
 	}
-	return n.request(ctx, controlRequest{Files: files})
+	_, err := n.request(ctx, controlRequest{Files: files})
+	return err
+}
+
+// ReadFile returns the content of a file as the programs in the namespaces see it. It must not be large.
+func (n *Namespace) ReadFile(ctx context.Context, path string) ([]byte, error) {
+	response, err := n.request(ctx, controlRequest{Read: ipc.Bytes(path)})
+	return response.Content, err
 }
 
 // Mount carries out further mounts. In contrast to those of the configuration, their sources cannot be in RuntimeDir.
@@ -266,7 +273,8 @@ func (n *Namespace) Mount(ctx context.Context, mounts []Mount) error {
 	if len(mounts) == 0 {
 		return nil
 	}
-	return n.request(ctx, controlRequest{Mounts: encodeMounts(mounts)})
+	_, err := n.request(ctx, controlRequest{Mounts: encodeMounts(mounts)})
+	return err
 }
 
 // Start starts a program in the namespaces. The context applies only to the start. Close the result.

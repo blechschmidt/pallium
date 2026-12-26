@@ -221,6 +221,15 @@ func List[T any](read func(Value) (T, error)) func(Value) ([]T, error) {
 	}
 }
 
+// Optional returns a function whose result is nil for null. In contrast to [Nullable], callers can distinguish this from an
+// empty value.
+func Optional[T any](read func(Value) (T, error)) func(Value) (*T, error) {
+	return Nullable(func(v Value) (*T, error) {
+		value, err := read(v)
+		return &value, err
+	})
+}
+
 // Nullable extends a function so that it accepts null, which means the same as a missing property.
 func Nullable[T any](read func(Value) (T, error)) func(Value) (T, error) {
 	return func(v Value) (T, error) {

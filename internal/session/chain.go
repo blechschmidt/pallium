@@ -256,10 +256,8 @@ func (c *chain) startHop(ctx context.Context, index int, hop hops.Hop, link netw
 				return err
 			}
 		}
-		if killSwitch {
-			c.filter.KillSwitch = previousName
-		}
-		bypassed = !killSwitch && !t.Reach.Internet
+		c.filter.KillSwitch, c.filter.Restricted = previousName, t.Reach.Restricted(c.versions, killSwitch)
+		bypassed = !killSwitch && len(t.Reach.Internet) == 0
 		c.enter(t, bypassed)
 		// No link of the session may hide what is behind the tunnel.
 		if err := c.sets[index].Do(c.pool.AvoidUsed); err != nil {

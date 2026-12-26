@@ -1,0 +1,165 @@
+package tunnel
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/blechschmidt/pallium/internal/dns"
+	"github.com/blechschmidt/pallium/internal/hops"
+	"github.com/blechschmidt/pallium/internal/ipc"
+	"github.com/blechschmidt/pallium/internal/netns"
+	"github.com/blechschmidt/pallium/internal/network"
+	"github.com/blechschmidt/pallium/internal/sysutil"
+)
+
+const openVPN = "openvpn"
+
+// openVPNClient is openvpn together with its control connection, which often knows the reason for its end.
+type openVPNClient struct {
+	*hopProgram
+	control *openVPNControl
+}
+
+// Wait implements [background].
+func (o openVPNClient) Wait() error {
+	err := o.hopProgram.Wait()
+	if problem := o.control.lastProblem(); problem != nil {
+		return problem
+	}
+	return err
+}
+
+// openVPNCommand returns the arguments of openvpn, which connects to the given Unix socket and is controlled from there. If
+// an option occurs more than once, the last one counts, including those in the configuration file.
+func openVPNCommand(path string, hop *hops.OpenVPN, control string) []string {
+	args := []string{
+		path,
+		"--script-security", "2", // By default, openvpn fails if the file contains a script. The file can forbid all scripts.
+		"--config", hop.Config,
+		"--management", control, "unix", "--management-client", "--management-hold", "--management-up-down",
+		"--management-query-passwords",
+	}
+	if hop.Username != nil || hop.Password != nil {
+		args = append(args, "--auth-user-pass") // openvpn asks for them.
+	}
+	return args
+}
+
+// startOpenVPN runs openvpn, which sets up a network interface and its routes according to a configuration file and the
+// settings of the server.
+func (c Config) startOpenVPN(ctx context.Context, hop *hops.OpenVPN, cleanup *sysutil.Cleanup) (*Tunnel, error) {
+	path, err := sysutil.LookupTool(cmp.Or(hop.Program, openVPN), c.Programs)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.prepareOpenVPN(ctx, hop); err != nil {
+		return nil, err
+	}
+	output, file, err := sysutil.NewOutput(c.output())
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	setup, cancel := context.WithCancel(ctx) // Later, the terminal belongs to the programs of the user.
+	defer cancel()
+	control, socket, err := c.controlOpenVPN(setup, hop, output)
+	if err != nil {
+		return nil, err
+	}
+	cleanup.Add(control.close)
+	program, err := c.startProgram(ctx, openVPN, netns.Program{
+		Args: openVPNCommand(path, hop, socket), Env: os.Environ(), Dir: c.workingDirectory(account{}),
+	}, output, file)
+	if err != nil {
+		return nil, err
+	}
+	program.advice = "It must not go into the background, see --daemon in openvpn(8)"
+	file.Close() // Otherwise, the output would never end.
+	cleanup.Add(program.Close)
+	if !c.Quiet {
+		output.Limit(explanationLimit) // The user has already seen everything.
+	}
+
+	client := openVPNClient{program, control}
+	var environment []string
+	var device network.End
+	var reach network.Reach
+	stopwatch := newStopwatch()
+	err = awaitReady(ctx, client, programInterval, func() (_ bool, err error) {
+		waited := stopwatch.read(control.asking.Load())
+		if environment, err = control.tunnel(); err != nil {
+			return false, err
+		}
+		problem := "openvpn has not connected to the server"
+		if environment != nil {
+			device = network.End{Space: c.Set, Name: findVariable(environment, "dev")}
+			if reach, err = device.Reach(); err != nil || len(reach.Versions) > 0 {
+				return true, err
+			}
+			problem = fmt.Sprintf("openvpn is connected with the server, but its network interface %s has not got an address", device.Name)
+		}
+		if waited <= hop.Timeout {
+			return false, nil
+		}
+		problem = fmt.Sprintf("%s within %v", problem, hop.Timeout)
+		if reason := control.problem(); reason != nil {
+			return false, fmt.Errorf("%s: %w", problem, reason)
+		}
+		return false, output.Describe(problem)
+	})
+	if err != nil {
+		return nil, err
+	}
+	output.Release()
+	output.Limit(explanationLimit)
+	t, err := c.externalTunnel(device.Name, reach)
+	if err != nil {
+		return nil, err
+	}
+	if t.DNS = dns.ParseOpenVPNOptions(environment); len(t.DNS) == 0 {
+		// Since version 2.7, openvpn changes the file itself, and there are servers that it does not report.
+		if t.DNS, err = c.addedServers(ctx); err != nil {
+			return nil, err
+		}
+	}
+	c.watch(client, cleanup, nil)
+	return t, nil
+}
+
+// prepareOpenVPN prepares the files in the namespaces for openvpn.
+func (c Config) prepareOpenVPN(ctx context.Context, hop *hops.OpenVPN) error {
+	content, err := os.ReadFile(hop.Config)
+	if err != nil {
+		return fmt.Errorf("cannot read the OpenVPN configuration: %w", err)
+	}
+	if c.Uplink.NoUDP && requiresUDP(string(content)) {
+		return errors.New("the OpenVPN configuration uses UDP, which the previous hops do not support. If the server also supports TCP, " +
+			"set the option \"proto tcp\"")
+	}
+	setup := openVPNSetup{root: c.Root, hasCredentials: hop.Username != nil || hop.Password != nil}
+	if adapted, changed := setup.adapt(string(content)); changed {
+		path, err := filepath.Abs(hop.Config)
+		if err != nil {
+			return err
+		}
+		if err := c.replaceFiles(ctx, []File{{ipc.Bytes(path), []byte(adapted)}}); err != nil {
+			return err
+		}
+	}
+	return c.protectHost(ctx)
+}
+
+// findVariable returns the value of an environment variable, or an empty string.
+func findVariable(environment []string, name string) string {
+	for _, variable := range environment {
+		if value, ok := strings.CutPrefix(variable, name+"="); ok {
+			return value
+		}
+	}
+	return ""
+}

@@ -510,12 +510,30 @@ func TestResolvConfOverlay(t *testing.T) {
 		if err := sets[0].ReplaceFiles(t.Context(), map[string][]byte{"/usr/file": nil}); err == nil {
 			t.Error("a file outside of /etc could be replaced")
 		}
-		expectOutput(t, sets[0].Start, "ls -A /etc | grep pallium || echo none", "none") // no temporary files
+		expectOutput(t, sets[0].Start, "ls -A /etc | grep '^\\.pallium' || echo none", "none") // no temporary files
 	})
 	t.Run("changes by programs", func(t *testing.T) {
 		shell(t, sets[1].Start, "echo '# changed' > /etc/resolv.conf; rm /etc/hosts; mkdir /etc/hosts; echo x > /etc/hosts/x; ln -s /tmp /etc/link")
 		expectOutput(t, sets[1].Start, "cat /etc/resolv.conf /etc/hosts/x", "# changed\nx")
 		expectOutput(t, sets[0].Start, "cat /etc/resolv.conf; test -f /etc/hosts", "# replaced")
+	})
+	t.Run("read", func(t *testing.T) {
+		shell(t, sets[0].Start, "cd /etc; ln -s new/file own-link; mkfifo fifo; head -c 2M /dev/zero > large; head -c 1M /dev/zero > limit; touch empty")
+		for path, want := range map[string]string{
+			dns.ResolvConfPath: "# replaced\n", "/etc/own-link": "new", "/etc/empty": "", "/etc/limit": strings.Repeat("\x00", 1<<20),
+		} {
+			if got, err := sets[0].ReadFile(t.Context(), path); err != nil || string(got) != want {
+				t.Errorf("got %d bytes %.100q and the error %v from %s, want %.100q", len(got), got, err, path, want)
+			}
+		}
+		if _, err := sets[1].ReadFile(t.Context(), "/etc/own-link"); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("got the error %v for a file of another set", err)
+		}
+		for _, path := range []string{"/etc/fifo", "/etc/large", "/etc", "/dev/zero", "/etc/missing/file"} {
+			if got, err := sets[0].ReadFile(t.Context(), path); err == nil {
+				t.Errorf("got %d bytes from %s", len(got), path)
+			}
+		}
 	})
 	if privileged() {
 		t.Run("changes by the system", func(t *testing.T) {
