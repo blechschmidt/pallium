@@ -174,7 +174,7 @@ func TestSessionEnd(t *testing.T) {
 			tcp dport >= %d tcp flags & (syn | ack) == syn ip saddr . tcp sport . tcp dport != @seen add @seen { ip saddr . tcp sport . tcp dport } drop
 		}
 	}'`, port))
-	run("late", all, func(t *testing.T, mode sessionMode, port uint16) { testLateServer(t, mode, server, port) })
+	run("late", all, func(t *testing.T, mode sessionMode, port uint16) { testLateServer(t, mode, server, echo4, port) })
 	server.shell(t, "nft delete table inet late")
 
 	// The kernel of the host keeps so much data that it does not take any more while the receiver makes little progress.
@@ -293,9 +293,9 @@ func testLastDataForHost(t *testing.T, mode sessionMode, port uint16) {
 
 // testLateServer ends a session before the server has accepted the connection of a program. Some network stacks accept it
 // themselves, so that the program can send something and end although the connection to the server does not exist yet.
-func testLateServer(t *testing.T, mode sessionMode, server host, port uint16) {
+func testLateServer(t *testing.T, mode sessionMode, server host, address string, port uint16) {
 	received := serveOnce(server.listenTCP(t, port), readText)
-	mode.run(t, mode.profile(), "bash", "-ec", fmt.Sprintf("echo late > /dev/tcp/%s/%d", echo4, port))
+	mode.run(t, mode.profile(), "bash", "-ec", fmt.Sprintf("echo late > /dev/tcp/%s/%d", address, port))
 	expectReceived(t, received, "late\n")
 }
 

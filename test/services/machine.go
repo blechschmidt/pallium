@@ -305,8 +305,10 @@ func (m *Machine) addUser(ctx context.Context, login Credentials) error {
 	return m.setPassword(ctx, login)
 }
 
+// setPassword uses a hash function that is fast. With the usual one, a server needs a third of a second for every login in
+// a virtual machine without hardware support, and much longer if the machine is busy.
 func (m *Machine) setPassword(ctx context.Context, login Credentials) error {
-	_, err := m.run(ctx, login.Username+":"+login.Password+"\n", "chpasswd")
+	_, err := m.run(ctx, login.Username+":"+login.Password+"\n", "chpasswd", "--crypt-method", "SHA256", "--sha-rounds", "1000")
 	return err
 }
 

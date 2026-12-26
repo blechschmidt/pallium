@@ -7,6 +7,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -132,7 +133,25 @@ func testTor(t *testing.T, c palliumClient) {
 		}
 		c.testFailedProgram(t, hop, "tor", 9050, exit, servers...)
 	})
-	t.Run("end", func(t *testing.T) { c.testEnd(t, hop) })
+	t.Run("end", func(t *testing.T) {
+		c.testEnd(t, hop)
+		t.Run("settling", func(t *testing.T) { c.testSettling(t, hop) })
+	})
+}
+
+// testSettling checks that Tor does not end immediately after the last data. The relays do not confirm that they have passed
+// it on. In the fast network of the lab, a loss would be too rare for a test.
+func (c palliumClient) testSettling(t *testing.T, hop object) {
+	received := serveOnce(c.host.listenTCP(t, 9003), readText)
+	profile := object{"network": chainOf(hop.with("dns", []string{}))}.String()
+	got := c.pallium(t, "exec", profile, "bash", "-ec",
+		fmt.Sprintf("echo text > /dev/tcp/%s/9003; echo $EPOCHREALTIME", c.lab.Client.IPv4))
+	end := time.Now()
+	expectReceived(t, received, "text\n")
+	seconds, err := strconv.ParseFloat(strings.TrimSpace(got.stdout), 64)
+	if waited := end.Sub(time.UnixMicro(int64(seconds * 1e6))); err != nil || got.status != 0 || waited < 900*time.Millisecond {
+		t.Errorf("got %+v, and the session has ended %v after its program", got, waited)
+	}
 }
 
 // expectQueriesFromTor checks who has asked the DNS servers since there have been the given number of queries.

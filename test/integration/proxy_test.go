@@ -2,6 +2,7 @@ package integration
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -407,9 +408,33 @@ func (c palliumClient) expectOwnUser(t *testing.T, pid int) {
 // testEnd checks that a hop passes on what programs send immediately before the end of the session. The receiver is the
 // client itself.
 func (c palliumClient) testEnd(t *testing.T, hop object) {
-	c.lab.Capture(t) // It is only necessary if the test fails.
 	mode := sessionMode{client: c, properties: `"chain": [` + hop.with("dns", []string{}).String() + `]`}
-	testLastData(t, mode, c.host, c.lab.Client.IPv4.String(), 9000)
+	address := c.lab.Client.IPv4.String()
+	for name, test := range map[string]struct {
+		delay time.Duration // of the network, as on the internet
+		run   func(t *testing.T)
+	}{
+		"last_data": {50 * time.Millisecond, func(t *testing.T) { testLastData(t, mode, c.host, address, 9000) }},
+		// The program of a hop can accept data before the server has. While it waits for the answer, it does nothing.
+		"late_server": {200 * time.Millisecond, func(t *testing.T) { testLateServer(t, mode, c.host, address, 9002) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c.lab.Capture(t) // It is only necessary if the test fails.
+			c.delay(t, test.delay)
+			test.run(t)
+		})
+	}
+}
+
+// delay lets everything that the client sends arrive later, until the end of the test.
+func (c palliumClient) delay(t *testing.T, delay time.Duration) {
+	t.Helper()
+	queue := func(ctx context.Context, args ...string) {
+		t.Helper()
+		commandOutput(t, c.lab.Client.Command(ctx, "tc", append([]string{"qdisc"}, args...)...))
+	}
+	queue(t.Context(), "add", "dev", "eth0", "root", "netem", "delay", delay.String(), "limit", "100000" /* packets */)
+	t.Cleanup(func() { queue(context.WithoutCancel(t.Context()), "delete", "dev", "eth0", "root") })
 }
 
 // expectSecret checks that no process has a secret in its arguments or environment, and that no file in the directories
