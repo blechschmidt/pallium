@@ -102,3 +102,23 @@ func TestAskCancelled(t *testing.T) {
 		})
 	}
 }
+
+// TestAskAfterInterruption checks that a late answer is not taken for one to the next question.
+func TestAskAfterInterruption(t *testing.T) {
+	config := testConfig{Path: filepath.Join(t.TempDir(), "file"), Failure: "question"}
+	s := startAsking(t, config, func(ctx context.Context, question Question) (string, error) {
+		if question.Text != "First?" {
+			t.Errorf("the user gets the question %q", question.Text)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(300 * time.Millisecond):
+		}
+		return "late answer", nil
+	})
+	err := s.waitUntilReady(t.Context(), new(testInformation))
+	const want = "error: context deadline exceeded, error: the user cannot answer questions any more"
+	if err == nil || err.Error() != want {
+		t.Errorf("got the error %v, want %s", err, want)
+	}
+}

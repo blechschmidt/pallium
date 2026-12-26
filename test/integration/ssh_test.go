@@ -357,6 +357,109 @@ func (c palliumClient) testQuestions(t *testing.T, hop object) {
 		}
 		check.nothingRemains()
 	})
+	t.Run("job control", func(t *testing.T) {
+		check := c.newSessionCheck(t)
+		writeFile(t, profile, object{"network": chainOf(hop), "run": object{"command": command}}.String())
+		u := newTerminalUser(t, terminal.Size{Rows: 25, Columns: 200})
+		mode := u.mode()
+		shell := startProcess(t, c.program("bash", "--norc", "--noprofile", "-i"), u.use)
+		run := func() {
+			t.Helper()
+			u.enter("pallium --loglevel ERROR run " + profile + "\r")
+			u.expect("(yes/no/[fingerprint])? ")
+		}
+		// The quotes keep the user from seeing the prompt already when they enter the command.
+		u.enter("PS1='pro''mpt> '; set -b\r")
+		u.expect("prompt> ")
+		// change enters a command and waits until the shell reports a new state of the job. Because of "set -b", it does so at
+		// once. The command wait is not suitable: if the job has just been continued, the shell can still think that it is stopped.
+		change := func(command, state string) {
+			t.Helper()
+			before := u.seen.Len()
+			u.enter(command + "\r")
+			u.expect(state)
+			u.enter("echo ready-$((1 + 1))\r")
+			u.expect("ready-2")
+			u.expect("prompt> ")
+			if seen := u.seen.String()[before:]; strings.Contains(seen, "fingerprint") || strings.Contains(seen, "password") {
+				t.Errorf("the user sees a question in the background: %q", seen)
+			}
+		}
+
+		// The user stops pallium and continues it. They see the question again, and what they have typed before does not count.
+		run()
+		u.enter("n\x1a")
+		u.expect("Stopped")
+		u.expect("prompt> ")
+		u.enter("fg\r")
+		u.expect("(yes/no/[fingerprint])? ")
+		u.enter("yes\r")
+		u.expect("password: ")
+		u.enter("\x1a")
+		u.expect("Stopped")
+		u.expect("prompt> ")
+		u.enter("fg\r")
+		u.expect("password: ")
+		if u.mode().Lflag&unix.ECHO != 0 {
+			t.Error("the terminal would show the password")
+		}
+		// The user stops it and ends it. This does not disturb the shell.
+		u.enter("secret\x1a")
+		u.expect("Stopped")
+		u.expect("prompt> ")
+		change("kill %1", "Exit 143")
+
+		// In the background, pallium does not ask anything. The shell tells the user that it has stopped.
+		change("pallium --loglevel ERROR run "+profile+" &", "Stopped")
+		change("kill %1", "Exit 143")
+		change("pallium --loglevel ERROR run "+profile+" &", "Stopped")
+		u.enter("fg\r")
+		u.expect("(yes/no/[fingerprint])? ")
+		u.enter("\x1a")
+		u.expect("Stopped")
+		u.expect("prompt> ")
+		change("bg", "Stopped")
+		change("kill %1", "Exit 143")
+
+		// The session ends while the user types the password.
+		run()
+		u.enter("yes\r")
+		u.expect("password: ")
+		u.enter("secret")
+		c.pallium(t, "stop", profile).expect(t, 0, "", "")
+		u.expect("prompt> ")
+		u.enter("echo status-$?\r")
+		u.expect("status-130")
+		u.expect("prompt> ")
+
+		u.enter("exit\r")
+		if status := shell.wait(); status != 0 {
+			t.Errorf("the shell has ended with the status %d", status)
+		}
+		if now := u.mode(); now != mode {
+			t.Errorf("the mode of the terminal was %+v, and is %+v now", mode, now)
+		}
+		if seen := u.seen.String(); strings.Contains(seen, "secret") {
+			t.Errorf("the terminal has shown a password: %q", seen)
+		}
+		check.nothingRemains()
+	})
+	t.Run("executable of root", func(t *testing.T) {
+		if c.account != nil {
+			t.Skip("only root can run ssh as another user")
+		}
+		// The program that passes the question on is pallium itself, but the user of ssh cannot execute it.
+		path := filepath.Join(t.TempDir(), "pallium")
+		c.shell(t, `install -m 700 "$(command -v pallium)" `+path)
+		writeFile(t, profile, object{"network": chainOf(hop.with("user", testerAccount(t).Username))}.String())
+		u := newTerminalUser(t, terminal.Size{Rows: 25, Columns: 200})
+		p := startProcess(t, c.program(path, "run", profile), u.use)
+		u.expect("you cannot answer it, because the user of the program is not permitted to execute pallium.")
+		u.expect("Host key verification failed.")
+		if status := p.wait(); status != 1 {
+			t.Errorf("got the status %d", status)
+		}
+	})
 	t.Run("no terminal", func(t *testing.T) {
 		got := c.pallium(t, "run", profile)
 		if got.status != 1 || !strings.Contains(got.stderr, "ssh has ended: exit status 255\n") || !strings.Contains(got.stderr, "Host key verification failed.") {

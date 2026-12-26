@@ -111,6 +111,12 @@ func TestAsk(t *testing.T) {
 			if after := getMode(t, terminal); after != before {
 				t.Errorf("got the mode %+v, want the previous one %+v", after, before)
 			}
+			// The next program does not get anything that was meant for the question.
+			write(t, user, "next\r")
+			line := make([]byte, 100)
+			if n, err := terminal.Read(line); err != nil || string(line[:n]) != "next\n" {
+				t.Errorf("the next program gets %q (%v)", line[:n], err)
+			}
 		})
 	}
 }

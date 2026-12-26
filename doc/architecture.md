@@ -787,10 +787,15 @@ ssh ── pallium-askpass ── supervisor ── front end ── terminal
   see what they type, unless `ssh` wants to know whether a server is the right one. The front end restores the mode of
   the terminal afterwards, also if the user interrupts it. The text can come from a server, so control characters in it
   are replaced.
+- As a background job, the front end does not use the terminal for its question. After two seconds, it stops itself, so
+  that the shell tells the user about it. The kernel would do the same at once. But with `kill %1`, a shell also
+  continues a job, and it has to end then instead of stopping again. When the user continues the front end in the
+  foreground, it asks the question again.
 - The answer is not written to any file, argument or variable.
 
 If there is no terminal, or if the user forces `ssh` to use another program with `SSH_ASKPASS_REQUIRE`, pallium does not
-interfere. Programs that use pallium as a package can answer the questions with the option `Ask`.
+interfere. If the hop runs `ssh` as a user who is not permitted to execute pallium, questions are not possible, and
+pallium warns about this. Programs that use pallium as a package can answer the questions with the option `Ask`.
 
 ## Cleanup
 

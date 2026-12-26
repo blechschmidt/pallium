@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 
 	"github.com/blechschmidt/pallium/internal/netns"
@@ -35,43 +36,64 @@ func TestMayExecute(t *testing.T) {
 		t.Error("a program that does not exist can be executed")
 	}
 
-	// By default, only the owner has access to the directory.
-	if err := os.Chmod(filepath.Dir(directory), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	// Without access to a directory, it does not matter who can execute the program in it.
 	program := filepath.Join(directory, "program")
-	if err := os.WriteFile(program, nil, 0o600); err != nil {
+	if err := os.WriteFile(program, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, test := range []struct {
-		directory, program        os.FileMode
-		own, member, others, root bool
-	}{
-		{0o755, 0o755, true, true, true, true},
-		{0o755, 0o700, true, false, false, true},
-		{0o755, 0o010, false, true, false, true},
-		{0o755, 0o001, false, false, true, true},
-		{0o700, 0o755, true, false, false, true},
-		{0o710, 0o755, true, true, false, true},
-		{0o711, 0o711, true, true, true, true},
+	if err := os.Chmod(directory, 0o711); err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Dir(directory) // only the owner has access to it
+	if err := os.Chmod(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stranger := netns.User{UID: someone, GID: group}
+	if got, want := mayExecute(program, stranger), mayExecute(filepath.Dir(parent), stranger); got != want {
+		t.Errorf("another user can execute the program: %t, want %t as for the directory for temporary files", got, want)
+	}
+	for _, path := range []string{program, directory, parent} {
+		if err := os.Chmod(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if mayExecute(program, stranger) {
+			t.Errorf("another user can execute the program, although %s is private", path)
+		}
+		if !mayExecute(program, netns.User{}) {
+			t.Error("root cannot execute the program")
+		}
+		if err := os.Chmod(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestMayUse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "program")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const owner, group, stranger = 12345, 23456, 34567
+	for mode, want := range map[os.FileMode][3]bool{ // for the owner, the group and others
+		0o755: {true, true, true}, 0o700: {true, false, false}, 0o010: {false, true, false}, 0o001: {false, false, true},
+		0o644: {false, false, false}, 0o711: {true, true, true}, 0o050: {false, true, false},
 	} {
-		if err := os.Chmod(directory, test.directory); err != nil {
+		if err := os.Chmod(path, mode); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(program, test.program); err != nil {
+		info, err := os.Stat(path)
+		if err != nil {
 			t.Fatal(err)
 		}
-		for _, check := range []struct {
-			user netns.User
-			want bool
-		}{
-			{own, test.own}, {netns.User{UID: someone, GID: os.Getgid()}, test.member}, {member, test.member},
-			{netns.User{UID: someone, GID: group}, test.others}, {netns.User{}, test.root},
+		stat := info.Sys().(*syscall.Stat_t)
+		stat.Uid, stat.Gid = owner, group
+		for user, want := range map[*netns.User]bool{
+			{UID: owner, GID: owner}: want[0], {UID: owner, GID: group}: want[0], {UID: stranger, GID: group}: want[1],
+			{UID: stranger, GID: stranger, Groups: []int{1, group}}: want[1], {UID: stranger, GID: stranger, Groups: []int{1}}: want[2],
+			{}: true,
 		} {
-			// The directory for temporary files can be private as well. root has access to everything.
-			want := check.want && mayExecute(filepath.Dir(filepath.Dir(directory)), check.user) || check.user.UID == 0
-			if got := mayExecute(program, check.user); got != want {
-				t.Errorf("%v in %v: got %t for %+v, want %t", test.program, test.directory, got, check.user, want)
+			if got := mayUse(info, *user); got != want {
+				t.Errorf("got %t for %+v and the mode %v, want %t", got, *user, mode, want)
 			}
 		}
 	}

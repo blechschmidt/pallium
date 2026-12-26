@@ -63,10 +63,15 @@ func (c palliumClient) command(args ...string) *exec.Cmd {
 	if c.emptyRoot != "" {
 		return c.commandInEmptyRoot(args)
 	}
+	return c.program("pallium", args...)
+}
+
+// program returns a command that runs a program as the user who also runs pallium.
+func (c palliumClient) program(name string, args ...string) *exec.Cmd {
 	if c.account == nil {
-		return c.lab.Client.Command(context.Background(), "pallium", args...)
+		return c.lab.Client.Command(context.Background(), name, args...)
 	}
-	cmd := c.lab.Client.CommandAs(context.Background(), c.account, "pallium", args...)
+	cmd := c.lab.Client.CommandAs(context.Background(), c.account, name, args...)
 	cmd.Dir = c.account.HomeDir
 	return cmd
 }

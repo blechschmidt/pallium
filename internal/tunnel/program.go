@@ -198,14 +198,7 @@ func mayExecute(path string, user netns.User) bool {
 		if info, err = os.Stat(path); err != nil {
 			break
 		}
-		permission := os.FileMode(0o001)
-		owner := info.Sys().(*syscall.Stat_t)
-		if int(owner.Uid) == user.UID {
-			permission = 0o100
-		} else if int(owner.Gid) == user.GID || slices.Contains(user.Groups, int(owner.Gid)) {
-			permission = 0o010
-		}
-		if info.Mode()&permission == 0 {
+		if !mayUse(info, user) {
 			return false
 		}
 		if path == "/" {
@@ -214,4 +207,16 @@ func mayExecute(path string, user netns.User) bool {
 		path = filepath.Dir(path)
 	}
 	return false
+}
+
+// mayUse does the same for a single file or directory, regardless of where it is.
+func mayUse(info os.FileInfo, user netns.User) bool {
+	permission := os.FileMode(0o001)
+	owner := info.Sys().(*syscall.Stat_t)
+	if int(owner.Uid) == user.UID {
+		permission = 0o100
+	} else if int(owner.Gid) == user.GID || slices.Contains(user.Groups, int(owner.Gid)) {
+		permission = 0o010
+	}
+	return user.UID == 0 || info.Mode()&permission != 0
 }

@@ -102,6 +102,13 @@ func (c Config) answerQuestions(ctx context.Context, a *account, output *sysutil
 	if err != nil {
 		return nil, err
 	}
+	if info, err := os.Stat(executable); err != nil {
+		return nil, err
+	} else if c.Root && a.user != nil && !mayUse(info, *a.user) {
+		slog.Warn("If a program of the hop has a question, for example for a password, you cannot answer it, because the user of "+
+			"the program is not permitted to execute pallium.", "hop", c.Index, "path", executable)
+		return q, nil
+	}
 	if err := c.Set.Mount(ctx, []netns.Mount{{Source: executable, Target: askpassPath}}); err != nil {
 		return nil, err
 	}

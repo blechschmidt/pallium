@@ -32,8 +32,8 @@ const (
 // testConfig describes a session that creates a file and removes it in the cleanup.
 type testConfig struct {
 	Path string
-	// Failure is what the session does after it has created the file: "error", "panic", "exit", "slow", "early", "hang"
-	// or nothing.
+	// Failure is what the session does after it has created the file: "error", "panic", "exit", "slow", "question", "early",
+	// "hang" or nothing.
 	Failure      string
 	CleanupError bool
 	// Questions are asked at the same time during the setup.
@@ -68,6 +68,11 @@ func init() {
 		case "slow":
 			<-ctx.Done()
 			return errors.New("interrupted setup")
+		case "question": // Nobody needs the first answer any more before the user has given it.
+			short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+			defer cancel()
+			first := askSession(short, session, Question{Text: "First?"})
+			return errors.New(first + ", " + askSession(ctx, session, Question{Text: "Second?"}))
 		}
 		information := testInformation{PID: os.Getpid(), Answers: make([]string, len(config.Questions))}
 		var questions sync.WaitGroup
