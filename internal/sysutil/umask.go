@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -11,6 +12,9 @@ import (
 // Umask returns the permissions that new files of the calling thread do not get. The system call umask would have to
 // change them for a moment, which also affects other threads.
 func Umask() (int, error) {
+	// Otherwise, the thread could end while the file is open, and another one would go on reading it.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	status, err := os.ReadFile("/proc/thread-self/status")
 	if err != nil {
 		return 0, err
