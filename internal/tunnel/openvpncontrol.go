@@ -27,9 +27,9 @@ const (
 	// openVPNAuth is the type of the credentials for the server. Other types are, for example, that for a private key.
 	openVPNAuth       = "Auth"
 	openVPNPrivateKey = "Private Key"
-	// maxOpenVPNCommand is the length of a command that openvpn accepts in any case. Its buffer has 1024 bytes, and can
-	// contain the beginning of the next command.
-	maxOpenVPNCommand = 760
+	// maxOpenVPNArgument is the length of the longest argument of a command, before quoting. If one is longer, openvpn repeats its
+	// beginning in the error message, which other users could then see.
+	maxOpenVPNArgument = 256
 	// openVPNCloseTimeout limits how long the last messages of openvpn can take to arrive after its end.
 	openVPNCloseTimeout = time.Second
 )
@@ -76,7 +76,10 @@ type openVPNControl struct {
 // openVPNCredentials is what openvpn can ask for.
 type openVPNCredentials struct {
 	username, password *string // nil as long as they are not known
-	rejection          error   // the reason why they are wrong, if this is known
+	// rejection is the reason why they are wrong, if this is known.
+	rejection error
+	// isDoubtful says that they have been rejected once since the last connection, for which they were right.
+	isDoubtful bool
 }
 
 // controlOpenVPN starts to wait for the connection of openvpn, and returns the path of the socket in the namespaces of the
@@ -209,10 +212,13 @@ func (o *openVPNControl) handle(message string) (commands []string, err error) {
 	message, isNotification := strings.CutPrefix(message, ">")
 	kind, content, _ := strings.Cut(message, ":")
 	if !isNotification {
-		if kind == "ERROR" {
-			return nil, fmt.Errorf("openvpn does not accept a command of pallium:%s", content)
+		switch {
+		case kind != "ERROR":
+			return nil, nil
+		case len(o.credentials) > 0:
+			return nil, errors.New("openvpn does not accept a username or a password") // The message can contain a part of it.
 		}
-		return nil, nil
+		return nil, fmt.Errorf("openvpn does not accept a command of pallium:%s", content)
 	}
 	switch kind {
 	case "HOLD":
@@ -261,7 +267,7 @@ func (o *openVPNControl) changeState(fields []string) error {
 		}
 		o.environment, o.lost, o.rejection = slices.Clone(o.variables), false, nil
 		for _, credentials := range o.credentials {
-			credentials.rejection = nil
+			credentials.rejection, credentials.isDoubtful = nil, false
 		}
 		if detail != "SUCCESS" {
 			o.log.Warn("openvpn could not set up everything, for example a route.", "result", detail)
@@ -312,19 +318,28 @@ func (o *openVPNControl) authenticate(content string) ([]string, error) {
 	}
 	var commands []string
 	if needsUsername {
-		commands = append(commands, "username "+quoteForOpenVPN(kind)+" "+quoteForOpenVPN(*known.username))
-	}
-	commands = append(commands, "password "+quoteForOpenVPN(kind)+" "+quoteForOpenVPN(password))
-	for _, command := range commands {
-		name, _, _ := strings.Cut(command, " ")
-		if strings.ContainsFunc(command, func(r rune) bool { return r < ' ' || r == 0x7f }) {
-			return nil, fmt.Errorf("the %s contains a control character, which openvpn does not accept", name)
+		command, err := openVPNAnswer("username", kind, *known.username)
+		if err != nil {
+			return nil, err
 		}
-		if len(command) > maxOpenVPNCommand {
-			return nil, fmt.Errorf("the %s is too long for openvpn", name)
-		}
+		commands = append(commands, command)
 	}
-	return commands, nil
+	command, err := openVPNAnswer("password", kind, password)
+	if err != nil {
+		return nil, err
+	}
+	return append(commands, command), nil
+}
+
+// openVPNAnswer returns the command that passes on a username or a password.
+func openVPNAnswer(name, kind, value string) (string, error) {
+	switch {
+	case strings.ContainsFunc(value, func(r rune) bool { return r < ' ' || r == 0x7f }):
+		return "", fmt.Errorf("the %s contains a control character, which openvpn does not accept", name)
+	case len(value) > maxOpenVPNArgument:
+		return "", fmt.Errorf("the %s is too long for openvpn", name)
+	}
+	return name + " " + quoteForOpenVPN(kind) + " " + quoteForOpenVPN(value), nil
 }
 
 // fromProfile returns the part of the credentials that the profile contains.
@@ -347,16 +362,17 @@ func (o *openVPNControl) complete(kind string, needsUsername bool, known *openVP
 	}
 	var err error
 	if asksUsername {
-		known.username, err = o.askUser("OpenVPN username "+subject+": ", true)
+		known.username, err = o.askUsername("OpenVPN username " + subject + ": ")
 	}
 	if err == nil && asksPassword {
 		known.password, err = o.askUser("OpenVPN password "+subject+": ", false)
 	}
-	if !errors.Is(err, errNoAnswer) {
+	switch {
+	case !errors.Is(err, errNoAnswer):
 		known.rejection = nil
 		return err
-	}
-	switch {
+	case known.rejection != nil:
+		return known.rejection // This is why pallium needs another answer.
 	case kind == openVPNPrivateKey:
 		return errors.New("the private key requires a passphrase, for which pallium can only ask you in a terminal")
 	case kind != openVPNAuth:
@@ -392,6 +408,16 @@ func (o *openVPNControl) solve(challenge string, flags int, password string) (st
 	return "SCRV1:" + encode([]byte(password)) + ":" + encode([]byte(*answer)), nil
 }
 
+// askUsername repeats the question until the answer is not empty. Otherwise, openvpn would wait for another one forever.
+func (o *openVPNControl) askUsername(text string) (*string, error) {
+	for {
+		name, err := o.askUser(text, true)
+		if err != nil || *name != "" {
+			return name, err
+		}
+	}
+}
+
 func (o *openVPNControl) askUser(text string, visible bool) (*string, error) {
 	if o.ask == nil || o.ctx.Err() != nil {
 		return nil, errNoAnswer
@@ -400,7 +426,10 @@ func (o *openVPNControl) askUser(text string, visible bool) (*string, error) {
 	o.asking.Store(true)
 	defer o.asking.Store(false)
 	answer, err := o.ask(o.ctx, supervisor.Question{Text: text, Visible: visible})
-	return &answer, err
+	if err != nil {
+		return nil, err
+	}
+	return &answer, nil
 }
 
 // reject handles the message that credentials are wrong. After that, openvpn either ends, or tries it again, or asks for
@@ -427,14 +456,17 @@ func (o *openVPNControl) reject(kind, reason string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.rejection = err
-	switch {
-	case o.environment != nil: // The credentials remain the right ones, for example if a token has expired that replaces them.
-		return nil
+	switch known := o.credentials[kind]; {
 	case hasQuestion:
 		return err
+	case o.environment == nil || known == nil:
+		o.credentials[kind] = o.fromProfile(kind) // The user can make a mistake.
+		o.credentials[kind].rejection = err
+	case known.isDoubtful:
+		known.rejection = err // The server could lock the account after too many attempts.
+	default:
+		known.isDoubtful = true // It can also be that a token has expired that replaces them.
 	}
-	o.credentials[kind] = o.fromProfile(kind) // The user can make a mistake.
-	o.credentials[kind].rejection = err
 	return nil
 }
 

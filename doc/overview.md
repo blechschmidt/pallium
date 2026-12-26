@@ -74,8 +74,10 @@ The hop uses the program `openvpn`, whose messages you see until it is connected
 `openvpn` restores it. In the meantime, the traffic is blocked.
 
 If the server requires a username or a password that is neither in the profile nor in the configuration file, pallium asks
-you in the terminal. The same applies to the passphrase of a key. This is not possible without a terminal, for example in
-a profile that you start from a menu.
+you in the terminal. The same applies to the passphrase of a key and to a one-time password (option `static-challenge`).
+This is not possible without a terminal, for example in a profile that you start from a menu. If you need a one-time
+password, write the username and the password into the profile or enter them, too. `openvpn` cannot ask for it if they are
+in a file that the option `auth-user-pass` names.
 
 Whether programs can use IPv4, IPv6 or both depends on the server, and also whether there is a DNS server. If the VPN does
 not lead to the internet, see [Kill switch](#kill-switch). Programs cannot reach the address of the VPN server itself,
@@ -85,10 +87,11 @@ is different from the one in the configuration file.
 Behind a hop that does not support UDP, such as Tor, the server has to accept connections over TCP. The configuration file
 then contains `proto tcp`.
 
-Some options in the file have no effect in a session: `daemon`, `user` and `group` without root privileges, and the scripts
-`update-resolv-conf` and `update-systemd-resolved`, because pallium takes care of the DNS servers itself. Other scripts can
-only change the namespaces of the hop. Relative paths in the file refer to the directory in which you start pallium, unless
-the file contains the option `cd`.
+Some options in the file have no effect in a session: `daemon`, `management`, `user` and `group` without root privileges,
+and the scripts `update-resolv-conf` and `update-systemd-resolved`, because pallium takes care of the DNS servers itself.
+Other scripts can only change the namespaces of the hop. Relative paths in the file refer to the directory in which you
+start pallium, unless the file contains the option `cd`. Other files that it names must not be directly in `/run`, but can
+be in its subdirectories.
 
 ### SOCKS
 

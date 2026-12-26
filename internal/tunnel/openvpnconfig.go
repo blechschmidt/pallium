@@ -47,6 +47,9 @@ func (s openVPNSetup) adapt(content string) (string, bool) {
 
 // permits says whether an option can remain in the configuration file.
 func (s openVPNSetup) permits(option openVPNOption) bool {
+	if name := option.words[0]; strings.HasPrefix(name, "management") && !strings.HasPrefix(name, "management-external-") {
+		return false // pallium controls the program itself. It explains why the two exceptions do not work.
+	}
 	switch option.words[0] {
 	case "daemon": // pallium could not notice the end of the program.
 		return false

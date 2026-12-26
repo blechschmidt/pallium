@@ -162,13 +162,25 @@ func TestOpenVPNControl(t *testing.T) {
 			dialog: []exchange{{requestAuth, nil}}, failure: "the password contains a control character, which openvpn does not accept",
 		},
 		{
-			name: "long username", username: new(strings.Repeat("x", 800)), password: new("secret"),
+			name: "longest arguments", username: new(strings.Repeat("ü", 128)), password: new(strings.Repeat(`"`, 256)),
+			dialog: []exchange{{requestAuth, answerAuth(strings.Repeat("ü", 128), strings.Repeat(`\"`, 256))}},
+		},
+		{
+			name: "long username", username: new(strings.Repeat("x", 257)), password: new("secret"),
 			dialog: []exchange{{requestAuth, nil}}, failure: "the username is too long for openvpn",
+		},
+		{
+			name: "long password", username: new("jane"), password: new(strings.Repeat("x", 257)),
+			dialog: []exchange{{requestAuth, nil}}, failure: "the password is too long for openvpn",
 		},
 		{
 			name: "questions", answers: []string{"jane", "secret"},
 			dialog:    []exchange{{requestAuth, answerAuth("jane", "secret")}, {requestAuth, answerAuth("jane", "secret")}},
 			questions: []supervisor.Question{username, password},
+		},
+		{
+			name: "empty username", answers: []string{"", "", "jane", "secret"},
+			dialog: []exchange{{requestAuth, answerAuth("jane", "secret")}}, questions: []supervisor.Question{username, username, username, password},
 		},
 		{
 			name: "question for the password", username: new("jane"), answers: []string{"secret"},
@@ -225,6 +237,12 @@ func TestOpenVPNControl(t *testing.T) {
 			name: "one-time password after the usual one", username: new("jane"), password: new("secret"), answers: []string{"123"},
 			dialog:    []exchange{{requestAuth + " SC:3,PIN: ", answerAuth("jane", "secret123")}},
 			questions: []supervisor.Question{question("PIN: ", true)},
+		},
+		{
+			// Both parts are longer after encoding.
+			name: "one-time password after a long one", username: new("jane"), password: new(strings.Repeat("x", 180)), answers: []string{"1234567"},
+			dialog:    []exchange{{requestAuth + " SC:0,PIN:", nil}},
+			questions: []supervisor.Question{question("PIN: ", false)}, failure: "the password is too long for openvpn",
 		},
 		{
 			name: "one-time password without a terminal", username: new("jane"), password: new("secret"),
@@ -297,6 +315,32 @@ func TestOpenVPNControl(t *testing.T) {
 			questions: []supervisor.Question{username, password}, environment: []string{"dev=tun0"}, problem: wrong,
 		},
 		{
+			// If the server insists, it could lock the account after many attempts. A connection proves that the credentials are right.
+			name: "wrong credentials after the connection", username: new("jane"), password: new("secret"), answers: []string{"unused"},
+			dialog: slices.Concat(
+				[]exchange{{requestAuth, answerAuth("jane", "secret")}}, interfaceUp,
+				[]exchange{
+					{connected, nil}, {rejectAuth, nil}, {requestAuth, answerAuth("jane", "secret")},
+					{connected, nil}, {rejectAuth, nil}, {requestAuth, answerAuth("jane", "secret")}, {rejectAuth, nil}, {requestAuth, nil},
+				},
+			),
+			environment: []string{"dev=tun0"}, failure: wrong,
+		},
+		{
+			name: "question of the server after the connection", username: new("jane"), password: new("secret"),
+			dialog: slices.Concat(
+				[]exchange{{requestAuth, answerAuth("jane", "secret")}}, interfaceUp,
+				[]exchange{{connected, nil}, {rejectAuth + " ['CRV1:R:ID:amFuZQ==:Enter the PIN']", nil}},
+			),
+			environment: []string{"dev=tun0"}, failure: "the server has a question that pallium does not support: Enter the PIN",
+		},
+		{
+			// openvpn has read the credentials for the server from a file, so pallium does not know them.
+			name:        "other credentials after the connection",
+			dialog:      slices.Concat(interfaceUp, []exchange{{connected, nil}, {rejectAuth, nil}, {requestAuth, nil}}),
+			environment: []string{"dev=tun0"}, failure: wrong,
+		},
+		{
 			// With "auth-retry nointeract", openvpn tries the same credentials again without asking. The server accepts them now.
 			name: "credentials of the profile after a mistake of the server", username: new("jane"), password: new("secret"),
 			dialog: slices.Concat(
@@ -313,6 +357,14 @@ func TestOpenVPNControl(t *testing.T) {
 		{
 			name: "rejected command", dialog: []exchange{{"ERROR: unknown command, enter 'help' for more options", nil}},
 			failure: "openvpn does not accept a command of pallium: unknown command, enter 'help' for more options",
+		},
+		{
+			name: "rejected password", username: new("jane"), password: new("secret"),
+			dialog: []exchange{
+				{requestAuth, answerAuth("jane", "secret")}, {"SUCCESS: 'Auth' username entered, but not yet verified", nil},
+				{"ERROR: Options error: Parameter at TCP:0 is too long (3 chars max): sec", nil},
+			},
+			failure: "openvpn does not accept a username or a password",
 		},
 		{
 			name: "other messages",

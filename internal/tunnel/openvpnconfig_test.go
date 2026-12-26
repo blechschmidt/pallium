@@ -18,6 +18,9 @@ func TestAdaptOpenVPN(t *testing.T) {
 		"daemon":           {openVPNSetup{root: true}, "client\n daemon\ndev tun", "client\n#  daemon\ndev tun"},
 		"daemon with name": {openVPNSetup{root: true}, "\"--daemon\" ovpn ; name\r\n", "# \"--daemon\" ovpn ; name\r\n"},
 		"other users":      {openVPNSetup{root: true}, "user nobody\ngroup nogroup\n", unchanged},
+		"management": {
+			openVPNSetup{root: true}, "management localhost 7505 secret\nverb 3\nmanagement-client-user root\nmanagement-external-key\n",
+			"# management localhost 7505 secret\nverb 3\n# management-client-user root\nmanagement-external-key\n"},
 		"other users without root privileges": {
 			openVPNSetup{}, "user nobody\npersist-tun\n--group nogroup\n", "# user nobody\npersist-tun\n# --group nogroup\n"},
 		"credentials": {

@@ -256,8 +256,15 @@ func testOpenVPN(t *testing.T, c palliumClient) {
 		}
 	})
 	t.Run("wrong_password", func(t *testing.T) {
-		got := c.pallium(t, "run", newProfile(t, chainOf(login.with("password", "wrong")).String()))
-		got.expect(t, 1, "", "Error: cannot set up hop 0 (openvpn): the server has rejected the username or the password\n")
+		const prefix = "Error: cannot set up hop 0 (openvpn): the "
+		for _, test := range []struct{ password, want string }{
+			{"wrong", "server has rejected the username or the password"},
+			{strings.Repeat(`"`, 256), "server has rejected the username or the password"}, // This is the longest one for openvpn.
+			{strings.Repeat("x", 257), "password is too long for openvpn"},
+		} {
+			got := c.pallium(t, "run", newProfile(t, chainOf(login.with("password", test.password)).String()))
+			got.expect(t, 1, "", prefix+test.want+"\n")
+		}
 	})
 	t.Run("errors", func(t *testing.T) {
 		const missing = `the server requires a username and a password. Set the properties "username" and "password" of the hop`
@@ -308,6 +315,8 @@ func (c palliumClient) testOpenVPNQuestions(t *testing.T) {
 		// The user sees the messages before the question.
 		u.expect("OpenVPN 2.")
 		u.expect("library versions:")
+		u.expect("OpenVPN username for user-pass.ovpn: ")
+		u.enter("\r")
 		u.expect("OpenVPN username for user-pass.ovpn: ")
 		u.enter(server.Username + "\r")
 		u.expect(server.Username + "\r\n")
@@ -371,6 +380,8 @@ func (c palliumClient) testOpenVPNOptions(t *testing.T) {
 		marker := filepath.Join(c.ownDir(t), "marker")
 		hop := c.changedOpenVPNHop(t, server.UDP, "nobind", `nobind
 daemon
+management 127.0.0.1 7505 /missing
+management-hold
 user nobody
 group nogroup
 persist-key

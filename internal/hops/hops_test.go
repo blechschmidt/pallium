@@ -162,13 +162,16 @@ func TestParseHop(t *testing.T) {
 			},
 		},
 		"empty_text": { // An empty text must not select the default.
-			"Tor":     {document: `{"type": "tor", "user": "", "tor_path": ""}`, wantErr: "user: must not be empty\ntor_path: must not be empty"},
-			"SSH":     {document: `{"type": "ssh", "destination": "", "user": ""}`, wantErr: "destination: must not be empty\nuser: must not be empty"},
-			"OpenVPN": {document: `{"type": "openvpn", "config": "", "openvpn_path": ""}`, wantErr: "config: must not be empty\nopenvpn_path: must not be empty"},
-			"SOCKS":   {document: `{"type": "socks", "tun2socks_path": ""}`, wantErr: "tun2socks_path: must not be empty"},
-			"HTTP":    {document: `{"type": "http", "tun2socks_path": ""}`, wantErr: "tun2socks_path: must not be empty"},
-			"script":  {document: `{"type": "script", "interface": ""}`, wantErr: "interface: must not be empty"},
-			"PPP":     {document: `{"type": "ppp", "provider": "", "device": ""}`, wantErr: "provider: must not be empty\ndevice: must not be empty"},
+			"Tor": {document: `{"type": "tor", "user": "", "tor_path": ""}`, wantErr: "user: must not be empty\ntor_path: must not be empty"},
+			"SSH": {document: `{"type": "ssh", "destination": "", "user": ""}`, wantErr: "destination: must not be empty\nuser: must not be empty"},
+			"OpenVPN": {
+				document: `{"type": "openvpn", "config": "", "username": "", "openvpn_path": ""}`,
+				wantErr:  "config: must not be empty\nusername: must not be empty\nopenvpn_path: must not be empty",
+			},
+			"SOCKS":  {document: `{"type": "socks", "tun2socks_path": ""}`, wantErr: "tun2socks_path: must not be empty"},
+			"HTTP":   {document: `{"type": "http", "tun2socks_path": ""}`, wantErr: "tun2socks_path: must not be empty"},
+			"script": {document: `{"type": "script", "interface": ""}`, wantErr: "interface: must not be empty"},
+			"PPP":    {document: `{"type": "ppp", "provider": "", "device": ""}`, wantErr: "provider: must not be empty\ndevice: must not be empty"},
 		},
 		"address": {
 			"SOCKS default port": {document: `{"type": "socks", "address": "192.0.2.1"}`, want: socks("192.0.2.1:1080")},

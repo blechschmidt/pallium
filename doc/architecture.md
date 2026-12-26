@@ -610,8 +610,9 @@ can use it. When pallium closes it, or does not exist any more, `openvpn` ends.
   scripts. They contain the name of the interface and the DNS servers.
 - **Credentials:** `openvpn` asks for them, so they are neither in its arguments nor in a file. If they are missing in the
   profile, pallium asks the [user](#questions-to-the-user). The option `auth-retry` in the configuration file determines
-  what `openvpn` does if they are wrong. pallium never sends the same wrong credentials again on its own, because some
-  servers lock the account then.
+  what `openvpn` does if they are wrong. pallium does not send the same wrong credentials again, because some servers lock
+  the account then. After an interruption, there is one further attempt. A server can have forgotten the token that it has
+  sent in place of the password, and then rejects the token, but not the password.
 - **Interruptions:** `openvpn` connects again on its own. It possibly creates its interface anew. The traffic of the next
   set is rejected until then.
 - **Configuration file:** Some options do not work in a session, for example `daemon`, because pallium would not notice the
