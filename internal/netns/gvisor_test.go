@@ -1,6 +1,7 @@
 package netns
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -141,18 +142,21 @@ func TestEarlyProgram(t *testing.T) {
 
 // TestOutputAtEnd checks that others can still read the output of a program when the session ends, but do not have to.
 func TestOutputAtEnd(t *testing.T) {
+	// The connection has less space, but together with the pipe of the relay, it is enough.
+	want := bytes.Repeat([]byte("output"), 100_000/6)
 	for name, isRead := range map[string]bool{"read": true, "unread": false} {
 		t.Run(name, func(t *testing.T) {
 			own, file := newConnection(t, "unix", filepath.Join(t.TempDir(), "socket"))
+			if err := unix.SetsockoptInt(int(file.Fd()), unix.SOL_SOCKET, unix.SO_SNDBUF, 8<<10); err != nil {
+				t.Fatal(err)
+			}
 			relay, output, err := newOutputRelay(file)
 			if err != nil {
 				t.Fatal(err)
 			}
 			file.Close()
-			output.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
-			size, err := output.Write(make([]byte, 16<<20))
-			if !errors.Is(err, os.ErrDeadlineExceeded) {
-				t.Fatalf("%d bytes have a place (%v)", size, err)
+			if _, err := output.Write(want); err != nil {
+				t.Fatal(err)
 			}
 			output.Close()
 			s := &server{closing: make(chan struct{})}
@@ -161,19 +165,16 @@ func TestOutputAtEnd(t *testing.T) {
 				program := guestProgram{kernel: &guestKernel{server: s}, stdio: &stdio{out: []*outputRelay{relay}}}
 				result <- program.finish(nil, nil)
 			}()
-			waits := func(when string) {
-				select {
-				case err := <-result:
-					t.Fatalf("got the result %v %s", err, when)
-				case <-time.After(200 * time.Millisecond):
-				}
+			select {
+			case err := <-result:
+				t.Fatalf("got the result %v before the end of the session", err)
+			case <-time.After(200 * time.Millisecond):
 			}
-			waits("before the end of the session")
+			start := time.Now()
 			close(s.closing)
-			waits("although the output has not arrived")
 			if isRead {
-				if content, err := io.ReadAll(own); err != nil || len(content) != size {
-					t.Errorf("got %d of %d bytes (%v)", len(content), size, err)
+				if got, err := io.ReadAll(own); err != nil || !bytes.Equal(got, want) {
+					t.Errorf("got %d bytes (%v), want %d, or they are different", len(got), err, len(want))
 				}
 			}
 			select {
@@ -183,6 +184,9 @@ func TestOutputAtEnd(t *testing.T) {
 				}
 			case <-time.After(10 * time.Second):
 				t.Error("it does not end")
+			}
+			if waited := time.Since(start); !isRead && waited < 500*time.Millisecond {
+				t.Errorf("others only had %v to read the output", waited)
 			}
 		})
 	}
