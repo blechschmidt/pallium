@@ -104,6 +104,10 @@ func (l Layout) RunArgs(executable int, files ...File) []string {
 		// The programs see changes to files by others at once, for example by "pallium cp" or by a session of the same virtual
 		// user. They write to the files themselves instead of to a copy in memory.
 		"--file-access=shared", "--overlay2=none",
+		// Otherwise, gVisor would access the files from another mount namespace than the one in which the profile takes effect.
+		// The kernel does not protect the places of mounts there, so programs could rename or delete files that the profile
+		// excludes. This also leaves gVisor itself without access to the file system of the host.
+		"--directfs=false",
 		// Without this, they could not connect to the sockets that the profile makes available. The mounts determine which.
 		"--host-uds=all",
 		// The option --net-raw is missing on purpose. Only root could use raw sockets, for example for ping, but gVisor itself

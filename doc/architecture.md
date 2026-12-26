@@ -1091,6 +1091,10 @@ program.
 - Programs can connect to the Unix sockets of the host that the profile makes available (`--host-uds`), as without gVisor.
 - The programs see changes to files immediately (`--file-access=shared`), and change the files themselves instead of a
   copy in memory (`--overlay2=none`). Otherwise, `pallium cp` and two sessions of the same virtual user would not work.
+- A separate process of gVisor accesses the files (`--directfs=false`). By default, the kernel of gVisor would do this
+  itself, from a mount namespace in which the mounts of the sandbox do not exist. Programs could then rename and delete
+  excluded files, see [Sandbox](#sandbox). It would also need more privileges. Operations with many files take two to
+  three times as long because of this, but reading and writing does not.
 
 ### Decision: pallium as the helper program
 

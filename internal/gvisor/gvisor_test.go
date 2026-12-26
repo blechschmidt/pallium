@@ -62,7 +62,11 @@ func TestArguments(t *testing.T) {
 		got  []string
 		want string
 	}{
-		{layout.RunArgs(4), "runsc --root=/state --ignore-cgroups --network=host --file-access=shared --overlay2=none --host-uds=all run --bundle=/bundle --exec-fd=4 pallium"},
+		{
+			layout.RunArgs(4),
+			"runsc --root=/state --ignore-cgroups --network=host --file-access=shared --overlay2=none --directfs=false --host-uds=all " +
+				"run --bundle=/bundle --exec-fd=4 pallium",
+		},
 		{layout.ExecArgs("/process", 4, files...), "runsc --root=/state exec --process=/process --exec-fd=4 --pass-fd=5:3 --pass-fd=6:0 pallium"},
 	} {
 		if got := strings.Join(test.got, " "); got != test.want {

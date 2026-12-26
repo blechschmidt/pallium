@@ -472,6 +472,18 @@ func TestGVisorSandbox(t *testing.T) {
 		expectText(t, inSandbox(t, `{"gvisor": true, "paths": {"mode": "base", "whitelist": ["/usr", "/bin", "/lib", "/lib64"]}}`, "ls -A / | tr '\\n' ' '; echo x > /dev/null; ls -A /tmp; pwd"),
 			"bin dev lib lib64 proc sys tmp usr /\n")
 	})
+	t.Run("excluded files", func(t *testing.T) {
+		// Root has no power over the mounts either, because the programs run on another kernel.
+		directory, _ := excludedFiles(t)
+		sandbox := fmt.Sprintf(`{"gvisor": true, "paths": {"whitelist": ["%s/tree"], "blacklist": ["%[1]s/tree/key", "%[1]s/tree/hidden", "%[1]s/tree/a/b/secret"]}}`, directory)
+		script := "cd " + directory + `/tree; for file in key hidden a/b/secret a/b a; do
+				if mv $file $file.new 2> /dev/null; then echo renamed $file; fi; if rm -rf $file 2> /dev/null; then echo removed $file; fi
+			done; mv link moved; ls -A . a/b`
+		expectText(t, inSandbox(t, sandbox, script), ".:\na\nhidden\nkey\nmoved\nvisible\n\na/b:\nsecret\n")
+		for _, name := range []string{"key", "a/b/secret", "hidden/file"} {
+			checkFile(t, directory+"/tree/"+name, name)
+		}
+	})
 	t.Run("temporary user", func(t *testing.T) {
 		expectText(t, inSandbox(t, `{"gvisor": true, "virtuser": "$tmp", "hostname": "computer"}`, "whoami; pwd; ls -A; echo x > file; cat file; hostname; cat /etc/hostname"),
 			"tmp\n/home/tmp\n.bash_logout\n.bashrc\n.profile\nx\ncomputer\ncomputer\n")
