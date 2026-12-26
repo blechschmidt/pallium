@@ -168,10 +168,13 @@ func (c palliumClient) testPPPProviders(t *testing.T) {
 	defer c.shell(t, "mv /etc/ppp/options.saved /etc/ppp/options")
 	password := fmt.Sprintf("password %q\n", server.Password)
 	for name, hop := range map[string]object{
-		"prefix":         c.writeProvider(t, "prefix", "nodefaultroute\nplugin pppoe.so\nnic-"+server.Interface+user+password),
-		"own line":       c.writeProvider(t, "own-line", "plugin rp-pppoe.so\n"+server.Interface+user+"unit 7"),
-		"device":         c.writeProvider(t, "device", "plugin rp-pppoe.so"+user+server.Interface).with("device", server.Interface),
-		"another device": c.writeProvider(t, "another", "plugin rp-pppoe.so nic-dsl7"+user).with("device", server.Interface),
+		"prefix":          c.writeProvider(t, "prefix", "nodefaultroute\nplugin pppoe.so\nnic-"+server.Interface+user+password),
+		"own line":        c.writeProvider(t, "own-line", "plugin rp-pppoe.so\n"+server.Interface+user+"unit 7"),
+		"device":          c.writeProvider(t, "device", "plugin rp-pppoe.so"+user+server.Interface).with("device", server.Interface),
+		"another device":  c.writeProvider(t, "another", "plugin rp-pppoe.so nic-dsl7"+user).with("device", server.Interface),
+		"missing device":  c.writeProvider(t, "old", "plugin rp-pppoe.so"+user+"enp0s99").with("device", server.Interface),
+		"only in profile": c.writeProvider(t, "plugin-only", "plugin rp-pppoe.so"+user).with("device", server.Interface),
+		"program":         c.writeProvider(t, "program", "pty \"pppoe -I "+server.Interface+"\""+user).with("device", server.Interface),
 	} {
 		s := c.start(t, chainOf(hop).String())
 		if got, err := s.last(t).seenAs(public4, connectTimeout); err != nil || !server.Network.Contains(netip.MustParseAddr(got)) {

@@ -72,13 +72,26 @@ func TestPPPDevice(t *testing.T) {
 		"no interface":        {"plugin rp-pppoe.so\nnoauth\n", ""},
 		"other plugin":        {"plugin pppol2tp.so eth9\n", ""},
 		"other program":       {"pty \"pppoe -I eth0 -T 80\"\nnoauth\n", ""},
-		"unknown name":        {"plugin rp-pppoe.so\nenp3s0", ""},
+		"missing in own line": {"plugin rp-pppoe.so\nnoauth\nenp3s0", "enp3s0"},
+		"existing after it":   {"enp3s0\nplugin rp-pppoe.so\neth0", "eth0"},
+		"unknown name":        {"plugin rp-pppoe.so\nlan7\nendpoint\nens", ""},
 		"impossible name":     {"plugin rp-pppoe.so an-extremely-long-word", ""},
 		"plugin without name": {"plugin", ""},
 		"empty":               {"", ""},
 	} {
 		if got := parsePPPOptions(test.content).device(exists); got != test.want {
 			t.Errorf("%s: got %q, want %q", name, got, test.want)
+		}
+	}
+}
+
+func TestPPPPlugin(t *testing.T) {
+	for content, want := range map[string]bool{
+		"plugin rp-pppoe.so eth0": true, "noauth\nplugin\n/usr/lib/pppd/2.5.2/pppoe.so": true, "": false, "plugin": false,
+		"#plugin rp-pppoe.so": false, "plugin pppol2tp.so": false, "pty \"pppoe -I eth0\"": false, "rp-pppoe.so": false,
+	} {
+		if got := parsePPPOptions(content).usesPlugin(); got != want {
+			t.Errorf("%q: got %v, want %v", content, got, want)
 		}
 	}
 }

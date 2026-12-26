@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -28,7 +29,12 @@ const (
 	pppProviders = "/etc/ppp/peers"
 	// pppResolvConf is where pppd stores the DNS servers of the provider, before the network interface gets its address.
 	pppResolvConf = "/etc/ppp/resolv.conf"
+	// devicePrefix distinguishes the name of a network interface from an option.
+	devicePrefix = "nic-"
 )
+
+// usualEthernet matches the names that the kernel and systemd give to Ethernet interfaces.
+var usualEthernet = regexp.MustCompile(`^(eth|en)[0-9A-Za-z.]*[0-9]`)
 
 // startPPP runs pppd, which builds a PPPoE connection. The set gets its own network interface at the line of the provider, so
 // the connection exists in addition to that of the host.
@@ -37,7 +43,8 @@ func (c Config) startPPP(ctx context.Context, hop *hops.PPP, cleanup *sysutil.Cl
 	if err != nil {
 		return nil, err
 	}
-	if err := c.preparePPP(ctx, hop); err != nil {
+	arguments, err := c.preparePPP(ctx, hop)
+	if err != nil {
 		return nil, err
 	}
 	output, file, err := sysutil.NewOutput(c.output())
@@ -46,7 +53,8 @@ func (c Config) startPPP(ctx context.Context, hop *hops.PPP, cleanup *sysutil.Cl
 	}
 	defer file.Close()
 	program, err := c.startProgram(ctx, pppd, netns.Program{
-		Args: []string{path, "call", hop.Provider, "nodetach", "defaultroute", "usepeerdns"}, Env: os.Environ(),
+		Args: append([]string{path, "call", hop.Provider, "nodetach", "defaultroute", "usepeerdns"}, arguments...),
+		Env:  os.Environ(),
 	}, output, file)
 	if err != nil {
 		return nil, err
@@ -95,45 +103,49 @@ func (c Config) startPPP(ctx context.Context, hop *hops.PPP, cleanup *sysutil.Cl
 	return t, nil
 }
 
-// preparePPP prepares the network and the files in the namespaces for pppd.
-func (c Config) preparePPP(ctx context.Context, hop *hops.PPP) error {
+// preparePPP prepares the network and the files in the namespaces for pppd, and returns further arguments for it.
+func (c Config) preparePPP(ctx context.Context, hop *hops.PPP) (arguments []string, err error) {
 	// The file of the host can contain the servers of another connection.
 	files := map[string]netns.File{pppResolvConf: {Mode: 0o644}}
 	provider := filepath.Join(pppProviders, hop.Provider)
 	var device string
+	usesPlugin := false
 	for _, path := range []string{pppOptions, provider} {
 		content, err := os.ReadFile(path)
 		if path == pppOptions && errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("cannot read the options for the PPP connection: %w", err)
+			return nil, fmt.Errorf("cannot read the options for the PPP connection: %w", err)
 		}
 		options := parsePPPOptions(string(content))
 		if adapted, changed := options.adapt(); changed {
 			files[path] = netns.File{Content: []byte(adapted), Mode: secretMode} // It can contain a password.
 		}
 		if path == provider {
-			device = options.device(isEthernet)
+			device, usesPlugin = options.device(isEthernet), options.usesPlugin()
 		}
 	}
 	parent := cmp.Or(hop.Device, device)
 	if parent == "" {
-		return fmt.Errorf("the file %s does not contain the network interface for the connection. Set the property %q", provider, "device")
+		return nil, fmt.Errorf("the file %s does not contain the network interface for the connection. Set the property %q", provider, "device")
 	}
 
 	if err := c.protectHost(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	if err := c.Set.ReplaceFiles(ctx, files); err != nil {
-		return err
+		return nil, err
 	}
 	// pppd looks for the name in the file, even if the profile contains another one.
 	own := network.End{Space: c.Set, Name: cmp.Or(device, parent)}
 	if err := own.ShareEthernet(network.End{Space: network.Current, Name: parent}); err != nil {
-		return err
+		return nil, err
 	}
-	return c.Uplink.Link.YieldRoutes(!c.KillSwitch)
+	if device == "" && usesPlugin { // Another program for PPPoE gets the name in its own arguments.
+		arguments = append(arguments, devicePrefix+own.Name)
+	}
+	return arguments, c.Uplink.Link.YieldRoutes(!c.KillSwitch)
 }
 
 // isEthernet says whether the host has an Ethernet interface with the given name.
@@ -222,21 +234,38 @@ func (f pppFile) adapt() (string, bool) {
 // device returns the network interface in the file, or an empty string. The function says whether an interface exists.
 //
 // The name is not the value of an option, but stands for itself, so pppd considers every word that is not an option. Usually,
-// it is in the same line as the plugin for PPPoE, or in a line of its own. It can also have the prefix "nic-".
+// it is in the same line as the plugin for PPPoE, or in a line of its own. It can also have a prefix. The file can come from
+// another computer, or the interface can have got another name, so it does not have to exist.
 func (f pppFile) device(exists func(string) bool) string {
 	missing := ""
 	for i, word := range f.words {
-		if name, ok := strings.CutPrefix(word.text, "nic-"); ok {
+		if name, ok := strings.CutPrefix(word.text, devicePrefix); ok {
 			return name
 		}
 		isFirst, isLast := i == 0 || f.words[i-1].line != word.line, i == len(f.words)-1 || f.words[i+1].line != word.line
-		followsPlugin := !isFirst && i > 1 && f.words[i-2].text == "plugin" && strings.HasSuffix(f.words[i-1].text, "pppoe.so")
+		followsPlugin, isAlone := !isFirst && i > 1 && f.loadsPlugin(i-2), isFirst && isLast
 		switch {
-		case (followsPlugin || isFirst && isLast) && exists(word.text):
+		case (followsPlugin || isAlone) && exists(word.text):
 			return word.text
-		case followsPlugin && !strings.Contains(word.text, "pppoe") && netaddr.CheckInterfaceName(word.text) == nil:
-			missing = word.text // It is not an option of the plugin.
+		case followsPlugin && !strings.Contains(word.text, "pppoe") && netaddr.CheckInterfaceName(word.text) == nil,
+			isAlone && usualEthernet.MatchString(word.text):
+			missing = word.text // It is not an option of the plugin or of pppd.
 		}
 	}
 	return missing
+}
+
+// usesPlugin says whether the plugin for PPPoE builds the connection. The alternative is another program.
+func (f pppFile) usesPlugin() bool {
+	for i := range f.words {
+		if f.loadsPlugin(i) {
+			return true
+		}
+	}
+	return false
+}
+
+// loadsPlugin says whether the word with the given number is the option for this plugin.
+func (f pppFile) loadsPlugin(i int) bool {
+	return f.words[i].text == "plugin" && i+1 < len(f.words) && strings.HasSuffix(f.words[i+1].text, "pppoe.so")
 }
