@@ -49,7 +49,8 @@ type Sandbox struct {
 func readSandbox(v jsonconf.Value) (Sandbox, error) {
 	var sandbox Sandbox
 	setPaths := jsonconf.Set(&sandbox.Paths, readPaths)
-	err := v.Object(jsonconf.Properties{
+	// If pallium ignored a property, the isolation would be weaker than the user expects. The same applies to all objects below.
+	err := v.StrictObject(jsonconf.Properties{
 		"virtuser": jsonconf.Set(&sandbox.VirtualUser, readVirtualUser),
 		"paths":    setPaths,
 		"files": func(files jsonconf.Value) error { // a name for paths that the documentation used to contain
@@ -176,7 +177,7 @@ func readVirtualUser(v jsonconf.Value) (*VirtualUser, error) {
 			return nil, err
 		}
 	case jsontext.KindBeginObject:
-		err := v.Object(jsonconf.Properties{
+		err := v.StrictObject(jsonconf.Properties{
 			"name": jsonconf.Set(&user.Name, jsonconf.Value.NonEmptyText),
 			"skeleton": func(v jsonconf.Value) error {
 				if v.Kind() == jsontext.KindNull || v.Kind() == jsontext.KindFalse {
@@ -267,7 +268,6 @@ type FSMount struct {
 
 func readPaths(v jsonconf.Value) (*Paths, error) {
 	var paths Paths
-	// If pallium ignored a rule, more files would be accessible than the user expects.
 	err := v.StrictObject(jsonconf.Properties{
 		"mode": jsonconf.Set(&paths.Mode, func(v jsonconf.Value) (PathMode, error) {
 			text, err := v.Text()

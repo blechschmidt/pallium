@@ -443,8 +443,7 @@ func TestParseSandbox(t *testing.T) {
 			"true":           {document: `{"sandbox": {"virtuser": {"name": "a", "skeleton": true}}}`, wantErr: "sandbox.virtuser.skeleton: must be a string or false, not true"},
 			"unknown property": {
 				document: `{"sandbox": {"virtuser": {"name": "a", "home": "/b"}}}`,
-				change:   user(VirtualUser{Name: "a", Skeleton: "/etc/skel"}),
-				warnings: []string{"sandbox.virtuser.home: unknown property (supported: name, skeleton)"},
+				wantErr:  "sandbox.virtuser.home: unknown property (supported: name, skeleton)",
 			},
 		},
 		"gui_and_temporary_user": {
@@ -600,14 +599,17 @@ func TestParseProfile(t *testing.T) {
 				},
 			},
 			"nested": {
-				document: `{"network": {"kil_switch": false}, "sandbox": {"gvisorr": true}, "run": {"cmd": "ls"}}`,
+				document: `{"network": {"kil_switch": false}, "run": {"cmd": "ls"}}`,
 				warnings: []string{
 					"network.kil_switch: unknown property (supported: bridge, chain, force_slirp, kill_switch, " +
 						"outbound_interface, port_forwarding, routes, slirp_backend)",
-					"sandbox.gvisorr: unknown property (supported: audio, files, gui, gvisor, hostname, paths, unpriv_user_ns, user, " +
-						"virtuser, workdir)",
 					"run.cmd: unknown property (supported: command, quiet)",
 				},
+			},
+			"sandbox": {
+				document: `{"sandbox": {"gvisorr": true}}`,
+				wantErr: "sandbox.gvisorr: unknown property (supported: audio, files, gui, gvisor, hostname, paths, unpriv_user_ns, user, " +
+					"virtuser, workdir)",
 			},
 			"case matters": {
 				document: `{"Run": {}}`,
@@ -767,7 +769,7 @@ func testWrongTypes(t *testing.T) {
 		}
 	}
 
-	// Make sure that no property is missing above. The warnings about unknown properties list the known ones.
+	// Make sure that no property is missing above. The messages about unknown properties list the known ones.
 	for _, document := range []string{
 		`{"?": 0}`, `{"network": {"?": 0}}`, `{"network": {"bridge": {"?": 0}}}`,
 		`{"network": {"bridge": {"eth_bridge": {"devices": ["eth0"], "?": 0}}}}`, `{"network": {"port_forwarding": {"?": 0}}}`,
@@ -777,12 +779,17 @@ func testWrongTypes(t *testing.T) {
 		`{"chain": [{"type": "tor", "?": 0}]}`, `{"chain": [{"type": "ssh", "destination": "a", "?": 0}]}`,
 		`{"chain": [{"type": "wireguard", "config": "a", "?": 0}]}`, `{"chain": [{"type": "ppp", "?": 0}]}`,
 	} {
-		profile, err := Parse([]byte(document))
-		if err != nil || len(profile.Warnings) != 1 {
-			t.Errorf("%s: got (%+v, %v), want a warning", document, profile, err)
+		var message string
+		if profile, err := Parse([]byte(document)); err != nil {
+			message = strings.TrimPrefix(err.Error(), "invalid profile: ")
+		} else if len(profile.Warnings) == 1 {
+			message = profile.Warnings[0]
+		}
+		location, rest, ok := strings.Cut(message, `["?"]: unknown property (supported: `)
+		if !ok {
+			t.Errorf("%s: got the message %q, want one about the property", document, message)
 			continue
 		}
-		location, rest, _ := strings.Cut(profile.Warnings[0], `["?"]: unknown property (supported: `)
 		for name := range strings.SplitSeq(strings.TrimSuffix(rest, ")"), ", ") {
 			if location != "" && !strings.HasSuffix(location, ".") {
 				name = "." + name
