@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -70,4 +71,48 @@ func TestOnNewThread(t *testing.T) {
 		})
 	}
 	group.Wait()
+}
+
+func TestWithAccessOf(t *testing.T) {
+	const uid, gid, group = 1234, 1235, 1236
+	if os.Getuid() != 0 {
+		err := WithAccessOf(uid, gid, nil, func() error { t.Error("the function runs with the wrong identity"); return nil })
+		if !errors.Is(err, os.ErrPermission) {
+			t.Errorf("got the error %v, want missing permissions", err)
+		}
+		return
+	}
+	directory := t.TempDir()
+	if err := errors.Join(os.Chmod(filepath.Dir(directory), 0o755), os.Chmod(directory, 0o777)); err != nil {
+		t.Fatal(err)
+	}
+	private, shared, created := directory+"/private", directory+"/shared", directory+"/created"
+	if err := errors.Join(
+		os.WriteFile(private, nil, 0o600), os.WriteFile(shared, nil, 0o640), os.Chown(shared, 0, group),
+		WithAccessOf(uid, gid, []int{group}, func() error {
+			if _, err := os.ReadFile(private); !errors.Is(err, os.ErrPermission) {
+				t.Errorf("reading a private file of root: got the error %v, want missing permissions", err)
+			}
+			_, err := os.ReadFile(shared)
+			return errors.Join(err, os.WriteFile(created, nil, 0o600))
+		}),
+	); err != nil {
+		t.Fatal(err)
+	}
+	var info unix.Stat_t
+	if err := unix.Stat(created, &info); err != nil || info.Uid != uid || info.Gid != gid {
+		t.Errorf("the new file belongs to %d:%d (error: %v), want %d:%d", info.Uid, info.Gid, err, uid, gid)
+	}
+	for range 20 { // Other threads must not change.
+		if _, err := os.ReadFile(private); err != nil {
+			t.Error(err)
+		}
+	}
+	failure := errors.New("failure")
+	if err := WithAccessOf(uid, gid, nil, func() error { return failure }); err != failure {
+		t.Errorf("got the error %v, want that of the function", err)
+	}
+	if err := WithAccessOf(-1, gid, nil, func() error { return nil }); err == nil {
+		t.Error("an invalid ID is no error")
+	}
 }

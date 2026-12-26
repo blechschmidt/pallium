@@ -40,6 +40,9 @@ func (l Location) String() string {
 	return l.Path
 }
 
+// OpenDirectory opens the directory with O_PATH, which does not require permissions for the directory itself.
+func (l Location) OpenDirectory() (*os.File, error) { return l.open(unix.O_PATH|unix.O_DIRECTORY, 0) }
+
 // open opens the file with flags of open(2). It never waits, for example for the other end of a named pipe.
 func (l Location) open(flags int, mode fs.FileMode) (*os.File, error) {
 	flags = completeFlags(flags)
@@ -117,7 +120,7 @@ func (l Location) entry() (*entry, error) {
 	if parent.Path == "" {
 		parent.Path = "."
 	}
-	directory, err := parent.open(unix.O_PATH|unix.O_DIRECTORY, 0)
+	directory, err := parent.OpenDirectory()
 	if err != nil {
 		return nil, err
 	}

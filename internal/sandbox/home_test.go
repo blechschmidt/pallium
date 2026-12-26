@@ -17,7 +17,6 @@ import (
 
 	"github.com/blechschmidt/pallium/internal/config"
 	"github.com/blechschmidt/pallium/internal/netns"
-	"github.com/blechschmidt/pallium/internal/security"
 	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
@@ -147,7 +146,7 @@ func TestPrepareHome(t *testing.T) {
 		}
 		for name, test := range map[string]struct {
 			user  config.VirtualUser
-			owner *security.User
+			owner *netns.User
 			want  string
 		}{
 			"missing skeleton": {
@@ -156,7 +155,7 @@ func TestPrepareHome(t *testing.T) {
 					`the virtual user selects another directory, and false creates an empty home directory: open /missing: no such file`,
 			},
 			"file":        {config.VirtualUser{Name: "file", NoSkeleton: true}, nil, notDirectory + "/home: not a directory"},
-			"other owner": {jane, &security.User{UID: os.Getuid() + 1}, "belongs to the user with the ID "},
+			"other owner": {jane, &netns.User{UID: os.Getuid() + 1}, "belongs to the user with the ID "},
 		} {
 			t.Run(name, func(t *testing.T) {
 				home, err := prepareHome(t.Context(), homes, test.user, test.owner)
@@ -174,14 +173,22 @@ func TestPrepareHome(t *testing.T) {
 		if os.Getuid() != 0 {
 			t.Skip("only root can create files for others")
 		}
-		owner := &security.User{UID: 1234, GID: 1235}
+		owner := &netns.User{UID: 1234, GID: 1235, Groups: []int{1236}}
+		makeAccessible(t, jane.Skeleton)
+		shared, secret := jane.Skeleton+"/shared", t.TempDir()+"/secret"
+		if err := errors.Join(
+			os.WriteFile(shared, nil, 0o640), os.Chown(shared, 0, 1236), os.WriteFile(secret, []byte("secret"), 0o600),
+		); err != nil {
+			t.Fatal(err)
+		}
+		makeAccessible(t, filepath.Dir(secret))
 		user := config.VirtualUser{Name: "owner", Skeleton: jane.Skeleton}
 		for range 2 {
 			home, err := prepareHome(t.Context(), homes, user, owner)
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, path := range []string{home, home + "/.config/program"} {
+			for _, path := range []string{home, home + "/.config", home + "/.config/program", home + "/shared"} {
 				info, err := os.Stat(path)
 				if err != nil {
 					t.Fatal(err)
@@ -192,7 +199,31 @@ func TestPrepareHome(t *testing.T) {
 			}
 			expectMode(t, home, fs.ModeDir|0o700)
 		}
+
+		// The owner could have created this link, so it must not lead to the files of others.
+		user.Name = "curious"
+		if err := os.Symlink(secret, jane.Skeleton+"/link"); err != nil {
+			t.Fatal(err)
+		}
+		home, err := prepareHome(t.Context(), homes, user, owner)
+		want := "cannot copy the skeleton for the user with the ID 1234, who runs the programs."
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "/link: permission denied") {
+			t.Errorf("got (%q, %v), want an error", home, err)
+		}
+		if exists(homes+"/curious/home") || exists(homes+"/curious/home.new") {
+			t.Error("there is an incomplete home directory")
+		}
 	})
+}
+
+// makeAccessible lets everyone search the directories on the way to a temporary directory, and read this directory.
+func makeAccessible(t *testing.T, directory string) {
+	t.Helper()
+	for ; directory != os.TempDir() && directory != "/"; directory = filepath.Dir(directory) {
+		if err := os.Chmod(directory, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestNew(t *testing.T) {

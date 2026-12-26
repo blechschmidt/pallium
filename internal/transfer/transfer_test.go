@@ -14,8 +14,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-
-	"github.com/blechschmidt/pallium/internal/security"
 )
 
 // files describes a directory tree. The keys are paths, and the values are the content of regular files, or the target
@@ -422,9 +420,18 @@ func TestCopyContent(t *testing.T) {
 	setMode(t, "skeleton/a", 0o700)
 	setMode(t, "skeleton/a/b", 0o1755)
 	setMode(t, "new", 0o710)
+	copyTo := func(t *testing.T, source string, destination Location) error {
+		t.Helper()
+		target, err := destination.OpenDirectory()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer target.Close()
+		return CopyContent(t.Context(), onHost(source), target)
+	}
 
 	t.Run("success", func(t *testing.T) {
-		expectError(t, CopyContent(t.Context(), onHost("skeleton"), onHost("new"), nil), "")
+		expectError(t, copyTo(t, "skeleton", onHost("new")), "")
 		expectFiles(t, "new", copied)
 		expectMode(t, "new", 0o710) // The directory itself does not change.
 		expectMode(t, "new/a", 0o700)
@@ -432,32 +439,33 @@ func TestCopyContent(t *testing.T) {
 	})
 	t.Run("sandbox", func(t *testing.T) {
 		target := files{"home/": ""}.create(t)
-		expectError(t, CopyContent(t.Context(), onHost("skeleton"), inSandbox(t, target)("/home"), nil), "")
+		expectError(t, copyTo(t, "skeleton", inSandbox(t, target)("/home")), "")
 		expectFiles(t, target+"/home", copied)
 	})
-	t.Run("owner", func(t *testing.T) {
-		if os.Getuid() != 0 {
-			t.Skip("only root can create files for others")
+	t.Run("existing files", func(t *testing.T) {
+		existing := files{".profile": "mine", "a/c": "new", "a/absolute": arrow + "b", "linked/file": "", "broken": "whole"}
+		target := existing.create(t)
+		expectError(t, copyTo(t, "skeleton", onHost(target)), "")
+		want := maps.Clone(existing)
+		want["a/b"] = "deep"
+		expectFiles(t, target, want)
+	})
+	t.Run("existing file system", func(t *testing.T) { // It has been mounted there on purpose.
+		target := files{"a/": ""}.create(t)
+		if err := unix.Mount("pallium", target+"/a", "tmpfs", 0, ""); err != nil {
+			t.Skip(err)
 		}
-		const uid, gid = 1234, 1235
-		target := t.TempDir()
-		expectError(t, CopyContent(t.Context(), onHost("skeleton"), onHost(target), &security.User{UID: uid, GID: gid}), "")
-		expectFiles(t, target, copied)
-		for path := range copied {
-			for ; path != "."; path = filepath.Dir(path) {
-				var info unix.Stat_t
-				if err := unix.Lstat(filepath.Join(target, path), &info); err != nil || info.Uid != uid || info.Gid != gid {
-					t.Errorf("%s belongs to %d:%d (error: %v)", path, info.Uid, info.Gid, err)
-				}
-			}
-		}
+		t.Cleanup(func() { unix.Unmount(target+"/a", unix.MNT_DETACH) })
+		expectError(t, copyTo(t, "skeleton", onHost(target)), "")
+		want := maps.Clone(copied)
+		maps.DeleteFunc(want, func(path, _ string) bool { return strings.HasPrefix(path, "a/") })
+		want["a/"] = ""
+		expectFiles(t, target, want)
 	})
 	t.Run("errors", func(t *testing.T) {
-		expectError(t, CopyContent(t.Context(), onHost("missing"), onHost("new"), nil), "open missing: no such file or directory")
-		expectError(t, CopyContent(t.Context(), onHost("file"), onHost("new"), nil), "open file: not a directory")
-		expectError(t, CopyContent(t.Context(), onHost("skeleton"), onHost("missing"), nil), "open missing: no such file or directory")
-		expectError(t, CopyContent(t.Context(), onHost("skeleton"), onHost("new"), nil), "create new/.profile: file exists")
-		expectError(t, CopyContent(t.Context(), onHost("."), onHost("new"), nil), "new: a directory cannot be copied")
+		expectError(t, copyTo(t, "missing", onHost("new")), "open missing: no such file or directory")
+		expectError(t, copyTo(t, "file", onHost("new")), "open file: not a directory")
+		expectError(t, copyTo(t, ".", onHost("new")), "new: a directory cannot be copied")
 	})
 }
 

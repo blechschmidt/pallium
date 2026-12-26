@@ -174,17 +174,7 @@ func (s *server) withAccessOf(user *User, f func() error) error {
 	if user == nil || s.userNamespace { // Only one user exists in this user namespace.
 		return f()
 	}
-	result := make(chan error)
-	go func() {
-		runtime.LockOSThread() // Without a call of UnlockOSThread, the thread ends together with the goroutine.
-		// In contrast to those of the package syscall, these functions change only the current thread.
-		err := errors.Join(unix.Setgroups(user.Groups), unix.Setfsgid(user.GID), unix.Setfsuid(user.UID))
-		if err == nil {
-			err = f()
-		}
-		result <- err
-	}()
-	return <-result
+	return sysutil.WithAccessOf(user.UID, user.GID, user.Groups, f)
 }
 
 // start starts a program on the kernel of the host.
@@ -231,7 +221,7 @@ func (s *server) start(request programRequest, files []*os.File) (_ *startedProg
 		files = append([]*os.File{programTerminal, programTerminal, programTerminal}, files...)
 	}
 	program, err := s.launch(path, args, files, &syscall.ProcAttr{Dir: directory, Env: env, Sys: attributes},
-		func() error { return s.prepareThread(request) })
+		func() error { return s.prepareThread(request, attributes.Cloneflags&unix.CLONE_NEWUSER != 0) })
 	if err != nil {
 		if errors.Is(err, unix.ENOENT) { // lookPath has found the program itself.
 			err = fmt.Errorf("its interpreter or dynamic linker is missing: %w", err)
@@ -242,7 +232,8 @@ func (s *server) start(request programRequest, files []*os.File) (_ *startedProg
 	return started, nil
 }
 
-// launch starts a program with the given files. If necessary, it starts pallium in its place, which becomes the program.
+// launch starts a program with the given files. If the filter for system calls would keep the init process from creating the user
+// namespace of the program, it starts pallium in its place, which becomes the program.
 func (s *server) launch(
 	path string, args []string, files []*os.File, attributes *syscall.ProcAttr, prepare func() error,
 ) (*runningProgram, error) {
@@ -250,7 +241,7 @@ func (s *server) launch(
 	for _, file := range files {
 		attributes.Files = append(attributes.Files, file.Fd())
 	}
-	if !s.restrictions.DisableUserNamespaces {
+	if !s.restrictions.DisableUserNamespaces || attributes.Sys.Cloneflags&unix.CLONE_NEWUSER == 0 {
 		return s.fork(path, args, attributes, prepare)
 	}
 	executable, err := reexec.Executable()
@@ -289,8 +280,8 @@ func (s *server) setUser(attributes *syscall.SysProcAttr, user User) {
 }
 
 // prepareThread changes the settings that a program inherits from the thread that starts it. They cannot be undone, so the
-// thread has to end afterwards.
-func (s *server) prepareThread(request programRequest) error {
+// thread has to end afterwards. If the program gets a new user namespace, it installs the filter against others itself.
+func (s *server) prepareThread(request programRequest, newUserNamespace bool) error {
 	if request.NoNewPrivileges || s.restrictions.NoNewPrivileges || s.restrictions.DisableUserNamespaces {
 		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 			return err
@@ -307,6 +298,13 @@ func (s *server) prepareThread(request programRequest) error {
 			return err
 		}
 		unix.Umask(*request.Umask)
+	}
+	if s.restrictions.DisableUserNamespaces && !newUserNamespace {
+		// Otherwise, there would be a moment in which the process belongs to the user, but has no filter yet. Another program of
+		// the user could control it then.
+		if err := disableUserNamespaces(); err != nil {
+			return err
+		}
 	}
 	return nil
 }

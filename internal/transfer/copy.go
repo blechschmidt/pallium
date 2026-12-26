@@ -9,11 +9,11 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
 
-	"github.com/blechschmidt/pallium/internal/security"
 	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
@@ -69,10 +69,13 @@ func Copy(ctx context.Context, source, destination Location, recursive bool) err
 	return errors.Join(append(t.errs, err)...)
 }
 
-// CopyContent copies everything that is in a directory to another one, which has to be empty. It treats symbolic links and
-// permissions in the same way as Copy, except that links to missing files are copied as they are, because they can be meant
-// for the new directory. If there is an owner, all new files belong to this user, which requires root privileges.
-func CopyContent(ctx context.Context, source, destination Location, owner *security.User) error {
+// CopyContent copies everything that is in a directory to another one, which can be opened with O_PATH. It treats symbolic links
+// and permissions in the same way as Copy, except that links to missing files are copied as they are, because they can be meant
+// for the new directory.
+//
+// Files that already exist in the new directory remain as they are. Existing directories get the files that they lack and the
+// permissions of the original, unless they belong to another file system.
+func CopyContent(ctx context.Context, source Location, target *os.File) error {
 	directory, err := source.open(unix.O_RDONLY|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return err
@@ -82,11 +85,7 @@ func CopyContent(ctx context.Context, source, destination Location, owner *secur
 	if err != nil {
 		return pathError("examine", source, err)
 	}
-	target, err := destination.open(unix.O_PATH|unix.O_DIRECTORY, 0)
-	if err != nil {
-		return err
-	}
-	defer target.Close()
+	destination := Location{Path: target.Name()}
 	root, err := os.OpenRoot(fmt.Sprintf("/proc/self/fd/%d", target.Fd()))
 	if err != nil {
 		return pathError("open", destination, err)
@@ -97,8 +96,8 @@ func CopyContent(ctx context.Context, source, destination Location, owner *secur
 		return err
 	}
 	t := &tree{
-		ctx: ctx, source: source, destination: destination, followLinks: true, keepBroken: true,
-		umask: fs.FileMode(umask).Perm(), owner: owner,
+		ctx: ctx, source: source, destination: destination, followLinks: true, keepBroken: true, keepExisting: true,
+		umask: fs.FileMode(umask).Perm(),
 	}
 	if t.top, err = root.Stat("."); err != nil {
 		return pathError("examine", destination, err)
@@ -173,10 +172,10 @@ type tree struct {
 	followLinks bool
 	// keepBroken makes an exception for links to missing files.
 	keepBroken bool
+	// keepExisting leaves out files that already exist, and adds files to existing directories. Otherwise, they are errors.
+	keepExisting bool
 	// umask contains the permissions that the new files do not get.
 	umask fs.FileMode
-	// owner is the user to whom the new files belong. If it is nil, that is the current user.
-	owner *security.User
 
 	// top is the new directory. It can be inside the source.
 	top  fs.FileInfo
@@ -236,11 +235,6 @@ func (t *tree) copyLink(directory *os.File, name, path string, target *os.Root, 
 	if err := target.Symlink(string(buffer[:length]), newName); err != nil {
 		return pathError("create", t.to(path), err)
 	}
-	if t.owner != nil {
-		if err := target.Lchown(newName, t.owner.UID, t.owner.GID); err != nil {
-			return pathError("change the owner of", t.to(path), err)
-		}
-	}
 	return nil
 }
 
@@ -251,11 +245,6 @@ func (t *tree) copyRegular(source *os.File, info fs.FileInfo, path string, targe
 		return pathError("create", t.to(path), err)
 	}
 	defer file.Close()
-	if t.owner != nil {
-		if err := file.Chown(t.owner.UID, t.owner.GID); err != nil {
-			return pathError("change the owner of", t.to(path), err)
-		}
-	}
 	if err := file.Chmod(mode); err != nil { // The kernel has applied the umask of the process.
 		return pathError("change the permissions of", t.to(path), err)
 	}
@@ -280,7 +269,14 @@ func (t *tree) copyDirectory(source *os.File, path string, ancestors []fs.FileIn
 	case slices.ContainsFunc(ancestors, isSame):
 		return fmt.Errorf("%s: the link leads to a directory that contains it", t.from(path))
 	}
-	if err := parent.Mkdir(name, newDirectoryMode); err != nil {
+	err = parent.Mkdir(name, newDirectoryMode)
+	if t.keepExisting && errors.Is(err, fs.ErrExist) {
+		var existing fs.FileInfo
+		if existing, err = parent.Lstat(name); err == nil && !(existing.IsDir() && deviceOf(existing) == deviceOf(t.top)) {
+			return nil
+		}
+	}
+	if err != nil {
 		return pathError("create", t.to(path), err)
 	}
 	target, err := parent.OpenRoot(name)
@@ -296,11 +292,6 @@ func (t *tree) copyDirectory(source *os.File, path string, ancestors []fs.FileIn
 	}
 	if err := t.copyEntries(source, path, append(slices.Clip(ancestors), info), target); err != nil {
 		return err
-	}
-	if t.owner != nil {
-		if err := target.Chown(".", t.owner.UID, t.owner.GID); err != nil {
-			return pathError("change the owner of", t.to(path), err)
-		}
 	}
 	if err := target.Chmod(".", info.Mode().Perm()&^t.umask); err != nil {
 		return pathError("change the permissions of", t.to(path), err)
@@ -320,15 +311,18 @@ func (t *tree) copyEntries(source *os.File, path string, ancestors []fs.FileInfo
 	slices.Sort(names)
 	for _, name := range names {
 		err := t.copyEntry(source, name, path+"/"+name, ancestors, target, name)
-		if err != nil && (!t.followLinks || t.ctx.Err() != nil) {
+		switch {
+		case err == nil, t.keepExisting && errors.Is(err, fs.ErrExist):
+		case !t.followLinks, t.ctx.Err() != nil:
 			return err
-		}
-		if err != nil {
+		default:
 			t.errs = append(t.errs, err)
 		}
 	}
 	return nil
 }
+
+func deviceOf(info fs.FileInfo) uint64 { return uint64(info.Sys().(*syscall.Stat_t).Dev) }
 
 func intoItselfError(location Location) error {
 	return fmt.Errorf("%s: a directory cannot be copied or moved into itself", location)

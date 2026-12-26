@@ -943,17 +943,21 @@ profile has no influence.
 **New files on the host.** Only the target of a mount can create files on the host, see [Mounts](#mounts). The home
 directory of a new virtual user has another name until the skeleton has been copied, and a lock makes a second session
 wait. Otherwise, the rest of the skeleton would be missing forever if the user interrupted the first start. A temporary
-home directory is a `tmpfs` in the set. The supervisor copies the skeleton to it with `internal/transfer` before the first
-program starts.
+home directory is a `tmpfs` in the set. The supervisor copies the skeleton to it with `internal/transfer` before the
+first program starts. If another user of the system runs the programs, a thread with the permissions of this user copies
+the skeleton (`sysutil.WithAccessOf`). It can contain symbolic links, which would otherwise give this user a copy of
+files that only root can read.
 
 **User namespaces.** The filter refuses the system calls `unshare` and `setns` for namespaces and `clone` for user
-namespaces. It cannot examine the arguments of `clone3`, so that this system call seems to be missing, and C libraries use
-`clone` instead. The numbers of system calls depend on the architecture. On those that are not in the list, the property
-is an error, and programs for an architecture that the filter does not know cannot run. The init process cannot install
-the filter in the thread that starts the program, because it would prevent the nested user namespace of the program. That
-is why it starts `pallium internal launch` in place of the program. This process installs the filter, reports success and
-becomes the program. If something fails, it reports the reason. Its environment is that of the program, but it does not
-use it. If another user has no access to the executable file of pallium, `reexec.Executable` provides a copy in memory.
+namespaces. It cannot examine the arguments of `clone3`, so that this system call seems to be missing, and C libraries
+use `clone` instead. The numbers of system calls depend on the architecture. On those that are not in the list, the
+property is an error, and programs for an architecture that the filter does not know cannot run. The init process
+installs the filter in the thread that starts the program. In this way, there is no moment in which the process belongs
+to another user, but has no filter: other programs of this user could take control of it then. This is not possible for
+a program in a nested user namespace, because the filter would prevent this namespace. That is why the init process
+starts `pallium internal launch` in place of the program in this case. This process installs the filter, reports success
+and becomes the program. If something fails, it reports the reason. Its environment is that of the program, but it does
+not use it. Programs in other user namespaces have no control over it.
 
 **Keyrings.** The kernel can store keys for a user, for example those of Kerberos. These keyrings do not belong to any
 namespace: programs with the same user ID can read the keys, and all programs inherit the session keyring. A filter

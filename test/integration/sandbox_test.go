@@ -278,6 +278,11 @@ func TestVirtualUser(t *testing.T) {
 		}
 		expectText(t, inSandbox(t, `{"virtuser": {"name": "$tmp", "skeleton": "skeleton"}}`, "cat .config/program; ls -A"), "settings.config\nlink\n")
 		expectText(t, inSandbox(t, `{"virtuser": {"name": "$tmp", "skeleton": false}}`, "ls -A"), "")
+		// The places of these mounts exist before the content of the skeleton.
+		expectText(t, inSandbox(t, `{"virtuser": {"name": "$tmp", "skeleton": "skeleton"}, "paths": {"bind": [
+				["/home/tmp/.config/downloads", "downloads"], ["/home/tmp/.config/new/file", "downloads/file1"], ["/home/tmp/link", "downloads/file2"]
+			]}}`, "cd .config; cat program downloads/file1 new/file ../link; touch new/file2; ls -A . .."),
+			"settingsdownloaddownloadfrom-sandbox\n.:\ndownloads\nnew\nprogram\n\n..:\n.config\nlink\n")
 		for _, name := range []string{"$tmp", "tmp"} {
 			expectMissing(t, filepath.Join(palliumDirs(t).VirtualUsers(), name))
 		}
@@ -634,6 +639,27 @@ func TestRealUser(t *testing.T) {
 		pallium(t, "exec", `{"sandbox": {"virtuser": "both", "user": "nobody"}}`, "true").expect(t, 1, "", fmt.Sprintf("Error: cannot prepare the home directory of the virtual "+
 			"user \"both\": %s belongs to the user with the ID %s, and not to the one who runs the programs, with the ID 65534\n", home, account.Uid))
 		expectText(t, inSandbox(t, `{"user": "tester", "virtuser": "$tmp"}`, "whoami; stat --format %U . .profile; echo x > new; cat new"), "tmp\ntmp\ntmp\nx\n")
+	})
+	t.Run("skeleton", func(t *testing.T) {
+		// It belongs to the user, who must not get access to the files of others in this way.
+		writeFile(t, directory+"/skeleton/.config/program", "settings")
+		if err := os.Symlink("../secret", directory+"/skeleton/link"); err != nil {
+			t.Fatal(err)
+		}
+		home := virtualUser(t, "curious") + "/home"
+		for _, name := range []string{"curious", "$tmp"} {
+			got := pallium(t, "exec", fmt.Sprintf(`{"sandbox": {"user": "tester", "virtuser": {"name": "%s", "skeleton": "%s/skeleton"}}}`, name, directory), "true")
+			if got.status != 1 || !strings.Contains(got.stderr, "/skeleton/link: permission denied") {
+				t.Errorf("%s: got %+v", name, got)
+			}
+		}
+		expectMissing(t, home)
+		gid, err := strconv.Atoi(account.Gid)
+		if err := errors.Join(err, os.Chown(directory+"/secret", 0, gid), os.Chmod(directory+"/secret", 0o640)); err != nil {
+			t.Fatal(err)
+		}
+		expectText(t, inSandbox(t, fmt.Sprintf(`{"user": "tester", "virtuser": {"name": "$tmp", "skeleton": "%s/skeleton"}, "paths": {"bind": [["/home/tmp/.config/new/file", "/etc/hostname"]]}}`, directory),
+			"cat link .config/program; echo; stat --format %U .config .config/new .config/program; echo x > .config/new/file2"), "secretsettings\ntmp\ntmp\ntmp\n")
 	})
 	t.Run("terminal", func(t *testing.T) {
 		u := newTerminalUser(t, terminal.Size{Rows: 31, Columns: 99})

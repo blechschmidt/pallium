@@ -394,7 +394,7 @@ name as a string, such as `"virtuser": "johndoe"`.
 | Name | Value |
 |---|---|
 | **name** | The name of the user. It can consist of up to 32 lower-case letters, digits, underscores and hyphens, and must not start with a digit or a hyphen. |
-| skeleton | The directory whose content the home directory has at the beginning. With `false`, it is empty. (Default: `/etc/skel`) |
+| skeleton | The directory whose content the home directory has at the beginning. With `false`, it is empty. If a [real user](#real-users) runs the programs, this user must be able to read it. (Default: `/etc/skel`) |
 
 When you use a virtual user for the first time, pallium creates their home directory. It is stored at
 `~/.config/pallium/virtuser/<name>/home`, or at `/etc/pallium/virtuser/<name>/home` if you run pallium as root. All

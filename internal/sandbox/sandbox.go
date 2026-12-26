@@ -15,7 +15,6 @@ import (
 	"github.com/blechschmidt/pallium/internal/dns"
 	"github.com/blechschmidt/pallium/internal/gvisor"
 	"github.com/blechschmidt/pallium/internal/netns"
-	"github.com/blechschmidt/pallium/internal/security"
 	"github.com/blechschmidt/pallium/internal/transfer"
 )
 
@@ -183,24 +182,20 @@ func (s *Sandbox) Configure(c *netns.Config) {
 // home returns the mount for the home directory of a virtual user.
 func (s *Sandbox) home(ctx context.Context, user config.VirtualUser) (netns.Mount, error) {
 	if !user.Temporary() {
-		directory, err := prepareHome(ctx, s.Homes, user, s.owner())
+		directory, err := prepareHome(ctx, s.Homes, user, s.Account.User)
+		if err != nil {
+			return netns.Mount{}, err
+		}
+		directory, err = filepath.EvalSymlinks(directory) // The mount must not contain links, but the path of the configuration can.
 		return netns.Mount{Source: directory, Target: s.Account.Home, Original: true}, err
 	}
 	options := map[string]string{"mode": "0700"}
-	if owner := s.owner(); owner != nil {
+	if owner := s.Account.User; owner != nil {
 		options["uid"], options["gid"] = strconv.Itoa(owner.UID), strconv.Itoa(owner.GID)
 	}
 	return netns.Mount{
 		Source: "pallium", Target: s.Account.Home, Type: "tmpfs", Flags: unix.MS_NOSUID | unix.MS_NODEV, Options: options,
 	}, nil
-}
-
-// owner returns the user to whom the home directory belongs if this is another one than the current user.
-func (s *Sandbox) owner() *security.User {
-	if s.Account.User == nil {
-		return nil
-	}
-	return &security.User{UID: s.Account.User.UID, GID: s.Account.User.GID}
 }
 
 // Complete finishes the sandbox after the namespaces have been created with the configuration, but before the first program
@@ -215,7 +210,7 @@ func (s *Sandbox) Complete(ctx context.Context, set *netns.Namespace) error {
 		return err
 	}
 	defer root.Close()
-	return copySkeleton(ctx, *user, transfer.Location{Root: root, Path: s.Account.Home}, s.owner())
+	return copySkeleton(ctx, *user, transfer.Location{Root: root, Path: s.Account.Home}, s.Account.User)
 }
 
 // Start finishes the sandbox as soon as the network of the namespaces is complete. No program can start earlier.

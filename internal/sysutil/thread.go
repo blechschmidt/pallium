@@ -1,6 +1,8 @@
 package sysutil
 
 import (
+	"errors"
+	"os"
 	"runtime"
 
 	"golang.org/x/sys/unix"
@@ -12,6 +14,27 @@ func OnNewThread(f func() error) error {
 	result := make(chan error, 1)
 	goOnNewThread(func() { result <- f() })
 	return <-result
+}
+
+// WithAccessOf calls a function on a new thread that has access to the same files as another user. The files that it creates belong
+// to this user. This requires root privileges. The same restrictions as for [OnNewThread] apply.
+func WithAccessOf(uid, gid int, groups []int, f func() error) error {
+	return OnNewThread(func() error {
+		// In contrast to those of the package syscall, these functions change only the current thread.
+		if err := unix.Setgroups(groups); err != nil {
+			return os.NewSyscallError("setgroups", err)
+		}
+		if err := errors.Join(unix.Setfsgid(gid), unix.Setfsuid(uid)); err != nil {
+			return err
+		}
+		// The kernel does not report a failure. An invalid ID changes nothing, but its result is the current one.
+		newGID, err1 := unix.SetfsgidRetGid(-1)
+		newUID, err2 := unix.SetfsuidRetUid(-1)
+		if err := errors.Join(err1, err2); err != nil || newGID != gid || newUID != uid {
+			return errors.Join(err, os.NewSyscallError("setfsuid", unix.EPERM))
+		}
+		return f()
+	})
 }
 
 // goOnNewThread is like the go statement, but the goroutine has a thread of its own that ends together with it.

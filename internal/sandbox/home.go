@@ -10,7 +10,7 @@ import (
 	"syscall"
 
 	"github.com/blechschmidt/pallium/internal/config"
-	"github.com/blechschmidt/pallium/internal/security"
+	"github.com/blechschmidt/pallium/internal/netns"
 	"github.com/blechschmidt/pallium/internal/sysutil"
 	"github.com/blechschmidt/pallium/internal/transfer"
 )
@@ -27,11 +27,11 @@ const (
 )
 
 // prepareHome returns the home directory of a virtual user. If it does not exist, the function creates it with the content of
-// the skeleton. If there is an owner, it belongs to this user instead of the current one.
+// the skeleton. If there is an owner, it belongs to this user instead of the current one, see [copySkeleton].
 //
 // Nobody ever sees an incomplete home directory. Otherwise, the rest of the skeleton would be missing forever if the user
 // interrupted the first start.
-func prepareHome(ctx context.Context, homes string, user config.VirtualUser, owner *security.User) (_ string, err error) {
+func prepareHome(ctx context.Context, homes string, user config.VirtualUser, owner *netns.User) (_ string, err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("cannot prepare the home directory of the virtual user %q: %w", user.Name, err)
@@ -84,17 +84,32 @@ func prepareHome(ctx context.Context, homes string, user config.VirtualUser, own
 	return home, os.Rename(unfinished, home)
 }
 
-// copySkeleton copies the files that a new user gets to an empty home directory.
-func copySkeleton(ctx context.Context, user config.VirtualUser, home transfer.Location, owner *security.User) error {
+// copySkeleton copies the files that a new user gets to a home directory. If there is an owner, the function has only their
+// permissions. Otherwise, it could copy files for this user that they must not read, because the skeleton can contain symbolic
+// links to any other file, and can belong to the user.
+func copySkeleton(ctx context.Context, user config.VirtualUser, home transfer.Location, owner *netns.User) error {
 	if user.NoSkeleton {
 		return nil
 	}
 	if _, err := os.Stat(user.Skeleton); errors.Is(err, fs.ErrNotExist) && user.Skeleton == config.DefaultSkeleton {
 		return nil // Not every system has this directory.
 	}
-	if err := transfer.CopyContent(ctx, transfer.Location{Path: user.Skeleton}, home, owner); err != nil {
-		return fmt.Errorf("cannot copy the skeleton. The property \"skeleton\" of the virtual user selects another directory, "+
-			"and false creates an empty home directory: %w", err)
+	directory, err := home.OpenDirectory() // The owner may have no access to the directories above it.
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	copyFiles := func() error { return transfer.CopyContent(ctx, transfer.Location{Path: user.Skeleton}, directory) }
+	requirement := ""
+	if owner == nil {
+		err = copyFiles()
+	} else {
+		err = sysutil.WithAccessOf(owner.UID, owner.GID, owner.Groups, copyFiles)
+		requirement = fmt.Sprintf(" for the user with the ID %d, who runs the programs", owner.UID)
+	}
+	if err != nil {
+		return fmt.Errorf("cannot copy the skeleton%s. The property \"skeleton\" of the virtual user selects another directory, "+
+			"and false creates an empty home directory: %w", requirement, err)
 	}
 	return nil
 }
