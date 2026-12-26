@@ -213,7 +213,9 @@ in the session then have a different address from those outside:
 
 The hop uses the program `pppd` and its files in `/etc/ppp`. Create them first, for example with `pppoeconf`, so that
 the command `pppd call provider`, or `pon` for short, builds a connection without pallium. If the host is already
-connected, its connection remains as it is.
+connected, its connection remains as it is. As on the host, `pppd` also starts the scripts in `/etc/ppp`, for example those
+in the directory `ip-up.d`. They are root and can change files of the host, so check whether they are suitable for an
+additional connection.
 
 This hop requires root privileges, and must be the first one of the chain. Programs can only use IPv4. If the connection
 ends, their traffic is blocked. With the option `persist` in the file of the provider, `pppd` then connects again.

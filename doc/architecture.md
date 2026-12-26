@@ -178,6 +178,9 @@ owner can write to it.
 - **State:** The file `state` exists as soon as the session is ready. Nobody ever sees it incomplete, because it is
   written with another name first. Scripts can use it, too. For example, `jq '.chain[-1].netns.pid' state` prints the
   process ID of the init process in the last set.
+- **Changes to `/etc`:** Other users of the host have access to the directory of a session with root privileges, because
+  programs in the session can belong to them. Every file in it therefore has a mode (`netns.File`). If a program of a hop
+  needs a changed copy of its configuration file, only root can read it, since such files can contain passwords and keys.
 - **Profiles without a file**, such as those on the command line, have a random location. No other process can find
   their sessions by the profile, but they appear in the output of `pallium debug`.
 
@@ -288,12 +291,13 @@ host ─────────────────── first set ──�
 
 - **Addresses:** A link has a network for each IP version, with 28 bits for IPv4 and 64 bits for IPv6. The outer end has
   the first address, and the inner end the second one. A `network.Pool` chooses the networks from the private ones and
-  avoids those for which the host has an address or a route. Other networks that a session needs, such as those of a
-  VPN, have to be passed to `NewPool`.
+  avoids those for which the host has an address or a route. Other networks that a session needs have to be passed to
+  `NewPool`, for example those in the configuration file of a VPN (`tunnel.Reserved`). If no private network is left,
+  because a VPN is responsible for all of them, the links use networks that are reserved for benchmarks.
 - **Forwarding:** The outer namespace forwards the packets of the inner one and replaces the sender by its own address.
   Connections in the opposite direction are not possible.
 - **Kill switch:** The packets of the next set may leave a set only through the interface that its hop provides, see
-  [Tunnels](#tunnels). While the hop does not work, they are dropped instead of leaving through the previous link. A
+  [Tunnels](#tunnels). While the hop does not work, they are rejected instead of leaving through the previous link. A
   `network.Filter` can contain exceptions.
 - **Loopback:** The outer namespace drops all packets to 127.0.0.0/8 on their arrival, see
   [Services of the host](#services-of-the-host).
@@ -570,7 +574,9 @@ rules for the server. This makes it possible to use the same server twice.
   interface is 80 bytes smaller, but at least 1280, which IPv6 requires.
 - The kernel only knows addresses, so pallium looks up the names of servers. For the first hop, the host does this,
   because its DNS server may not be available in the session. For all others, the query comes from the set of the hop and
-  goes to the DNS servers behind the previous hop. Thus nobody else learns the name.
+  goes to the DNS servers behind the previous hop. Thus nobody else learns the name. As with other programs, the first
+  server decides, because it is possibly the only one that knows the names in a private network. The next one is only
+  asked if there is no answer. The search domains of the host are not used.
 - Nothing tells whether the server answers. The kernel sends a request when the first packet has to leave, and repeats it
   until there is an answer.
 
@@ -640,13 +646,16 @@ program ─────┼── next ── ppp0 ═══ eth1 (macvlan) ─�
 ```
 
 - **Line:** The macvlan interface has the name from the options file, because `pppd` looks for it, even if the profile
-  contains another interface. It is private, so the host cannot reach it, and it neither uses ARP nor IPv6. Otherwise, it
-  would tell others in the network that it exists.
+  contains another interface. If there is no name in the file, `pppd` gets it as an argument. The interface is private, so
+  the host cannot reach it, and it neither uses ARP nor IPv6. Otherwise, it would tell others in the network that it exists.
 - **Routes:** The hop does not need the way over the host at all, and `pppd` would refuse to set a default route next to
   another one. Therefore, pallium removes the routes through `previous`. Without the kill switch, they are moved to a
   table that is only used if there is no other route.
 - **Options:** Administrators often put `nodefaultroute` into the options file, so that `pppd` does not change the routes
-  of the host. In this case, `pppd` in the set sees a copy that contains the opposite.
+  of the host. In this case, `pppd` in the set sees a copy that contains the opposite. This applies to `/etc/ppp/options`
+  and to the file of the provider. If the option is in a file that these include, `pppd` ends with an error.
+- **Scripts:** `pppd` starts the scripts in `/etc/ppp`, as it does on the host. They are root in the set. Only their changes
+  to the network, `/etc` and `/run` are restricted to the set.
 - **State:** `pppd` stores the DNS servers in `/etc/ppp/resolv.conf`, and a database and a PID file with the name of the
   interface in `/run`. The set has its own version of all these files. As the interface `ppp0` can also exist on the
   host, the names would be the same.
