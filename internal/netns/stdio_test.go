@@ -532,6 +532,42 @@ func TestSharedInput(t *testing.T) {
 	}
 }
 
+// TestFasterReader checks that a relay goes on if another process gets the input that the relay has waited for.
+func TestFasterReader(t *testing.T) {
+	own, file := newConnection(t, "tcp", "127.0.0.1:0")
+	relay, program, err := newInputRelay(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer program.Close()
+	defer relay.end()
+	last := make(chan struct{})
+	go func() {
+		for part := make([]byte, 1); part[0] != '!'; {
+			if _, err := program.Read(part); err != nil {
+				return
+			}
+		}
+		close(last)
+	}()
+	for i := range 20_000 {
+		io.WriteString(own, ".")
+		delay := time.Duration(i%200) * 100 * time.Nanosecond // The relay only takes some microseconds.
+		for start := time.Now(); time.Since(start) < delay; {
+		}
+		unix.Recvfrom(int(file.Fd()), make([]byte, 1), unix.MSG_DONTWAIT)
+	}
+	for start := time.Now(); time.Since(start) < 10*time.Second; {
+		io.WriteString(own, "!") // The first one can get lost if the relay removes it instead of what the other process has read.
+		select {
+		case <-last:
+			return
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	t.Error("the program does not get its input any more")
+}
+
 // TestInterruptedStart checks that nothing keeps the files of a program open if its client ends before the program has started.
 func TestInterruptedStart(t *testing.T) {
 	forEachServer(t, func(t *testing.T, n *Namespace) {
