@@ -19,7 +19,9 @@ import (
 // torPort is the port of the relays in the Tor network of the lab.
 const torPort = 9001
 
-func TestTor(t *testing.T) { newPalliumClient(t, services.Tor, services.SOCKS).forEachUser(t, testTor) }
+func TestTor(t *testing.T) {
+	newPalliumClient(t, services.Tor, services.SOCKS, services.HTTPProxy, services.SSH).forEachUser(t, testTor)
+}
 
 func testTor(t *testing.T, c palliumClient) {
 	exit := c.lab.Tor.Exit
@@ -62,31 +64,48 @@ func testTor(t *testing.T, c palliumClient) {
 		c.pallium(t, "exec", "--one-shot", object{"network": chainOf(hop)}.String(), "curl", "-sS", "http://"+public4).expect(
 			t, 0, exit.IPv4.String(), "")
 	})
+	t.Run("system_configuration", func(t *testing.T) {
+		// The settings in this file are for the Tor service of the system. An unknown one would make Tor end.
+		c.shell(t, "cp /etc/tor/torrc /etc/tor/torrc.before; echo NoSuchOption 1 >> /etc/tor/torrc")
+		defer c.shell(t, "mv /etc/tor/torrc.before /etc/tor/torrc")
+		c.pallium(t, "exec", "--one-shot", object{"network": chainOf(hop)}.String(), "true").expect(t, 0, "", "")
+	})
 	t.Run("dns", func(t *testing.T) { c.testTorNames(t, hop) })
 	t.Run("onion_service", func(t *testing.T) { c.testOnionService(t, hop) })
 	t.Run("user", func(t *testing.T) { c.testTorUser(t, hop) })
 	t.Run("tor_path", func(t *testing.T) { c.testTorPath(t, hop) })
 	t.Run("separate_sessions", func(t *testing.T) { c.testSeparateCircuits(t, hop) })
 	t.Run("chain", func(t *testing.T) {
-		socks := c.lab.SOCKS
+		client, socks, http, ssh := c.lab.Client, c.lab.SOCKS, c.lab.HTTPProxy, c.lab.SSH
+		last := socksHop(c.lab, socks.IPv4).with("dns", []string{public4})
 		for name, test := range map[string]struct {
-			hops             []object
-			exit             services.Addresses
-			first            []netip.Addr
-			atSOCKS, atEntry []netip.Addr // the addresses that are visible there
+			hops  []object
+			exit  services.Addresses
+			first []netip.Addr
+			// seen contains the clients that the server of each hop must see.
+			seen map[services.Service][]netip.Addr
 		}{
 			"after SOCKS": {
 				[]object{socksHop(c.lab, socks.IPv4), hop}, exit, []netip.Addr{socks.IPv4},
-				[]netip.Addr{c.lab.Client.IPv4}, []netip.Addr{socks.IPv4},
+				map[services.Service][]netip.Addr{services.SOCKS: {client.IPv4}, services.Tor: {socks.IPv4}},
 			},
 			"before SOCKS": {
-				[]object{hop, socksHop(c.lab, socks.IPv4).with("dns", []string{public4})}, socks.Addresses, entries,
-				[]netip.Addr{exit.IPv4}, []netip.Addr{c.lab.Client.IPv4},
+				[]object{hop, last}, socks.Addresses, entries,
+				map[services.Service][]netip.Addr{services.Tor: {client.IPv4}, services.SOCKS: {exit.IPv4}},
+			},
+			"all types": {
+				[]object{httpHop(c.lab, http.IPv4), sshHop(c.lab, ssh.IPv4), hop, last}, socks.Addresses, []netip.Addr{http.IPv4},
+				map[services.Service][]netip.Addr{
+					services.HTTPProxy: {client.IPv4}, services.SSH: {http.IPv4}, services.Tor: {ssh.IPv4}, services.SOCKS: {exit.IPv4},
+				},
 			},
 		} {
 			t.Run(name, func(t *testing.T) {
-				atSOCKS, atEntry := c.lab.CaptureServer(t, services.SOCKS), c.lab.CaptureServer(t, services.Tor)
 				capture := c.lab.Capture(t)
+				captures := make(map[services.Service]*services.Capture)
+				for service := range test.seen {
+					captures[service] = c.lab.CaptureServer(t, service)
+				}
 				s := c.start(t, chainOf(test.hops...).String())
 				s.last(t).expectSeenAs(t, public4, test.exit.IPv4)
 				s.last(t).expectSeenAs(t, public6, test.exit.IPv6)
@@ -94,11 +113,13 @@ func testTor(t *testing.T, c palliumClient) {
 					t, 0, test.exit.IPv4.String(), "")
 				s.end()
 				capture.CheckLeaksToAny(t, test.first...)
-				if got := atSOCKS.Clients(t, socks.Port); !slices.Equal(got, test.atSOCKS) {
-					t.Errorf("the SOCKS proxy has got packets from %v, want %v", got, test.atSOCKS)
+				ports := map[services.Service]uint16{
+					services.SOCKS: socks.Port, services.HTTPProxy: http.Port, services.SSH: ssh.Port, services.Tor: torPort,
 				}
-				if got := atEntry.Clients(t, torPort); !slices.Equal(got, test.atEntry) {
-					t.Errorf("the relays have got packets from %v, want %v", got, test.atEntry)
+				for service, want := range test.seen {
+					if got := captures[service].Clients(t, ports[service]); !slices.Equal(got, want) {
+						t.Errorf("the server for %v has got packets from %v, want %v", service, got, want)
+					}
 				}
 			})
 		}
@@ -252,11 +273,11 @@ func (c palliumClient) testTorPath(t *testing.T, hop object) {
 	c.setPrograms(t, map[string]string{"tor": `echo "global $1" >&2; exit 3`})
 	expect(t, hop, "tor has ended: exit status 3\nglobal --ignore-missing-torrc")
 	path := filepath.Join(sharedDir(t), "own-tor")
-	writeFile(t, path, "#!/bin/sh\necho \"own $1\"; exit 4\n")
+	writeFile(t, path, "#!/bin/sh\necho \"own $1, directory $(stat -c %a /etc/pallium-data)\"; exit 4\n")
 	if err := os.Chmod(path, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	expect(t, hop.with("tor_path", path), "tor has ended: exit status 4\nown --ignore-missing-torrc")
+	expect(t, hop.with("tor_path", path), "tor has ended: exit status 4\nown --ignore-missing-torrc, directory 700")
 	missing := path + "-missing"
 	expect(t, hop.with("tor_path", missing), fmt.Sprintf(
 		"the program %q is needed, but it is not installed: stat %[1]s: no such file or directory", missing))
@@ -268,7 +289,7 @@ func (c palliumClient) testTorPath(t *testing.T, hop object) {
 		c.shell(t, "cp "+path+" "+directory)
 		private := filepath.Join(directory, "own-tor")
 		expect(t, hop.with("tor_path", private), "cannot start "+private+": permission denied. The user nobody needs access to this program")
-		expect(t, hop.with("tor_path", private).with("user", "root"), "tor has ended: exit status 4\nown --ignore-missing-torrc")
+		expect(t, hop.with("tor_path", private).with("user", "root"), "tor has ended: exit status 4\nown --ignore-missing-torrc, directory 700")
 	}
 }
 

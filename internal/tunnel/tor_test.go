@@ -61,6 +61,9 @@ func TestReserved(t *testing.T) {
 	}
 }
 
+// testLimit is the time after which a test gives up.
+const testLimit = 10 * time.Second
+
 // fakeTor is the other end of a control connection.
 type fakeTor struct {
 	mu       sync.Mutex
@@ -82,6 +85,8 @@ func startFakeTor(t *testing.T, answer func(commands []string) string) (*torCont
 		t.Fatal(err)
 	}
 	fake := &fakeTor{}
+	limit := time.AfterFunc(testLimit, func() { conn.Close() }) // Otherwise, a fault could make the test wait forever.
+	t.Cleanup(func() { limit.Stop() })
 	go func() {
 		defer conn.Close()
 		for lines := bufio.NewScanner(conn); lines.Scan(); {
@@ -209,7 +214,7 @@ func TestTorReadiness(t *testing.T) {
 				}
 				return torReady
 			},
-			hop: hops.Tor{Timeout: long, CircuitBuildTimeout: short}, wantResets: 2, atLeast: 2 * short,
+			hop: hops.Tor{Timeout: long, CircuitBuildTimeout: 5 * torInterval}, wantResets: 2, atLeast: 10 * torInterval,
 		},
 		"cancelled": {hop: hops.Tor{Timeout: long, CircuitBuildTimeout: long}, cancel: true, want: errCancelled, atLeast: short},
 		"end": { // The connection ends before the program.
@@ -226,6 +231,8 @@ func TestTorReadiness(t *testing.T) {
 			program := &fakeProgram{make(chan struct{}), errEnded}
 			ctx, cancel := context.WithCancelCause(t.Context())
 			defer cancel(nil)
+			limit := time.AfterFunc(testLimit, func() { cancel(errors.New("this takes too long")) })
+			defer limit.Stop()
 			begin := time.Now()
 			if test.cancel {
 				time.AfterFunc(short, func() { cancel(errCancelled) })
@@ -234,7 +241,7 @@ func TestTorReadiness(t *testing.T) {
 				time.AfterFunc(short, func() { close(program.done) })
 			}
 			err := Config{}.awaitCircuit(ctx, program, control, &test.hop)
-			if waited := time.Since(begin); err != test.want || waited < test.atLeast || waited > long/2 {
+			if waited := time.Since(begin); err != test.want || waited < test.atLeast || waited > testLimit/2 {
 				t.Errorf("got the error %v after %v, want %v after %v", err, waited, test.want, test.atLeast)
 			}
 			if commands := fake.received(); resets(commands) != test.wantResets {

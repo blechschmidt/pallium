@@ -24,10 +24,10 @@ property that specifies the type of hop as a string. Currently, the following ty
 
 All hops support the following properties:
 
-| Name  | Value                                                                                                                                                                                          |
-|-------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| dns   | Array of the [DNS servers](#dns-servers) behind this hop, such as `["9.9.9.9"]`. It replaces the servers that the hop provides itself.                                                         |
-| quiet | If set to `true`, there are no messages about this hop, neither the output of its programs nor problems with its server. By default, the option `--quiet` of the command line has this effect. |
+| Name | Value |
+|---|---|
+| dns | Array of the [DNS servers](#dns-servers) behind this hop, such as `["9.9.9.9"]`. It replaces the servers that the hop provides itself. |
+| quiet | If set to `true`, there are no messages about this hop, neither the output of its programs nor problems with its server. You still see why it has failed, and questions to you. By default, the option `--quiet` of the command line has this effect. |
 
 ### DNS servers
 
@@ -132,8 +132,9 @@ is already a shared connection with that host, a hop that is not the first one f
 | builtin_dns | If set to `false`, the hop does not provide a DNS server. |
 | onion_support | If set to `false`, programs cannot connect to `.onion` names. |
 
-The hop uses the program `tor`, but not the settings of a Tor service on your system. Each session has a `tor` of its
-own, whose files only exist in memory. Therefore, `tor` also chooses its first relay anew for every session.
+The hop uses the program `tor`, but not the settings of a Tor service on your system in `/etc/tor/torrc`. Settings for
+all of these programs can be in `/etc/tor/torrc-defaults`. Each session has a `tor` of its own, whose files only exist
+in memory. Therefore, `tor` also chooses its first relay anew for every session.
 
 The hop provides a DNS server that looks up names in the Tor network. It also answers queries that programs send to
 other servers over UDP. Apart from that, UDP is not possible. Tor only finds the addresses of a name, but not, for

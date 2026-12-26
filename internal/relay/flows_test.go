@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const testTimeout = 10 * time.Second
@@ -58,6 +60,27 @@ func TestFlowLimit(t *testing.T) {
 	}
 	if len(flows.active) != 2 {
 		t.Errorf("There are %d flows.", len(flows.active))
+	}
+}
+
+// TestFlowFiles checks that the flows leave files for other purposes.
+func TestFlowFiles(t *testing.T) {
+	var before unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &before); err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Setrlimit(unix.RLIMIT_NOFILE, &before)
+	for _, test := range []struct {
+		available uint64
+		files     int
+		want      int
+	}{{200, 1, 100}, {200, 2, 50}, {before.Max, 1, int(min(before.Max/2, maxFlows))}} {
+		if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &unix.Rlimit{Cur: test.available, Max: before.Max}); err != nil {
+			t.Fatal(err)
+		}
+		if got := NewFlows[int, *net.UDPConn](test.files).limit; got != test.want {
+			t.Errorf("got a limit of %d for %d files and %d per flow, want %d", got, test.available, test.files, test.want)
+		}
 	}
 }
 

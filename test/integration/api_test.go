@@ -216,12 +216,13 @@ func TestAPI(t *testing.T) {
 		if _, err := profile.Session(t.Context(), 1); !errors.Is(err, api.ErrNotFound) {
 			t.Errorf("got the error %v for a session that does not exist", err)
 		}
-		invalid, err := api.ParseProfile([]byte(`{"chain": [{"type": "tor"}]}`))
+		invalid, err := api.ParseProfile([]byte(
+			`{"network": {"force_slirp": true, "slirp_backend": "external", "outbound_interface": "lo"}}`))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err := invalid.Start(t.Context(), api.SessionOptions{}); err == nil {
-			t.Error("no error for a hop that is not supported")
+			t.Error("no error for settings that do not work together")
 		} else if _, ok := errors.AsType[*api.InvalidError](err); !ok {
 			t.Errorf("got the error %v", err)
 		}

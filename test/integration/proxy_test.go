@@ -283,8 +283,13 @@ func (c palliumClient) testAuthentication(t *testing.T, hop object, login servic
 	// The secrets are neither in log messages nor in a place that other users can read.
 	c.logLevel = "DEBUG"
 	s := c.start(t, chainOf(hop.with("dns", []string{public4})).String())
-	c.pallium(t, "exec", s.profile, "curl", "-sS", "--max-time", "60", "http://"+services.WebIPv4Name)
+	if got := c.pallium(t, "exec", s.profile, "curl", "-sS", "--max-time", "60", "http://"+public4); got.status != 0 {
+		t.Errorf("got %+v with the right credentials", got)
+	}
 	expectSecret(t, login.Password, c.sessions(t))
+	if c.account == nil {
+		c.expectUnprivileged(t, s.relay(t, 0)) // It knows the password.
+	}
 	s.end()
 	if text := s.text(); !strings.Contains(text, "the session is ready") || strings.Contains(text, login.Password) {
 		t.Errorf("got the messages %s, want those with details, but not the password", text)

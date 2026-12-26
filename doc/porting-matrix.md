@@ -516,8 +516,8 @@ the whole system run in a virtual machine and under the reboot timer of step 2.
 | API-09 | Set defaults for `quiet` and `debug` for all profiles. In Go, they are options of each start | `pallium/profiles.py:78` | `pallium/profiles.py` | `pkg/pallium` | `integration.TestAPI/options` | pass |
 
 API-04 is not possible in Go: a process has several threads from the start, and the kernel does not let such a process
-enter other user or mount namespaces ([F48](#findings)). In place of this, a program can start itself in the session with
-the command `/proc/self/exe`.
+enter other user or mount namespaces ([F48](#findings)). In place of this, a program can start itself in the session
+with the command `/proc/self/exe`.
 
 ## Python tests
 

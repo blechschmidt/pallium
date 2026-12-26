@@ -142,16 +142,7 @@ func testSlirpBackend(t *testing.T, c palliumClient, network string, backend sli
 // testSlirpPrivileges checks that the network stack has less privileges than root.
 func testSlirpPrivileges(t *testing.T, c palliumClient) {
 	s := c.start(t, `{"force_slirp": true}`)
-	process := fmt.Sprint("/proc/", s.stack(t).pid)
-	got := c.shell(t, "sed -nE 's/^(Cap(Prm|Eff|Amb)|Uid|Gid|Groups):\\s*(.*\\S|)\\s*$/\\1 \\3/p' "+process+"/status")
-	const none, ids = "0000000000000000", "65534\t65534\t65534\t65534"
-	if want := "Uid " + ids + "\nGid " + ids + "\nGroups \nCapPrm " + none + "\nCapEff " + none + "\nCapAmb " + none; got != want {
-		t.Errorf("got the privileges\n%s\ninstead of\n%s", got, want)
-	}
-	// Other processes of the same user must not control it.
-	if owner := c.shell(t, "stat -c %u "+process+"/mem"); owner != "0" {
-		t.Errorf("the user %s has access to the memory", owner)
-	}
+	c.expectUnprivileged(t, s.stack(t).pid)
 	s.end()
 
 	// The user does not need access to the file of pallium.
@@ -162,6 +153,22 @@ func testSlirpPrivileges(t *testing.T, c palliumClient) {
 	cmd := c.lab.Client.Command(context.Background(), path, "--loglevel", "ERROR", "exec", `{"network": {"force_slirp": true}}`,
 		"curl", "-sS", "--max-time", "20", "https://"+services.WebIPv4Name)
 	runCommand(t, cmd, "").expect(t, 0, c.lab.Client.IPv4.String(), "")
+}
+
+// expectUnprivileged checks that a process, which pallium has started with root privileges, is the user nobody and does not
+// have any of them.
+func (c palliumClient) expectUnprivileged(t *testing.T, pid int) {
+	t.Helper()
+	process := fmt.Sprint("/proc/", pid)
+	got := c.shell(t, "sed -nE 's/^(Cap(Prm|Eff|Amb)|Uid|Gid|Groups):\\s*(.*\\S|)\\s*$/\\1 \\3/p' "+process+"/status")
+	const none, ids = "0000000000000000", "65534\t65534\t65534\t65534"
+	if want := "Uid " + ids + "\nGid " + ids + "\nGroups \nCapPrm " + none + "\nCapEff " + none + "\nCapAmb " + none; got != want {
+		t.Errorf("got the privileges\n%s\ninstead of\n%s", got, want)
+	}
+	// Other processes of the same user must not control it.
+	if owner := c.shell(t, "stat -c %u "+process+"/mem"); owner != "0" {
+		t.Errorf("the user %s has access to the memory", owner)
+	}
 }
 
 // testSlirpErrors checks that programs learn why they cannot use a server.
