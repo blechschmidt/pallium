@@ -55,6 +55,7 @@ func TestPermitsUpScript(t *testing.T) {
 		"client\ndev tun\ndown /etc/openvpn/down.sh\nroute-up /etc/openvpn/up.sh\n": true,
 		"":                            true,
 		"script-security 2\n":         true,
+		"script-security\n":           true, // openvpn reports this error.
 		"script-security 3 system\n":  true,
 		"# up a\n<ca>\nup a\n</ca>\n": true,
 		"up /etc/openvpn/up.sh\n":     false,

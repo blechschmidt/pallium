@@ -162,11 +162,15 @@ func TestOpenVPNControl(t *testing.T) {
 			dialog: []exchange{{requestAuth, nil}}, failure: "the password contains a control character, which openvpn does not accept",
 		},
 		{
+			name: "delete character", username: new("jane\x7f"), password: new("secret"),
+			dialog: []exchange{{requestAuth, nil}}, failure: "the username contains a control character, which openvpn does not accept",
+		},
+		{
 			name: "longest arguments", username: new(strings.Repeat("ü", 128)), password: new(strings.Repeat(`"`, 256)),
 			dialog: []exchange{{requestAuth, answerAuth(strings.Repeat("ü", 128), strings.Repeat(`\"`, 256))}},
 		},
 		{
-			name: "long username", username: new(strings.Repeat("x", 257)), password: new("secret"),
+			name: "long username", username: new(strings.Repeat("ü", 129)), password: new("secret"),
 			dialog: []exchange{{requestAuth, nil}}, failure: "the username is too long for openvpn",
 		},
 		{
@@ -650,6 +654,24 @@ func TestQuietOpenVPNControl(t *testing.T) {
 		if o.log.Enabled(t.Context(), slog.LevelWarn) == quiet {
 			t.Errorf("the user gets to know about interruptions: %v", !quiet)
 		}
+	}
+}
+
+func TestAwaitOpenVPNConnection(t *testing.T) {
+	o := Config{}.newOpenVPNControl(t.Context(), &hops.OpenVPN{})
+	for range 2 { // openvpn does not wait until somebody is interested in its connections.
+		for _, message := range []string{">UPDOWN:UP", ">UPDOWN:ENV,dev=tun0", ">UPDOWN:ENV,END", ">STATE:1,CONNECTED,SUCCESS,10.8.0.2"} {
+			if _, err := o.handle(message); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if !o.awaitConnection() {
+		t.Error("nobody gets to know about the connection")
+	}
+	close(o.done)
+	if o.awaitConnection() {
+		t.Error("there is another connection after the end of openvpn")
 	}
 }
 

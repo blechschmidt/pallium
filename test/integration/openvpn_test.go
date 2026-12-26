@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -163,6 +164,18 @@ func testOpenVPN(t *testing.T, c palliumClient) {
 			capture := c.lab.Capture(t)
 			s := c.start(t, chainOf(hop).with("kill_switch", killSwitch).String())
 			s.last(t).expectSeenAs(t, public4, server.IPv4)
+			// Only the programs of the hop reach the DNS servers of the client without the tunnel.
+			before := len(c.lab.DNS.Queries())
+			for _, address := range []netip.Addr{c.lab.DNS.Provider.IPv4, c.lab.DNS.Provider.IPv6} {
+				if got := s.exec(t, 1, `dig +short "@$1" web.test`, address.String()); got != c.lab.Web.IPv4.String() {
+					t.Errorf("got the answer %q from %s", got, address)
+				}
+			}
+			for _, query := range c.lab.DNS.Queries()[before:] {
+				if !server.Contains(query.Client.Addr().String()) {
+					t.Errorf("a query has not used the tunnel: %v", query)
+				}
+			}
 			message := "bypasses it."
 			if killSwitch {
 				message = "is blocked."
@@ -245,6 +258,7 @@ func testOpenVPN(t *testing.T, c palliumClient) {
 	t.Run("errors", func(t *testing.T) {
 		const missing = `the server requires a username and a password. Set the properties "username" and "password" of the hop`
 		unknown := c.changedOpenVPNHop(t, server.UDP, "nobind", "no-such-option")
+		version := regexp.MustCompile(`\(2\.[0-9.]+\)`)
 		check := c.newSessionCheck(t)
 		for _, test := range []struct {
 			network object
@@ -254,11 +268,12 @@ func testOpenVPN(t *testing.T, c palliumClient) {
 			{chainOf(hop.with("config", "/missing")), 0, "cannot read the OpenVPN configuration: open /missing: no such file or directory"},
 			{chainOf(openVPNHop(server.UserPass)), 0, missing},
 			{chainOf(unknown), 0, "openvpn has ended: exit status 1\nOptions error: Unrecognized option or missing or extra parameter(s) in " +
-				unknown["config"].(string) + ":5: no-such-option (2.6.19)\nUse --help for more information."},
+				unknown["config"].(string) + ":5: no-such-option (version)\nUse --help for more information."},
 			{chainOf(http, hop), 1, "the OpenVPN configuration uses UDP, which the previous hops do not support. If the server also supports " +
 				"TCP, set the option \"proto tcp\""},
 		} {
 			got := c.pallium(t, "run", newProfile(t, test.network.String()))
+			got.stderr = version.ReplaceAllString(got.stderr, "(version)")
 			got.expect(t, 1, "", fmt.Sprintf("Error: cannot set up hop %d (openvpn): %s\n", test.hop, test.want))
 		}
 		check.nothingRemains()

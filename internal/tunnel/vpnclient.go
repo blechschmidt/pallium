@@ -117,7 +117,7 @@ func (c Config) followServers(current Servers, awaitChange func() bool, look fun
 		servers, err := look(context.Background())
 		switch {
 		case err != nil:
-			slog.Debug("The DNS servers of the hop are unknown.", "hop", c.Index, "error", err) // Usually, the session ends.
+			slog.Debug("cannot find out the DNS servers of a hop", "hop", c.Index, "error", err) // Usually, the session ends.
 		case len(servers.DNS) > 0 && !reflect.DeepEqual(servers, current):
 			current = servers
 			c.ChangeServers(servers)

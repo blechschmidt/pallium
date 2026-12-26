@@ -74,7 +74,7 @@ func TestProvider(t *testing.T) {
 		t.Errorf("got the error %v, want %v", err, late.err)
 	}
 	late.expect(t, second)
-	if len(servers.DNS) != 2 {
-		t.Error("the argument has changed")
+	if want := serversOf("192.0.2.2", "::1").DNS; !slices.Equal(servers.DNS, want) {
+		t.Errorf("the argument has changed to %v", servers.DNS)
 	}
 }

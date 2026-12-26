@@ -133,6 +133,10 @@ func testScriptHop(t *testing.T, c palliumClient) {
 		if got := s.exec(t, 0, "ip route show default"); !strings.HasPrefix(got, "default dev tun0") {
 			t.Errorf("got the default route %q in the namespaces of the script", got)
 		}
+		// The client of a VPN could look up the name of its server again, although all routes lead into the tunnel.
+		if got := s.exec(t, 0, "dig +short web.test"); got != c.lab.Web.IPv4.String() {
+			t.Errorf("a program of the script has got the address %q", got)
+		}
 	})
 	t.Run("errors", func(t *testing.T) {
 		text := c.writeOwn(t, "text", "This is not a program.")

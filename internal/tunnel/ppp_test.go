@@ -63,6 +63,7 @@ func TestPPPDevice(t *testing.T) {
 		// This is the example in the documentation of pppd.
 		"own line":            {"user \"alice\"\n\n# The plugin\nplugin pppoe.so\n\n# The modem\n  eth0  # cable\n\nnoipdefault\n", "eth0"},
 		"plugin in options":   {"user alice\neth0\nnoauth", "eth0"},
+		"unusual name":        {"plugin rp-pppoe.so\nwan", "wan"},
 		"value of an option":  {"plugin rp-pppoe.so\nlinkname wan\nuser user\neth0", "eth0"},
 		"option of plugin":    {"plugin rp-pppoe.so pppoe-verbose\neth0", "eth0"},
 		"only an option":      {"plugin rp-pppoe.so pppoe-verbose\nnoauth", ""},
