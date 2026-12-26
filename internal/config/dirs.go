@@ -84,6 +84,26 @@ func findRuntime(s system) string {
 // Config returns the directory with the whole configuration. It does not have to exist.
 func (d Dirs) Config() string { return d.config }
 
+// CreateConfig creates the directory with the configuration, unless it exists. In contrast to those of other users, the
+// directory of root is open to everybody, because it also contains the global configuration.
+func (d Dirs) CreateConfig() error {
+	mode := fs.FileMode(0o700)
+	if d.uid == 0 {
+		mode = 0o755
+	}
+	err := os.MkdirAll(filepath.Dir(d.config), 0o700)
+	if err == nil {
+		err = os.Mkdir(d.config, mode)
+	}
+	if err == nil {
+		err = os.Chmod(d.config, mode) // The umask can remove permissions.
+	}
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("cannot create the directory for the configuration: %w", err)
+	}
+	return nil
+}
+
 // Profiles returns the directory with the profiles that can be selected by name. It does not have to exist.
 func (d Dirs) Profiles() string { return filepath.Join(d.config, "profiles") }
 

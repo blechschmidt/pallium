@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -154,6 +155,44 @@ func unprivileged(t *testing.T) int {
 		t.Skip("this test requires a user without root privileges")
 	}
 	return uid
+}
+
+func TestCreateConfig(t *testing.T) {
+	defer syscall.Umask(syscall.Umask(0o077)) // Some administrators use this value, and it must not matter.
+	for name, test := range map[string]struct {
+		uid  int
+		mode os.FileMode
+	}{"root": {0, 0o755}, "other user": {1000, 0o700}} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			dirs := Dirs{config: filepath.Join(root, "parent", "pallium"), uid: test.uid}
+			expect := func(path string, want os.FileMode) {
+				t.Helper()
+				if err := dirs.CreateConfig(); err != nil {
+					t.Fatal(err)
+				}
+				if info, err := os.Stat(path); err != nil || info.Mode() != os.ModeDir|want {
+					t.Errorf("%s: got %v (%v), want the permissions %v", path, info, err, want)
+				}
+			}
+			expect(dirs.config, test.mode)
+			expect(filepath.Dir(dirs.config), 0o700)
+			// An existing directory stays as it is.
+			if err := os.Chmod(dirs.config, 0o710); err != nil {
+				t.Fatal(err)
+			}
+			expect(dirs.config, 0o710)
+
+			if err := os.WriteFile(filepath.Join(root, "file"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			dirs.config = filepath.Join(root, "file", "pallium")
+			want := "cannot create the directory for the configuration: mkdir " + root + "/file: not a directory"
+			if err := dirs.CreateConfig(); err == nil || err.Error() != want {
+				t.Errorf("got the error %v, want %s", err, want)
+			}
+		})
+	}
 }
 
 func TestRuntimeDir(t *testing.T) {

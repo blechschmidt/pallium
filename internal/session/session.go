@@ -94,6 +94,11 @@ func Start(ctx context.Context, dirs config.Dirs, profile *config.Profile, optio
 	if p.Account, err = sandbox.FindAccount(profile.Config.Sandbox); err != nil {
 		return nil, err
 	}
+	if user := profile.Config.Sandbox.VirtualUser; user != nil && !user.Temporary() {
+		if err := dirs.CreateConfig(); err != nil {
+			return nil, err
+		}
+	}
 	if !root {
 		p.TrustedFiles = tunnel.TrustedFiles(profile.Config.Network.Chain)
 	}
