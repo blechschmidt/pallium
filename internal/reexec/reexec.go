@@ -152,15 +152,36 @@ func SealedCommand(name string, files ...*os.File) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
+// Executable returns a path at which every user can start pallium. It is only valid until the start of the process.
+func Executable() (string, error) {
+	if usable, err := isForOthers(); err != nil || usable {
+		return self, err
+	}
+	file, err := sealedExecutable()
+	if err != nil {
+		return "", err
+	}
+	return "/proc/self/fd/" + strconv.Itoa(int(file.Fd())), nil
+}
+
+// isForOthers says whether all users can execute the file of pallium.
+func isForOthers() (bool, error) {
+	info, err := os.Stat(self)
+	if err != nil {
+		return false, fmt.Errorf("cannot determine the permissions of the pallium executable: %w", err)
+	}
+	const byOthers = 0o001
+	return info.Mode()&byOthers != 0, nil
+}
+
 // RunAs makes a command from this package run as another user, with only the given capabilities. This requires root
 // privileges. If the user cannot execute the file of pallium, the new process runs a copy in memory.
 func RunAs(cmd *exec.Cmd, user security.User, capabilities ...uintptr) error {
-	info, err := os.Stat(self)
+	usable, err := isForOthers()
 	if err != nil {
-		return fmt.Errorf("cannot determine the permissions of the pallium executable: %w", err)
+		return err
 	}
-	const byOthers = 0o001
-	if info.Mode()&byOthers == 0 {
+	if !usable {
 		file, err := sealedExecutable()
 		if err != nil {
 			return err

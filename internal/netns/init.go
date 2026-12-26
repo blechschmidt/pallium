@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
 	"os/signal"
-	"slices"
 	"time"
 
 	"github.com/vishvananda/netlink"
@@ -58,10 +56,11 @@ func runInit() error {
 	if request.Setup == nil {
 		return errors.New("the first message does not contain the configuration")
 	}
-	if err := setUp(request.Setup); err != nil {
+	etc, err := setUp(request.Setup)
+	if err != nil {
 		return conn.Send(controlResponse{Error: ipc.NewError(err)})
 	}
-	server := newServer(request.Setup.UserNamespace)
+	server := newServer(request.Setup.UserNamespace, request.Setup.Restrictions)
 	if err := conn.Send(controlResponse{}); err != nil {
 		return err
 	}
@@ -80,9 +79,12 @@ func runInit() error {
 			}
 			continue
 		case request.Files != nil:
-			err = replaceFiles(request.Files)
+			err = etc.replace(request.Files)
 		case request.Mounts != nil:
-			err = performMounts(decodeMounts(request.Mounts), func() error { return nil })
+			mounts := decodeMounts(request.Mounts)
+			if err = performMounts(mounts); err == nil {
+				etc.addMounts(mounts)
+			}
 		case request.Separate != nil:
 			err = separate(string(request.Separate.Directory), request.Separate.Without)
 		case request.Read != "":
@@ -112,45 +114,52 @@ func discardSignals() {
 }
 
 // setUp prepares the namespaces.
-func setUp(request *setupRequest) error {
-	mounts := decodeMounts(request.Mounts)
-	if err := validateMounts(mounts); err != nil {
-		return err
+func setUp(request *setupRequest) (*etc, error) {
+	mounts, err := newMounter(decodeMounts(request.Mounts))
+	if err != nil {
+		return nil, err
 	}
+	defer mounts.close()
 	// The host must not see any of the following mounts.
 	if err := unix.Mount("", "/", "", unix.MS_SLAVE|unix.MS_REC, ""); err != nil {
-		return fmt.Errorf("cannot separate the mounts from those of the host: %w", err)
+		return nil, fmt.Errorf("cannot separate the mounts from those of the host: %w", err)
 	}
-	if request.EtcDir != "" {
-		if err := mountEtc(string(request.EtcDir), request.UserNamespace); err != nil {
-			return fmt.Errorf("cannot create an overlay for %s, which requires Linux 5.11 or later without root privileges: %w",
-				etcDirectory, err)
-		}
+	if err := mounts.open(true); err != nil {
+		return nil, err
 	}
-	if err := replaceFiles(request.Files); err != nil {
-		return err
+	etc, err := newEtc(string(request.EtcDir), request.UserNamespace)
+	if err != nil {
+		return nil, err
+	}
+	if err := etc.replace(request.Files); err != nil {
+		return nil, err
 	}
 	if err := mountProc(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := setUpNetwork(request.UserNamespace); err != nil {
-		return err
+		return nil, err
 	}
 	if request.Hostname != "" {
 		if err := unix.Sethostname([]byte(request.Hostname)); err != nil {
-			return fmt.Errorf("cannot set the host name to %q: %w", request.Hostname, err)
+			return nil, fmt.Errorf("cannot set the host name to %q: %w", request.Hostname, err)
 		}
 	}
-	return performMounts(mounts, func() error {
-		if request.RuntimeDir == "" {
-			return nil
-		}
-		// Only the owner can use this directory, so that a pallium in the namespaces can also store its state there.
+	if request.RuntimeDir != "" {
+		// This comes before the sources are opened, because a pattern of the user can include the directory. Only the owner can
+		// use the replacement, so that a pallium in the namespaces can also store its state there.
 		if err := mount("tmpfs", string(request.RuntimeDir), "tmpfs", systemMountFlags, "mode=0700"); err != nil {
-			return fmt.Errorf("cannot hide the state of the sessions: %w", err)
+			return nil, fmt.Errorf("cannot hide the state of the sessions: %w", err)
 		}
-		return nil
-	})
+	}
+	if err := mounts.open(false); err != nil {
+		return nil, err
+	}
+	if err := mounts.perform(); err != nil {
+		return nil, err
+	}
+	etc.addMounts(mounts.mounts)
+	return etc, nil
 }
 
 // setUpNetwork makes the network namespace usable for programs that only need the loopback interface.
@@ -170,18 +179,6 @@ func setUpNetwork(userNamespace bool) error {
 	}
 	if err := sysutil.WriteSysctl("net/ipv4/ping_group_range", groups); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
-	}
-	return nil
-}
-
-func replaceFiles(files map[string]File) error {
-	if err := validateFiles(files); err != nil {
-		return err
-	}
-	for _, path := range slices.Sorted(maps.Keys(files)) {
-		if err := replaceFile(path, files[path]); err != nil {
-			return err
-		}
 	}
 	return nil
 }

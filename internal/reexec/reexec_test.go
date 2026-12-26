@@ -48,6 +48,17 @@ func init() {
 		fmt.Println(cmd.Run())
 		return 0
 	})
+	Register("test-executable", func([]string) int {
+		path, err := Executable()
+		if err != nil {
+			fmt.Println(err)
+			return 1
+		}
+		cmd := &exec.Cmd{Path: path, Args: []string{programName, hiddenCommand, "test-describe"}, Stdout: os.Stdout}
+		cmd.Run()
+		fmt.Print(path)
+		return 0
+	})
 	Register("test-sealed", func([]string) int {
 		if err := checkSealed(); err != nil {
 			fmt.Println(err)
@@ -197,6 +208,25 @@ func TestSealedCommand(t *testing.T) {
 		}
 		file.Close()
 		conn.Close()
+	}
+}
+
+func TestExecutable(t *testing.T) {
+	content, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const description = `["pallium" "internal" "test-describe"] [] `
+	for mode, want := range map[os.FileMode]string{0o755: self, 0o750: "/proc/self/fd/"} {
+		path := filepath.Join(t.TempDir(), "pallium")
+		if err := errors.Join(os.WriteFile(path, content, 0o700), os.Chmod(path, mode)); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command(path, hiddenCommand, "test-executable").Output()
+		started, executable, _ := strings.Cut(string(out), "\n")
+		if err != nil || !strings.HasPrefix(started, description) || !strings.HasPrefix(executable, want) {
+			t.Errorf("mode %v: got %q (%v), want that %s starts pallium", mode, out, err, want)
+		}
 	}
 }
 

@@ -267,8 +267,7 @@ func (n *Namespace) ReadFile(ctx context.Context, path string) ([]byte, error) {
 	return response.Content, err
 }
 
-// Mount carries out further mounts. In contrast to those of the configuration, their sources cannot be in RuntimeDir.
-// Programs that are already running see the changes, too.
+// Mount carries out further mounts. Programs that are already running see the changes, too.
 func (n *Namespace) Mount(ctx context.Context, mounts []Mount) error {
 	if len(mounts) == 0 {
 		return nil

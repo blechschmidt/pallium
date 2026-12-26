@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,7 +32,7 @@ func init() {
 	// This role starts programs like an init process, but without namespaces, which not all systems allow. In contrast to
 	// an init process, it must not signal all other processes. It needs a process of its own, because it collects all ended
 	// processes.
-	reexec.Register("test-server", func([]string) int {
+	reexec.Register("test-server", func(args []string) int {
 		unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
 		conn, err := ipc.Inherited()
 		if err != nil {
@@ -39,7 +40,7 @@ func init() {
 			return 1
 		}
 		discardSignals()
-		s := newServer(false)
+		s := newServer(false, Restrictions{DisableUserNamespaces: slices.Contains(args, "restricted")})
 		var clients sync.WaitGroup
 		for {
 			files, err := conn.Receive(new(controlRequest), 1)
@@ -75,14 +76,14 @@ func killDescendants(s *server) {
 	}
 }
 
-// startServer returns a set of namespaces that can only start programs.
-func startServer(t *testing.T) *Namespace {
+// startServer returns a set of namespaces that can only start programs. The arguments are those of the role.
+func startServer(t *testing.T, args ...string) *Namespace {
 	t.Helper()
 	conn, file, err := ipc.Pair()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := reexec.Command("test-server")
+	cmd := reexec.Command("test-server", args...)
 	cmd.ExtraFiles = []*os.File{file}
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -96,6 +97,13 @@ func startServer(t *testing.T) *Namespace {
 		}
 	})
 	return &Namespace{control: conn}
+}
+
+// forEachServer runs a test with a server that starts programs directly, and with one that starts pallium in their place, which
+// becomes the program. There must be no difference.
+func forEachServer(t *testing.T, test func(t *testing.T, n *Namespace)) {
+	t.Run("direct", func(t *testing.T) { test(t, startServer(t)) })
+	t.Run("restricted", func(t *testing.T) { test(t, startServer(t, "restricted")) })
 }
 
 // startProgramWithOutput starts a program and returns its standard output.
@@ -171,8 +179,9 @@ func waitForEnd(t *testing.T, pid int) {
 	t.Errorf("process %d still runs", pid)
 }
 
-func TestProgram(t *testing.T) {
-	n := startServer(t)
+func TestProgram(t *testing.T) { forEachServer(t, testProgram) }
+
+func testProgram(t *testing.T, n *Namespace) {
 	directory := t.TempDir()
 	read, write, err := os.Pipe()
 	if err != nil {
@@ -199,6 +208,8 @@ func TestProgram(t *testing.T) {
 		},
 		{name: "directory", program: Program{Args: []string{"/bin/sh", "-c", "pwd -P"}, Dir: directory}, want: directory + "\n"},
 		{name: "no directory", program: Program{Args: []string{"/bin/sh", "-c", "pwd -P"}}, want: "/\n"},
+		{name: "optional directory", program: Program{Args: []string{"/bin/sh", "-c", "pwd -P"}, Dir: directory, OptionalDir: true}, want: directory + "\n"},
+		{name: "missing directory", program: Program{Args: []string{"/bin/sh", "-c", "pwd -P"}, Dir: directory + "/missing", OptionalDir: true}, want: "/\n"},
 		{name: "exit status", program: Program{Args: []string{"sh", "-c", "exit 42"}}, status: 42 << 8},
 		{name: "signal", program: Program{Args: []string{"sh", "-c", "kill -KILL $$"}}, status: syscall.WaitStatus(syscall.SIGKILL)},
 		{name: "no input", program: Program{Args: []string{"cat"}}},
@@ -234,6 +245,60 @@ func TestNoNewPrivileges(t *testing.T) {
 	}
 }
 
+func TestProgramDirectory(t *testing.T) {
+	n := startServer(t)
+	directory := t.TempDir()
+	for _, test := range []struct{ requested, want string }{{directory, directory}, {directory + "/missing", "/"}, {"", "/"}} {
+		process, err := n.Start(t.Context(), Program{Args: []string{"/bin/true"}, Dir: test.requested, OptionalDir: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if process.Dir != test.want {
+			t.Errorf("%q: the program has started in %q, want %q", test.requested, process.Dir, test.want)
+		}
+		process.Close()
+	}
+
+	t.Run("another user", func(t *testing.T) {
+		if os.Getuid() != 0 {
+			t.Skip("only root can start programs as another user")
+		}
+		const uid, gid, group = 1234, 1235, 1236
+		private := t.TempDir()
+		if err := errors.Join(os.Chmod(filepath.Dir(private), 0o755), os.Chown(private, 0, group)); err != nil {
+			t.Fatal(err)
+		}
+		for _, test := range []struct {
+			mode    fs.FileMode
+			groups  []int
+			allowed bool
+		}{
+			{0o700, []int{gid, group}, false}, {0o750, []int{gid, group}, true}, {0o750, []int{gid}, false}, {0o750, nil, false},
+			{0o705, nil, true}, {0o744, []int{gid, group}, false},
+		} {
+			if err := os.Chmod(private, test.mode); err != nil {
+				t.Fatal(err)
+			}
+			program := Program{Args: []string{"/bin/pwd"}, Dir: private, User: &User{UID: uid, GID: gid, Groups: test.groups}}
+			process, err := n.Start(t.Context(), program)
+			if want := "cannot change to the working directory " + private + ": permission denied"; test.allowed {
+				if err != nil {
+					t.Errorf("%v: %v", test, err)
+				} else {
+					process.Close()
+				}
+			} else if err == nil || err.Error() != want {
+				t.Errorf("%v: got the error %v, want %q", test, err, want)
+			}
+			program.OptionalDir = true
+			want := map[bool]string{true: private + "\n", false: "/\n"}[test.allowed]
+			if got, status := run(t, n, program); got != want || status != 0 {
+				t.Errorf("%v: got the directory %q (status %v), want %q", test, got, status, want)
+			}
+		}
+	})
+}
+
 func TestProgramUmask(t *testing.T) {
 	n := startServer(t)
 	before, _ := run(t, n, Program{Args: []string{"sh", "-c", "umask"}})
@@ -246,8 +311,9 @@ func TestProgramUmask(t *testing.T) {
 	}
 }
 
-func TestProgramErrors(t *testing.T) {
-	n := startServer(t)
+func TestProgramErrors(t *testing.T) { forEachServer(t, testProgramErrors) }
+
+func testProgramErrors(t *testing.T, n *Namespace) {
 	directory := t.TempDir()
 	files := map[string]fs.FileMode{"plain": 0o644, "interpreter": 0o755, "invalid": 0o755}
 	for name, mode := range files {
@@ -278,7 +344,7 @@ func TestProgramErrors(t *testing.T) {
 		{name: "invalid format", program: Program{Args: []string{directory + "/invalid"}}, wantIs: unix.ENOEXEC,
 			want: "cannot start DIR/invalid: exec format error"},
 		{name: "missing working directory", program: Program{Args: []string{"true"}, Dir: "/nonexistent"}, wantIs: fs.ErrNotExist,
-			want: "cannot change to the working directory: stat /nonexistent: no such file or directory"},
+			want: "cannot change to the working directory /nonexistent: no such file or directory"},
 		{name: "invalid working directory", program: Program{Args: []string{"true"}, Dir: directory + "/plain"}, wantIs: unix.ENOTDIR,
 			want: "cannot change to the working directory DIR/plain: not a directory"},
 	} {
@@ -443,7 +509,7 @@ func TestStartDuringEnd(t *testing.T) {
 	}
 	defer null.Close()
 	s := &server{programs: make(map[int]*runningProgram), ending: true}
-	program, _, err := s.start(programRequest{Args: []ipc.Bytes{"sh"}}, []*os.File{null, null, null})
+	program, _, err := s.start(programRequest{Args: []ipc.Bytes{"sh"}}, "/", []*os.File{null, null, null})
 	if !errors.Is(err, errInitEnded) {
 		t.Errorf("got the program %v and the error %v, want %v", program, err, errInitEnded)
 	}

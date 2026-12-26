@@ -23,8 +23,18 @@ type Config struct {
 	RuntimeDir string
 	// Hostname is the name of the computer in the namespaces. If it is empty, they have that of the host.
 	Hostname string
-	// Mounts are carried out in this order. Their sources can be in RuntimeDir, although it is hidden.
+	// Mounts are carried out in this order. If a source is in RuntimeDir, it does not exist.
 	Mounts []Mount
+	// Restrictions apply to all programs in the namespaces, whoever starts them.
+	Restrictions Restrictions
+}
+
+// Restrictions take away possibilities from programs.
+type Restrictions struct {
+	// NoNewPrivileges keeps programs from getting more privileges than they have, for example through sudo.
+	NoNewPrivileges bool
+	// DisableUserNamespaces keeps programs from creating and joining namespaces. It includes NoNewPrivileges.
+	DisableUserNamespaces bool
 }
 
 // File is the new version of a file. It belongs to root.
@@ -54,6 +64,7 @@ type (
 		RuntimeDir    ipc.Bytes
 		Hostname      string
 		Mounts        []mountInstruction
+		Restrictions  Restrictions
 	}
 
 	// separation contains the arguments of Separate.
@@ -69,6 +80,9 @@ type (
 		Flags          uintptr              `json:",omitempty"`
 		Options        map[string]ipc.Bytes `json:",omitempty"`
 		SkipMissing    bool                 `json:",omitempty"`
+		Original       bool                 `json:",omitempty"`
+		Link           bool                 `json:",omitempty"`
+		Deny           bool                 `json:",omitempty"`
 	}
 )
 
@@ -81,7 +95,7 @@ type controlResponse struct {
 func newSetupRequest(c Config) *setupRequest {
 	return &setupRequest{
 		UserNamespace: c.UserNamespace, EtcDir: ipc.Bytes(c.EtcDir), Files: c.Files, RuntimeDir: ipc.Bytes(c.RuntimeDir),
-		Hostname: c.Hostname, Mounts: encodeMounts(c.Mounts),
+		Hostname: c.Hostname, Mounts: encodeMounts(c.Mounts), Restrictions: c.Restrictions,
 	}
 }
 
@@ -90,7 +104,7 @@ func encodeMounts(mounts []Mount) []mountInstruction {
 	for i, m := range mounts {
 		result[i] = mountInstruction{
 			Source: ipc.Bytes(m.Source), Target: ipc.Bytes(m.Target), Type: m.Type, Flags: m.Flags,
-			Options: convertValues[ipc.Bytes](m.Options), SkipMissing: m.SkipMissing,
+			Options: convertValues[ipc.Bytes](m.Options), SkipMissing: m.SkipMissing, Original: m.Original, Link: m.Link, Deny: m.Deny,
 		}
 	}
 	return result
@@ -101,7 +115,7 @@ func decodeMounts(instructions []mountInstruction) []Mount {
 	for i, m := range instructions {
 		result[i] = Mount{
 			Source: string(m.Source), Target: string(m.Target), Type: m.Type, Flags: m.Flags,
-			Options: convertValues[string](m.Options), SkipMissing: m.SkipMissing,
+			Options: convertValues[string](m.Options), SkipMissing: m.SkipMissing, Original: m.Original, Link: m.Link, Deny: m.Deny,
 		}
 	}
 	return result

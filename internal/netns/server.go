@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/blechschmidt/pallium/internal/ipc"
+	"github.com/blechschmidt/pallium/internal/reexec"
 	"github.com/blechschmidt/pallium/internal/security"
 	"github.com/blechschmidt/pallium/internal/sysutil"
 	"github.com/blechschmidt/pallium/internal/terminal"
@@ -34,6 +35,7 @@ const (
 // all of them.
 type server struct {
 	userNamespace bool
+	restrictions  Restrictions
 	reports       sync.WaitGroup // the clients that have to be told that their program has ended
 
 	// mu keeps the server from collecting processes while one is being started. The standard library collects the process
@@ -49,8 +51,8 @@ type runningProgram struct {
 	status unix.WaitStatus // valid when done is closed
 }
 
-func newServer(userNamespace bool) *server {
-	s := &server{userNamespace: userNamespace, programs: make(map[int]*runningProgram)}
+func newServer(userNamespace bool, restrictions Restrictions) *server {
+	s := &server{userNamespace: userNamespace, restrictions: restrictions, programs: make(map[int]*runningProgram)}
 	ended := make(chan os.Signal, 1) // One is enough, because each signal causes all ended processes to be collected.
 	signal.Notify(ended, syscall.SIGCHLD)
 	go func() {
@@ -69,19 +71,25 @@ func (s *server) serve(conn *ipc.Conn) {
 	if err != nil {
 		return // The client has ended.
 	}
-	program, controller, err := s.start(request, files)
+	directory, err := s.workingDirectory(request)
+	var program *runningProgram
+	var controller *os.File
+	if err == nil {
+		program, controller, err = s.start(request, directory, files)
+	}
 	closeAll(files)
 	if err != nil {
 		conn.Send(programResponse{Error: ipc.NewError(err)})
 		return
 	}
 	defer s.reports.Done()
+	response := programResponse{Started: program.pid, Dir: ipc.Bytes(directory)}
 	if controller != nil {
 		// Without closing it here, the program would not notice that the client has closed the terminal.
-		err = conn.Send(programResponse{Started: program.pid}, controller)
+		err = conn.Send(response, controller)
 		controller.Close()
 	} else {
-		err = conn.Send(programResponse{Started: program.pid})
+		err = conn.Send(response)
 	}
 	if err != nil {
 		s.end(program)
@@ -102,24 +110,55 @@ func (s *server) serve(conn *ipc.Conn) {
 	conn.Send(programResponse{Exited: &status})
 }
 
-// start starts a program. If the client has requested a terminal, start also returns its controller.
-func (s *server) start(request programRequest, files []*os.File) (_ *runningProgram, controller *os.File, err error) {
-	args, env := ipc.Convert[string](request.Args), ipc.Convert[string](request.Env)
+// workingDirectory returns the directory in which a program starts. If the kernel did not find it or denied the access, the
+// error would look as if this were about the program.
+func (s *server) workingDirectory(request programRequest) (string, error) {
 	directory := string(request.Dir)
 	if directory == "" {
-		directory = "/"
+		return "/", nil
 	}
+	err := s.withAccessOf(request.User, func() error {
+		_, err := os.Stat(directory + "/.") // In contrast to the directory itself, this requires the permission to enter it.
+		return errors.Unwrap(err)
+	})
+	switch {
+	case err == nil:
+		return directory, nil
+	case request.OptionalDir:
+		return "/", nil
+	default:
+		return "", &fs.PathError{Op: "cannot change to the working directory", Path: directory, Err: err}
+	}
+}
+
+// withAccessOf calls a function on a thread that has access to the same files as a user.
+func (s *server) withAccessOf(user *User, f func() error) error {
+	if user == nil || s.userNamespace { // Only one user exists in this user namespace.
+		return f()
+	}
+	result := make(chan error)
+	go func() {
+		runtime.LockOSThread() // Without a call of UnlockOSThread, the thread ends together with the goroutine.
+		// In contrast to those of the package syscall, these functions change only the current thread.
+		err := errors.Join(unix.Setgroups(user.Groups), unix.Setfsgid(user.GID), unix.Setfsuid(user.UID))
+		if err == nil {
+			err = f()
+		}
+		result <- err
+	}()
+	return <-result
+}
+
+// start starts a program. If the client has requested a terminal, start also returns its controller.
+func (s *server) start(
+	request programRequest, directory string, files []*os.File,
+) (_ *runningProgram, controller *os.File, err error) {
+	args, env := ipc.Convert[string](request.Args), ipc.Convert[string](request.Env)
 	if len(args) == 0 {
 		return nil, nil, errors.New("cannot start a program without a name")
 	}
 	if request.Terminal == nil && len(files) < standardFiles {
 		return nil, nil, fmt.Errorf("cannot start %s: standard input, output or error is missing", args[0])
-	}
-	// If the kernel does not find the directory, the error looks as if the program does not exist.
-	if info, err := os.Stat(directory); err != nil {
-		return nil, nil, fmt.Errorf("cannot change to the working directory: %w", err)
-	} else if !info.IsDir() {
-		return nil, nil, &fs.PathError{Op: "cannot change to the working directory", Path: directory, Err: unix.ENOTDIR}
 	}
 	path, err := lookPath(args[0], env, directory)
 	if err != nil {
@@ -151,20 +190,48 @@ func (s *server) start(request programRequest, files []*os.File) (_ *runningProg
 		attributes.Setctty = true // Ctty is 0, which is standard input.
 		files = append([]*os.File{programTerminal, programTerminal, programTerminal}, files...)
 	}
-	fds := make([]uintptr, len(files))
-	for i, file := range files {
-		fds[i] = file.Fd()
-	}
-	program, err := s.fork(path, args, &syscall.ProcAttr{Dir: directory, Env: env, Files: fds, Sys: attributes},
-		func() error { return prepareThread(request) })
-	runtime.KeepAlive(files)
-	if errors.Is(err, unix.ENOENT) { // lookPath has found the program itself.
-		err = fmt.Errorf("its interpreter or dynamic linker is missing: %w", err)
-	}
+	program, err := s.launch(path, args, files, &syscall.ProcAttr{Dir: directory, Env: env, Sys: attributes},
+		func() error { return s.prepareThread(request) })
 	if err != nil {
+		if errors.Is(err, unix.ENOENT) { // lookPath has found the program itself.
+			err = fmt.Errorf("its interpreter or dynamic linker is missing: %w", err)
+		}
 		return nil, nil, fmt.Errorf("cannot start %s: %w", path, err)
 	}
 	return program, terminalController, nil
+}
+
+// launch starts a program with the given files. If necessary, it starts pallium in its place, which becomes the program.
+func (s *server) launch(
+	path string, args []string, files []*os.File, attributes *syscall.ProcAttr, prepare func() error,
+) (*runningProgram, error) {
+	defer runtime.KeepAlive(files)
+	for _, file := range files {
+		attributes.Files = append(attributes.Files, file.Fd())
+	}
+	if !s.restrictions.DisableUserNamespaces {
+		return s.fork(path, args, attributes, prepare)
+	}
+	executable, err := reexec.Executable()
+	if err != nil {
+		return nil, err
+	}
+	reports, report, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer reports.Close()
+	attributes.Files = append(attributes.Files, report.Fd())
+	program, err := s.fork(executable, launchArguments(len(files)-standardFiles, path, args), attributes, prepare)
+	report.Close()
+	if err != nil {
+		return nil, err
+	}
+	if err := awaitLaunch(reports); err != nil {
+		s.reports.Done() // The client gets the error instead of an exit status.
+		return nil, err
+	}
+	return program, nil
 }
 
 // setUser makes a program run as another user than root.
@@ -182,8 +249,8 @@ func (s *server) setUser(attributes *syscall.SysProcAttr, user User) {
 
 // prepareThread changes the settings that a program inherits from the thread that starts it. They cannot be undone, so the
 // thread has to end afterwards.
-func prepareThread(request programRequest) error {
-	if request.NoNewPrivileges {
+func (s *server) prepareThread(request programRequest) error {
+	if request.NoNewPrivileges || s.restrictions.NoNewPrivileges || s.restrictions.DisableUserNamespaces {
 		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 			return err
 		}

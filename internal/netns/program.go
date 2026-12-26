@@ -31,6 +31,8 @@ type Program struct {
 	Env []string
 	// Dir is the working directory. If it is empty, the program starts in the root directory.
 	Dir string
+	// OptionalDir makes the program start in the root directory, too, if Dir does not exist in the namespaces.
+	OptionalDir bool
 	// User is the user who runs the program. If it is nil, that is root.
 	User *User
 	// NoNewPrivileges prevents the program from getting more privileges than it has, for example through sudo.
@@ -62,6 +64,7 @@ type (
 		Args            []ipc.Bytes
 		Env             []ipc.Bytes
 		Dir             ipc.Bytes
+		OptionalDir     bool
 		User            *User
 		NoNewPrivileges bool
 		Umask           *int
@@ -73,10 +76,12 @@ type (
 		Signal syscall.Signal
 	}
 
-	// programResponse is a message of the init process. It contains exactly one of its fields.
+	// programResponse is a message of the init process. It contains exactly one of its fields, apart from Dir.
 	programResponse struct {
 		// Started is the process ID in the namespaces. If the program has a terminal, its controller is attached.
 		Started int `json:",omitempty"`
+		// Dir is the working directory of the program. It is part of the same message as Started.
+		Dir ipc.Bytes `json:",omitempty"`
 		// Error is the reason why the program could not be started.
 		Error *ipc.Error `json:",omitempty"`
 		// Exited is the wait status. No further message follows.
@@ -88,6 +93,8 @@ type (
 type Process struct {
 	// PID is the process ID in the namespaces.
 	PID int
+	// Dir is the directory in which the program has started.
+	Dir string
 	// Terminal is the controller of the terminal, if the program has one. It is closed by Close.
 	Terminal *os.File
 
@@ -116,7 +123,7 @@ func startProgram(ctx context.Context, conn *ipc.Conn, program Program) (_ *Proc
 	defer closeFiles()
 	request := programRequest{
 		Args: ipc.Convert[ipc.Bytes](program.Args), Env: ipc.Convert[ipc.Bytes](program.Env), Dir: ipc.Bytes(program.Dir),
-		User: program.User, NoNewPrivileges: program.NoNewPrivileges, Umask: program.Umask, Terminal: program.Terminal,
+		OptionalDir: program.OptionalDir, User: program.User, NoNewPrivileges: program.NoNewPrivileges, Umask: program.Umask, Terminal: program.Terminal,
 	}
 	if err := conn.Send(request, files...); errors.Is(err, syscall.EPIPE) {
 		return nil, errInitEnded
@@ -144,7 +151,7 @@ func startProgram(ctx context.Context, conn *ipc.Conn, program Program) (_ *Proc
 		closeAll(received)
 		return nil, context.Cause(ctx)
 	}
-	p := &Process{PID: response.Started, conn: conn, done: make(chan struct{})}
+	p := &Process{PID: response.Started, Dir: string(response.Dir), conn: conn, done: make(chan struct{})}
 	if program.Terminal != nil {
 		p.Terminal = received[0]
 	}

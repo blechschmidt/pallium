@@ -3,6 +3,7 @@ package netns
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -48,6 +49,16 @@ func TestValidateMounts(t *testing.T) {
 			wantErr: "cannot mount tmpfs file system at //: only the first mount can replace the root directory"},
 		{mounts: []Mount{{Type: "tmpfs", Target: "/tmp", Options: map[string]string{"size": "1,2"}}},
 			wantErr: "cannot mount tmpfs file system at /tmp: the option size=1,2 must not contain a comma"},
+		{mounts: []Mount{root, {Target: "/usr/bin", Deny: true}, {Source: "usr/bin", Target: "/bin", Link: true}}},
+		{mounts: []Mount{{Source: "usr/bin", Target: "/bin", Link: true}}},
+		{mounts: []Mount{{Target: "/usr/bin", Deny: true}},
+			wantErr: "cannot mount nothing at /usr/bin: this requires a new root directory"},
+		{mounts: []Mount{root, {Source: "/a", Target: "/b", Link: true, Deny: true}},
+			wantErr: "cannot mount nothing at /b: the fields contradict each other"},
+		{mounts: []Mount{{Source: "/a", Target: "/", Link: true}},
+			wantErr: "cannot mount a link to /a at /: the fields contradict each other"},
+		{mounts: []Mount{root, {Source: "/a", Target: "/b", Type: "tmpfs", Link: true}},
+			wantErr: "cannot mount a link to /a at /b: the fields contradict each other"},
 	} {
 		err := validateMounts(test.mounts)
 		if (err == nil) != (test.wantErr == "") || err != nil && err.Error() != test.wantErr {
@@ -56,16 +67,13 @@ func TestValidateMounts(t *testing.T) {
 	}
 }
 
-func TestEscapeOverlayPath(t *testing.T) {
-	if got, want := escapeOverlayPath(`/a,b\c/d=e:f`), `/a\,b\\c/d=e:f`; got != want {
-		t.Errorf("got %q, want %q", got, want)
-	}
-}
-
 func TestEncodeMounts(t *testing.T) {
 	want := []Mount{
 		{Source: "/a\xff", Target: "/b\xfe", Options: map[string]string{}},
 		{Type: "tmpfs", Target: "/tmp", Flags: unix.MS_NOSUID, Options: map[string]string{"size": "1m", "ro": "", "x": "\xff"}},
+		{Source: "/a", Target: "/b", Options: map[string]string{}, SkipMissing: true, Original: true},
+		{Source: "a", Target: "/b", Options: map[string]string{}, Link: true},
+		{Target: "/b", Options: map[string]string{}, Deny: true},
 	}
 	content, err := json.Marshal(encodeMounts(want))
 	if err != nil {
@@ -80,101 +88,141 @@ func TestEncodeMounts(t *testing.T) {
 	}
 }
 
-func TestReplaceFile(t *testing.T) {
+func TestCreateTarget(t *testing.T) {
 	defer syscall.Umask(syscall.Umask(0o077)) // The permissions must not depend on it.
 	directory := t.TempDir()
-	host := filepath.Join(directory, "host")
-	if err := os.WriteFile(host, []byte("host"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(directory, "link")
-	if err := os.Symlink(host, link); err != nil {
-		t.Fatal(err)
-	}
-	for i, path := range []string{host + "2", link, link, filepath.Join(directory, "new/directory/file")} {
-		mode := []fs.FileMode{0o644, 0o600}[i%2]
-		if err := replaceFile(path, File{Content: []byte("new"), Mode: mode}); err != nil {
-			t.Fatal(err)
-		}
-		info, err := os.Lstat(path)
+	create := func(path string, isDirectory bool) error {
+		file, err := createTarget(path, isDirectory)
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
-		if info.Mode() != mode {
-			t.Errorf("%s has the mode %v, want %v", path, info.Mode(), mode)
+		defer file.Close()
+		if resolved, err := filepath.EvalSymlinks(path); err != nil {
+			t.Error(err)
+		} else if opened, err := os.Readlink(descriptorPath(file)); err != nil || opened != resolved {
+			t.Errorf("got the file %s (%v), want %s", opened, err, resolved)
 		}
-		if content, err := os.ReadFile(path); err != nil || string(content) != "new" {
-			t.Errorf("%s contains %q (%v)", path, content, err)
-		}
+		return nil
 	}
-	if content, err := os.ReadFile(host); err != nil || string(content) != "host" {
-		t.Errorf("the target of the link has changed: %q (%v)", content, err)
-	}
-
-	// Nothing remains after an error.
-	busy := filepath.Join(directory, "busy")
-	if err := os.MkdirAll(filepath.Join(busy, "x"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := replaceFile(busy, File{}); err == nil || !strings.HasPrefix(err.Error(), "cannot replace "+busy+": ") {
-		t.Errorf("got the error %v when replacing a directory", err)
-	}
-	if files, err := filepath.Glob(filepath.Join(directory, ".*")); err != nil || files != nil {
-		t.Errorf("temporary files remain: %q (%v)", files, err)
-	}
-}
-
-func TestValidateFiles(t *testing.T) {
-	for path, valid := range map[string]bool{
-		"/etc/resolv.conf": true, "/etc/ssl/openssl.cnf": true, "/etc": false, "/etc/": false, "/etcetera": false,
-		"/etc/../root/.bashrc": false, "etc/passwd": false, "/home/user/file": false, "": false,
-	} {
-		if err := validateFiles(map[string]File{path: {}}); (err == nil) != valid {
-			t.Errorf("%q: got the error %v, want valid = %v", path, err, valid)
-		}
-	}
-}
-
-func TestCreateTarget(t *testing.T) {
-	directory := t.TempDir()
 	path := filepath.Join(directory, "a/b/file")
 	for range 2 {
-		if err := createTarget(path, false); err != nil {
+		if err := create(path, false); err != nil {
 			t.Fatal(err)
 		}
 		if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
 			t.Errorf("got %v (%v), want a file", info, err)
 		}
-		if err := createTarget(filepath.Join(directory, "a/c/d"), true); err != nil {
+		if err := create(filepath.Join(directory, "a/c/d"), true); err != nil {
 			t.Fatal(err)
 		}
-		if info, err := os.Lstat(filepath.Join(directory, "a/c/d")); err != nil || !info.IsDir() {
-			t.Errorf("got %v (%v), want a directory", info, err)
+		for _, name := range []string{"a", "a/b", "a/c", "a/c/d"} {
+			if info, err := os.Lstat(filepath.Join(directory, name)); err != nil || info.Mode() != fs.ModeDir|0o755 {
+				t.Errorf("%s: got %v (%v), want a directory with the mode 0755", name, info, err)
+			}
 		}
 	}
-	if err := createTarget(filepath.Join(path, "below"), true); !errors.Is(err, unix.ENOTDIR) {
+	if err := create(filepath.Join(path, "below"), true); !errors.Is(err, unix.ENOTDIR) {
 		t.Errorf("got the error %v for a directory in a file", err)
 	}
 	unreadable := filepath.Join(directory, "unreadable")
 	if err := os.WriteFile(unreadable, nil, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := createTarget(unreadable, false); err != nil {
+	if err := create(unreadable, false); err != nil {
 		t.Errorf("a file that exists, but is not readable, cannot be used: %v", err)
+	}
+	// Where a link leads to can also be missing.
+	for link, text := range map[string]string{"relative": "a/new1", "absolute": directory + "/a/new2", "above": "a/../a/./new3/x"} {
+		if err := os.Symlink(text, filepath.Join(directory, link)); err != nil {
+			t.Fatal(err)
+		}
+		if err := create(filepath.Join(directory, link, "file"), false); err != nil {
+			t.Errorf("%s: %v", link, err)
+		}
+	}
+	for _, name := range []string{"new1/file", "new2/file", "new3/x/file"} {
+		if _, err := os.Lstat(filepath.Join(directory, "a", name)); err != nil {
+			t.Error(err)
+		}
 	}
 }
 
-func TestPerformMountsErrors(t *testing.T) {
-	// The function must not be called if a source is missing, because it hides other sources.
-	err := performMounts([]Mount{{Source: "/nonexistent", Target: "/tmp"}}, func() error {
-		t.Error("the function was called")
-		return nil
-	})
-	if want := "cannot mount /nonexistent at /tmp: open /nonexistent: no such file or directory"; !errors.Is(err, fs.ErrNotExist) || err.Error() != want {
+func TestCreateLink(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a/b/link")
+	if err := createLink("../c", path); err != nil {
+		t.Fatal(err)
+	}
+	if text, err := os.Readlink(path); err != nil || text != "../c" {
+		t.Errorf("the link leads to %q (%v)", text, err)
+	}
+	if err := createLink("../d", path); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("got the error %v for a link that already exists", err)
+	}
+}
+
+// TestOpenTarget uses the links that a program can have prepared in a directory of the host.
+func TestOpenTarget(t *testing.T) {
+	directory, host := t.TempDir(), t.TempDir()
+	secret, err := os.Open(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer secret.Close()
+	for link, text := range map[string]string{
+		"descriptor": descriptorPath(secret), "indirect": "descriptor", "root": "/proc/self/root", "cwd": "/proc/thread-self/cwd",
+		"loop1": "loop2", "loop2": "loop1", "missing": "nowhere",
+	} {
+		if err := os.Symlink(text, filepath.Join(directory, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, want := range map[string]error{
+		"descriptor": unix.ELOOP, "descriptor/new": unix.ELOOP, "indirect/new": unix.ELOOP, "root/tmp": unix.ELOOP, "cwd": unix.ELOOP,
+		"loop1": unix.ELOOP, "missing": unix.ENOENT, "missing/new": unix.ENOENT, "nothing": unix.ENOENT,
+	} {
+		file, err := openTarget(filepath.Join(directory, name), nil)
+		if err == nil {
+			file.Close()
+		}
+		if !errors.Is(err, want) || !strings.HasPrefix(fmt.Sprint(err), "open "+filepath.Join(directory, name)+": ") {
+			t.Errorf("%s: got the error %v, want %v", name, err, want)
+		}
+		if want == unix.ELOOP {
+			if file, err := createTarget(filepath.Join(directory, name), true); !errors.Is(err, want) {
+				file.Close()
+				t.Errorf("%s: got the error %v when creating it, want %v", name, err, want)
+			}
+		}
+	}
+	if entries, err := os.ReadDir(host); err != nil || len(entries) > 0 {
+		t.Errorf("something was created outside: %v (%v)", entries, err)
+	}
+	// The file systems in /proc itself are no problem.
+	namespaces := fmt.Sprintf("/proc/%d/ns", os.Getpid())
+	file, err := openTarget("/proc/.."+namespaces, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if path, err := os.Readlink(descriptorPath(file)); err != nil || path != namespaces {
+		t.Errorf("got %s (%v), want %s", path, err, namespaces)
+	}
+}
+
+func TestMissingSource(t *testing.T) {
+	m, err := newMounter([]Mount{{Source: "/", Target: "/a"}, {Source: "/nonexistent", Target: "/b", Original: true}, {Type: "tmpfs", Target: "/c"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.close()
+	if err := m.open(false); err != nil {
+		t.Error(err)
+	}
+	err = m.open(true)
+	if want := "cannot mount /nonexistent at /b: open /nonexistent: no such file or directory"; !errors.Is(err, fs.ErrNotExist) || err.Error() != want {
 		t.Errorf("got the error %v, want %q", err, want)
 	}
-	failure := errors.New("failure")
-	if err := performMounts(nil, func() error { return failure }); err != failure {
-		t.Errorf("got the error %v, want that of the function", err)
+	if m.sources[0] == nil || m.sources[1] != nil || m.sources[2] != nil {
+		t.Errorf("got the sources %v, want only the first one", m.sources)
 	}
 }

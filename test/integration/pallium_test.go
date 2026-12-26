@@ -750,7 +750,7 @@ func TestExec(t *testing.T) {
 			f.end()
 		}
 		got := pallium(t, "exec", `{"sandbox": {"workdir": "/nonexistent"}}`, "pwd")
-		got.expect(t, 1, "", "Error: cannot change to the working directory: stat /nonexistent: no such file or directory\n")
+		got.expect(t, 1, "", "Error: cannot change to the working directory /nonexistent: no such file or directory\n")
 	})
 
 	t.Run("inline_json", func(t *testing.T) {

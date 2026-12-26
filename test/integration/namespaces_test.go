@@ -9,7 +9,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -317,7 +319,10 @@ func TestMounts(t *testing.T) {
 			// The next two mounts hide the sources of others.
 			{Source: "scratch", Target: directory, Type: "tmpfs"},
 			{Source: directory + "/source", Target: "/mnt/hidden"},
-			{Source: runtime + "/session", Target: "/mnt/session"},
+			{Source: runtime + "/session", Target: "/mnt/session", Original: true},
+			{Source: "new/file", Target: "/mnt/links/file", Link: true},
+			{Source: "/mnt/new", Target: "/mnt/linked", Link: true},
+			{Source: directory + "/single", Target: "/mnt/linked/through"},
 		},
 	})
 
@@ -377,16 +382,28 @@ func TestMounts(t *testing.T) {
 		}
 	})
 	t.Run("separate", func(t *testing.T) { testSeparateDirectory(t) })
-	t.Run("missing source", func(t *testing.T) {
-		set, err := netns.Create(t.Context(), netns.Config{
-			UserNamespace: !privileged(), Mounts: []netns.Mount{{Source: "/nonexistent", Target: "/mnt"}},
-		})
-		if err == nil {
-			set.Close()
+	t.Run("links", func(t *testing.T) {
+		expectOutput(t, set.Start, "readlink /mnt/links/file /mnt/linked; cat /mnt/new/through", "new/file\n/mnt/new\nsingle file")
+		existing := []netns.Mount{{Source: "x", Target: "/mnt/new/file", Link: true}}
+		if err := set.Mount(t.Context(), existing); !errors.Is(err, fs.ErrExist) {
+			t.Errorf("got the error %v for a link in place of a file", err)
 		}
-		if want := "cannot create the namespaces: cannot mount /nonexistent at /mnt: open /nonexistent: no such file or directory"; err == nil ||
-			err.Error() != want {
-			t.Errorf("got the error %v, want %s", err, want)
+	})
+	t.Run("original", func(t *testing.T) { testOriginalSource(t) })
+	t.Run("substitute", func(t *testing.T) { testSubstitute(t) })
+	t.Run("prepared links", func(t *testing.T) { testPreparedLinks(t) })
+	t.Run("missing source", func(t *testing.T) {
+		for source, original := range map[string]bool{"/nonexistent": false, runtime + "/session": false, runtime + "/missing": true} {
+			set, err := netns.Create(t.Context(), netns.Config{
+				UserNamespace: !privileged(), RuntimeDir: runtime, Mounts: []netns.Mount{{Source: source, Target: "/mnt", Original: original}},
+			})
+			if err == nil {
+				set.Close()
+			}
+			want := fmt.Sprintf("cannot create the namespaces: cannot mount %s at /mnt: open %[1]s: no such file or directory", source)
+			if err == nil || err.Error() != want {
+				t.Errorf("got the error %v, want %s", err, want)
+			}
 		}
 	})
 
@@ -397,6 +414,118 @@ func TestMounts(t *testing.T) {
 		t.Errorf("/mnt of the system contains %v (%v)", entries, err)
 	}
 	checkFile(t, runtime+"/session/shared", "shared")
+}
+
+// testOriginalSource mounts both versions of a file in /etc, and changes them.
+func testOriginalSource(t *testing.T) {
+	directory := t.TempDir()
+	set := createSet(t, netns.Config{
+		EtcDir: t.TempDir(), Files: map[string]netns.File{"/etc/hostname": {Content: []byte("own"), Mode: 0o644}},
+		Mounts: []netns.Mount{
+			{Source: "/etc/hostname", Target: directory + "/original", Original: true},
+			{Source: "/etc/hostname", Target: directory + "/own"},
+			{Source: directory, Target: "/etc/pallium-test/new", Original: true},
+		},
+	})
+	host, err := os.ReadFile("/etc/hostname")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectOutput(t, set.Start, "cd "+directory+"; cat original own", string(host)+"own")
+	replaced := map[string]netns.File{"/etc/hostname": {Content: []byte("new"), Mode: 0o644}}
+	if err := set.ReplaceFiles(t.Context(), replaced); err != nil {
+		t.Fatal(err)
+	}
+	expectOutput(t, set.Start, "cd "+directory+"; cat original own /etc/hostname", string(host)+"newnew")
+	// The directory of the host is visible below /etc, but the way to it is not part of the host.
+	shell(t, set.Start, "echo changed > /etc/pallium-test/new/file")
+	checkFile(t, directory+"/file", "changed\n")
+	if _, err := os.Lstat("/etc/pallium-test"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a directory has appeared in /etc of the host (%v)", err)
+	}
+}
+
+// testSubstitute mounts something in directories in which the user must not create files.
+func testSubstitute(t *testing.T) {
+	directory := t.TempDir()
+	writeFile(t, directory+"/file", "content")
+	parent := "/usr/local"
+	if privileged() { // Even root cannot create files there.
+		parent = t.TempDir()
+		writeFile(t, parent+"/lib/file", "")
+		if err := errors.Join(unix.Mount(parent, parent, "", unix.MS_BIND, ""), unix.Mount("", parent, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY, "")); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := unix.Unmount(parent, 0); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	before := describeTree(t, parent)
+	set := createSet(t, netns.Config{Mounts: []netns.Mount{
+		{Source: directory + "/file", Target: parent + "/pallium-test/a/file"},
+		{Source: directory, Target: parent + "/pallium-test-2"},
+		{Source: directory + "/file", Target: parent + "/lib/pallium-test"},
+	}})
+	expectOutput(t, set.Start, "cd "+parent+"; cat pallium-test/a/file pallium-test-2/file lib/pallium-test", "contentcontentcontent")
+	// All other files are still there, and those that the user can change are the same as before.
+	names := func(directory string) string { return "cd " + directory + " && ls -A | grep -v pallium-test" }
+	for _, directory := range []string{parent, parent + "/lib"} {
+		want, err := exec.Command("sh", "-c", names(directory)).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		expectOutput(t, set.Start, names(directory), strings.TrimSpace(string(want)))
+		expectOutput(t, set.Start, "stat --format %a "+directory, modeOf(t, directory))
+	}
+	shell(t, set.Start, "echo changed > "+parent+"/pallium-test-2/file")
+	checkFile(t, directory+"/file", "changed\n")
+	if after := describeTree(t, parent); after != before {
+		t.Errorf("%s has changed on the host", parent)
+	}
+}
+
+// modeOf returns the permissions of a file as an octal number.
+func modeOf(t *testing.T, path string) string {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strconv.FormatUint(uint64(info.Mode().Perm()), 8)
+}
+
+// testPreparedLinks mounts something in a directory that a program of a former session could change, for example in the home
+// directory of a virtual user. The program has put links there that would lead out of the namespaces.
+func testPreparedLinks(t *testing.T) {
+	directory, outside := t.TempDir(), t.TempDir()
+	links := []string{"/proc/self/root", "/proc/1/root", "/proc/self/cwd", "/proc/thread-self/root", "root/../root"}
+	for i := range 20 {
+		links = append(links, "/proc/self/fd/"+strconv.Itoa(i), "/proc/1/fd/"+strconv.Itoa(i))
+	}
+	if err := os.Symlink("/proc/self/root", directory+"/root"); err != nil {
+		t.Fatal(err)
+	}
+	for i, link := range links {
+		name := fmt.Sprintf("%s/link-%d", directory, i)
+		if err := os.Symlink(link, name); err != nil {
+			t.Fatal(err)
+		}
+		mounts := []netns.Mount{
+			{Target: "/", Type: "tmpfs"}, {Source: directory, Target: directory}, {Source: directory, Target: name + outside + "/new"},
+		}
+		set, err := netns.Create(t.Context(), netns.Config{UserNamespace: !privileged(), Mounts: mounts})
+		if err == nil {
+			set.Close()
+		}
+		if !errors.Is(err, unix.ELOOP) && !errors.Is(err, fs.ErrNotExist) { // Some of the files are not open.
+			t.Errorf("a link to %s: got the error %v, want %v", link, err, unix.ELOOP)
+		}
+	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Errorf("there are new files outside of the namespaces: %v (%v)", entries, err)
+	}
 }
 
 // testSeparateDirectory gives a set of namespaces its own version of a directory with all kinds of files.
@@ -471,6 +600,98 @@ func TestRootMount(t *testing.T) {
 		t.Error(err)
 	}
 	expectOutput(t, set.Start, "ls -d /share/doc", "/share/doc")
+
+	t.Run("denied", func(t *testing.T) { testDeniedPaths(t) })
+	t.Run("later files", func(t *testing.T) { testLaterFiles(t) })
+}
+
+// testLaterFiles replaces files in /etc after the start of a program. Programs only see the new versions where they have seen
+// the old ones.
+func testLaterFiles(t *testing.T) {
+	directory := t.TempDir()
+	writeFile(t, directory+"/own", "own\n")
+	file := func(content string) map[string]netns.File {
+		return map[string]netns.File{dns.ResolvConfPath: {Content: []byte(content + "\n"), Mode: 0o644}}
+	}
+	common := []netns.Mount{{Target: "/", Type: "tmpfs"}, {Source: "/usr", Target: "/usr"}, {Source: "/dev/null", Target: "/dev/null"}}
+	for _, link := range []string{"bin", "lib", "lib64"} {
+		common = append(common, netns.Mount{Source: "usr/" + link, Target: "/" + link, Link: true})
+	}
+	for name, test := range map[string]struct {
+		mounts    []netns.Mount
+		see       []string // the paths at which programs see the file
+		otherwise string   // what they see at the usual path in place of it
+	}{
+		"directory": {mounts: []netns.Mount{{Source: "/etc", Target: "/etc"}}, see: []string{"/etc/resolv.conf"}},
+		"files": {
+			mounts: []netns.Mount{{Source: "/etc/resolv.conf", Target: "/etc/resolv.conf"}, {Source: "/etc/resolv.conf", Target: "/a/b"}},
+			see:    []string{"/etc/resolv.conf", "/a/b"},
+		},
+		"covered": {
+			mounts: []netns.Mount{{Source: "/etc", Target: "/etc"}, {Source: directory + "/own", Target: "/etc/resolv.conf"}}, otherwise: "own",
+		},
+		"denied":   {mounts: []netns.Mount{{Source: "/etc", Target: "/etc"}, {Target: "/etc/resolv.conf", Deny: true}}},
+		"excluded": {otherwise: "missing"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			set := createSet(t, netns.Config{EtcDir: t.TempDir(), Files: file("first"), Mounts: append(common[:len(common):len(common)], test.mounts...)})
+			if test.see == nil {
+				test.see = []string{"/etc/resolv.conf"}
+			}
+			script := "for path in " + strings.Join(test.see, " ") + "; do cat $path 2> /dev/null || echo missing; done"
+			for _, content := range []string{"first", "second", "third"} {
+				if content != "first" {
+					if err := set.ReplaceFiles(t.Context(), file(content)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if test.otherwise != "" || name == "denied" {
+					content = test.otherwise
+				}
+				expectOutput(t, set.Start, script, strings.TrimSpace(strings.Repeat(content+"\n", len(test.see))))
+			}
+		})
+	}
+	checkFile(t, directory+"/own", "own\n")
+}
+
+// testDeniedPaths covers files, so that programs can see that they exist, but nothing else.
+func testDeniedPaths(t *testing.T) {
+	directory := t.TempDir()
+	writeFile(t, directory+"/secret/file", "secret")
+	writeFile(t, directory+"/file", "secret")
+	writeFile(t, directory+"/visible", "content")
+	if err := os.Symlink("file", directory+"/link"); err != nil {
+		t.Fatal(err)
+	}
+	mounts := []netns.Mount{{Target: "/", Type: "tmpfs"}, {Source: "/usr", Target: "/usr"}, {Source: "/etc", Target: "/etc"}}
+	for _, link := range []string{"bin", "lib", "lib64"} {
+		mounts = append(mounts, netns.Mount{Source: "usr/" + link, Target: "/" + link, Link: true})
+	}
+	mounts = append(mounts, netns.Mount{Source: directory, Target: "/data"})
+	for _, name := range []string{"secret", "link", "missing", "visible/missing"} {
+		mounts = append(mounts, netns.Mount{Target: "/data/" + name, Deny: true})
+	}
+	set := createSet(t, netns.Config{Mounts: mounts})
+	const script = `cd /data; ls -A; stat --format '%a %F' secret file; cat visible; for f in file link; do cat $f 2>&1 || true; done
+		ls -A secret 2>&1 || true; for f in file link secret/file; do (echo changed > $f) 2>&1 | sed 's/.*: //'; done; rm -f file 2>&1 || true`
+	const names = "file\nlink\nsecret\nvisible\n0 directory\n0 regular empty file\ncontent"
+	// Root can open every file, but there is nothing to see.
+	expectOutput(t, set.Start, script, names+
+		"Read-only file system\nRead-only file system\nRead-only file system\nrm: cannot remove 'file': Device or resource busy")
+	user := originalUser(t)
+	want := names + "cat: file: Permission denied\ncat: link: Permission denied\nls: cannot open directory 'secret': Permission denied\n" +
+		"Read-only file system\nRead-only file system\nPermission denied\nrm: cannot remove 'file': "
+	if got := shellAs(t, set.Start, user, script); !strings.HasPrefix(got, want) {
+		t.Errorf("a user sees %q, want %q", got, want)
+	}
+	// The user cannot remove what covers the files, not even as root in another user namespace.
+	out := shellAs(t, set.Start, user, "for f in file secret; do unshare --user --map-root-user --mount umount /data/$f 2>&1 || true; done")
+	if strings.Count(out, "umount") != 2 {
+		t.Errorf("umount has written %q", out)
+	}
+	checkFile(t, directory+"/file", "secret")
+	checkFile(t, directory+"/secret/file", "secret")
 }
 
 // describeTree lists the files below a directory with everything that a program could change.

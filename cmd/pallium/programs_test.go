@@ -20,6 +20,7 @@ import (
 // programs" in doc/architecture.md.
 var programUses = map[string]string{
 	"internal/cli/debug.go: sysutil.LookupTool":        "shows whether the optional programs exist",
+	"internal/netns/launch.go: syscall.Exec":           "becomes what the user wants to run, after it has disabled user namespaces",
 	"internal/netns/server.go: syscall.ForkExec":       "starts what the user wants to run in a session",
 	"internal/reexec/reexec.go: exec.CommandContext":   "starts pallium itself in another role",
 	"internal/slirp/tool.go: exec.Command":             "starts slirpnetstack or slirp4netns, only if a profile asks for it",

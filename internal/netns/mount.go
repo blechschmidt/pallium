@@ -15,11 +15,6 @@ import (
 )
 
 const (
-	// etcDirectory gets an overlay in each set of namespaces.
-	etcDirectory = "/etc"
-	// upperName and workName are the directories in which the kernel stores the changes to an overlay.
-	upperName = "upper"
-	workName  = "work"
 	// stagingDirectory is where a new root directory is prepared. Any existing directory is suitable.
 	stagingDirectory = "/tmp"
 	// createdMode contains the permissions of the directories and files that serve as the target of a mount.
@@ -32,7 +27,8 @@ const (
 type Mount struct {
 	// Source is a file or directory. For file systems like tmpfs, it is only a name that programs see.
 	Source string
-	// Target is the absolute path at which the source or the file system appears. If it does not exist, it is created.
+	// Target is the absolute path at which the source or the file system appears. If it does not exist, it is created. If
+	// this is not permitted in the directory, a new directory with the same entries takes its place.
 	//
 	// Only the first mount can have the target /. It replaces the whole root directory. The new one contains /proc and the
 	// targets of the other mounts.
@@ -46,16 +42,33 @@ type Mount struct {
 	Options map[string]string
 	// SkipMissing says that the mount only covers something. It is not necessary if the target is not a directory.
 	SkipMissing bool
+	// Original says that the source of a bind mount is that of the host, even if it is in /etc. Otherwise, it is the
+	// version of the set, which ReplaceFiles can replace, and changes to it are lost at the end.
+	Original bool
+
+	// The following fields replace the mount by something similar. In both cases, Type is empty.
+
+	// Link creates a symbolic link at the target, whose text is the source.
+	Link bool
+	// Deny covers the target with an empty file or directory without permissions, or does nothing if there is no target. It
+	// requires a new root directory, and there is no source.
+	Deny bool
 }
 
-func (m Mount) isBind() bool { return m.Type == "" }
+func (m Mount) isBind() bool { return m.Type == "" && !m.Link && !m.Deny }
 
 // String describes the mount for error messages.
 func (m Mount) String() string {
-	if m.isBind() {
+	switch {
+	case m.Deny:
+		return "nothing at " + m.Target
+	case m.Link:
+		return "a link to " + m.Source + " at " + m.Target
+	case m.isBind():
 		return m.Source + " at " + m.Target
+	default:
+		return m.Type + " file system at " + m.Target
 	}
-	return m.Type + " file system at " + m.Target
 }
 
 // validateMounts finds mistakes that do not depend on the files of the system.
@@ -68,12 +81,21 @@ func validateMounts(mounts []Mount) error {
 			return fmt.Errorf("cannot mount %s: the source must be an absolute path", m)
 		case i > 0 && filepath.Clean(m.Target) == "/":
 			return fmt.Errorf("cannot mount %s: only the first mount can replace the root directory", m)
+		case (m.Link || m.Deny) && (filepath.Clean(m.Target) == "/" || m.Type != "" || m.Link == m.Deny):
+			return fmt.Errorf("cannot mount %s: the fields contradict each other", m)
+		case m.Deny && !replacesRoot(mounts):
+			return fmt.Errorf("cannot mount %s: this requires a new root directory", m)
 		}
 		if _, err := formatOptions(m.Options); err != nil {
 			return fmt.Errorf("cannot mount %s: %w", m, err)
 		}
 	}
 	return nil
+}
+
+// replacesRoot says whether the first mount replaces the root directory.
+func replacesRoot(mounts []Mount) bool {
+	return len(mounts) > 0 && filepath.Clean(mounts[0].Target) == "/"
 }
 
 // formatOptions converts options to the format that the kernel expects.
@@ -92,29 +114,59 @@ func formatOptions(options map[string]string) (string, error) {
 	return strings.Join(parts, ","), nil
 }
 
-// performMounts carries out mounts in the mount namespace of the current process. It opens all sources first, so that
-// no mount can hide the source of another. After that, but before the first mount, it calls the function.
-func performMounts(mounts []Mount, prepared func() error) (err error) {
-	if err := validateMounts(mounts); err != nil {
-		return err
+// mounter carries out mounts in the mount namespace of the current process. The sources are opened before the first mount, so
+// that no mount can hide the source of another.
+type mounter struct {
+	mounts  []Mount
+	sources []*os.File // of the bind mounts, otherwise nil
+	// denied is an empty file without permissions. It exists only if there is a mount that needs it.
+	denied *os.File
+}
+
+func newMounter(mounts []Mount) (*mounter, error) {
+	return &mounter{mounts: mounts, sources: make([]*os.File, len(mounts))}, validateMounts(mounts)
+}
+
+func (m *mounter) close() {
+	for _, source := range append(m.sources, m.denied) {
+		source.Close() // allows nil
 	}
-	sources := make([]*os.File, len(mounts))
-	defer func() {
-		for _, source := range sources {
-			source.Close() // allows nil
-		}
-	}()
-	for i, m := range mounts {
-		if m.isBind() {
-			if sources[i], err = openPath(m.Source); err != nil {
-				return fmt.Errorf("cannot mount %s: %w", m, err)
+}
+
+// open opens either the sources that must be those of the host, or the other ones.
+func (m *mounter) open(original bool) (err error) {
+	for i, instruction := range m.mounts {
+		if instruction.isBind() && instruction.Original == original {
+			if m.sources[i], err = openPath(instruction.Source); err != nil {
+				return fmt.Errorf("cannot mount %s: %w", instruction, err)
 			}
 		}
 	}
-	if err := prepared(); err != nil {
+	return nil
+}
+
+// performMounts carries out mounts in addition to those that already exist.
+func performMounts(mounts []Mount) error {
+	m, err := newMounter(mounts)
+	if err != nil {
 		return err
 	}
-	if len(mounts) > 0 && filepath.Clean(mounts[0].Target) == "/" {
+	defer m.close()
+	if err := errors.Join(m.open(true), m.open(false)); err != nil {
+		return err
+	}
+	return m.perform()
+}
+
+// perform carries out the mounts. All sources must be open.
+func (m *mounter) perform() (err error) {
+	mounts, sources := m.mounts, m.sources
+	if replacesRoot(mounts) {
+		if slices.ContainsFunc(mounts, func(m Mount) bool { return m.Deny }) {
+			if m.denied, err = createDenied(stagingDirectory); err != nil {
+				return fmt.Errorf("cannot create a file without permissions: %w", err)
+			}
+		}
 		detach, rootErr := replaceRoot(mounts[0], sources[0])
 		if rootErr != nil {
 			return fmt.Errorf("cannot replace the root directory: %w", rootErr)
@@ -122,34 +174,48 @@ func performMounts(mounts []Mount, prepared func() error) (err error) {
 		defer func() { err = errors.Join(err, detach()) }()
 		mounts, sources = mounts[1:], sources[1:]
 	}
-	for i, m := range mounts {
-		if err := performMount(m, sources[i]); err != nil {
-			return fmt.Errorf("cannot mount %s: %w", m, err)
+	for i, instruction := range mounts {
+		if err := m.performSingle(instruction, sources[i]); err != nil {
+			return fmt.Errorf("cannot mount %s: %w", instruction, err)
 		}
 	}
 	return nil
 }
 
-func performMount(m Mount, source *os.File) error {
-	if m.SkipMissing {
-		err := mountAt(m, source, m.Target)
+func (m *mounter) performSingle(instruction Mount, source *os.File) error {
+	switch {
+	case instruction.Link:
+		return createLink(instruction.Source, instruction.Target)
+	case instruction.Deny:
+		return deny(instruction.Target, m.denied)
+	case instruction.SkipMissing:
+		err := mountAt(instruction, source, instruction.Target)
 		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
 			return nil
 		}
 		return err
 	}
 	directory := true
-	if m.isBind() {
+	if instruction.isBind() {
 		info, err := source.Stat()
 		if err != nil {
 			return err
 		}
 		directory = info.IsDir()
 	}
-	if err := createTarget(m.Target, directory); err != nil {
+	target, err := createTarget(instruction.Target, directory)
+	if err != nil {
 		return err
 	}
-	return mountAt(m, source, m.Target)
+	defer target.Close()
+	err = mountAt(instruction, source, descriptorPath(target))
+	switch {
+	case errors.Is(err, unix.ENODEV):
+		return fmt.Errorf("the kernel does not support this type of file system: %w", unix.ENODEV)
+	case err != nil:
+		return errors.Unwrap(err) // The caller knows the path.
+	}
+	return nil
 }
 
 // mountAt calls mount for a target that exists.
@@ -168,22 +234,40 @@ func mountAt(m Mount, source *os.File, target string) error {
 	return mount(name, target, m.Type, m.Flags, options)
 }
 
-// createTarget creates a directory or an empty file on which something can be mounted, if nothing exists there.
-func createTarget(path string, directory bool) error {
-	if directory {
-		return os.MkdirAll(path, createdMode)
+// createDenied creates a file that nobody can read or change, not even its owner. For this, it mounts a file system at the
+// given directory, which has to remain until the file has been mounted elsewhere.
+func createDenied(directory string) (*os.File, error) {
+	if err := mount("tmpfs", directory, "tmpfs", systemMountFlags, "mode=0700"); err != nil {
+		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), createdMode); err != nil {
-		return err
+	path := filepath.Join(directory, "denied")
+	if err := os.WriteFile(path, nil, 0); err != nil {
+		return nil, err
 	}
-	if _, err := os.Stat(path); err == nil {
-		return nil // It may be a file that cannot be opened, such as a socket.
+	if err := mount("", directory, "", unix.MS_REMOUNT|unix.MS_RDONLY|systemMountFlags, ""); err != nil {
+		return nil, err
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDONLY, 0o644)
+	return openPath(path)
+}
+
+// deny covers a file or directory, if it exists. Programs that run as root can open the replacement, but it is empty.
+func deny(path string, replacement *os.File) error {
+	target, err := openTarget(path, nil)
+	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	return file.Close()
+	defer target.Close()
+	info, err := target.Stat()
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return mount("tmpfs", descriptorPath(target), "tmpfs", systemMountFlags|unix.MS_RDONLY, "mode=0000")
+	}
+	return mount(descriptorPath(replacement), descriptorPath(target), "", unix.MS_BIND, "")
 }
 
 // replaceRoot replaces the root directory of all processes in the mount namespace. The new one contains /proc. The old
@@ -230,16 +314,20 @@ func replaceRoot(m Mount, source *os.File) (detach func() error, err error) {
 }
 
 // separate replaces a directory, see [Namespace.Separate].
-func separate(directory string, without []string) (err error) {
-	original, err := openPath(directory)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+func separate(directory string, without []string) error {
+	err := mirror(directory, createdMode, func(entry fs.DirEntry) bool {
+		return !entry.Type().IsRegular() && !slices.Contains(without, entry.Name())
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("cannot separate %s from that of the host: %w", directory, err)
 	}
-	defer func() {
-		if err != nil {
-			err = fmt.Errorf("cannot separate %s from that of the host: %w", directory, err)
-		}
-	}()
+	return nil
+}
+
+// mirror covers a directory with a new one that contains the same entries, or only some of them. What programs create in it
+// is not visible for the host.
+func mirror(directory string, mode fs.FileMode, include func(fs.DirEntry) bool) error {
+	original, err := openPath(directory)
 	if err != nil {
 		return err
 	}
@@ -248,12 +336,12 @@ func separate(directory string, without []string) (err error) {
 	if err != nil {
 		return err
 	}
-	options := "mode=" + strconv.FormatInt(createdMode, 8)
+	options := "mode=" + strconv.FormatInt(int64(mode.Perm()), 8)
 	if err := mount("tmpfs", directory, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, options); err != nil {
 		return err
 	}
 	for _, entry := range entries {
-		if entry.Type().IsRegular() || slices.Contains(without, entry.Name()) {
+		if !include(entry) {
 			continue
 		}
 		target := filepath.Join(directory, entry.Name())
@@ -269,18 +357,20 @@ func separate(directory string, without []string) (err error) {
 }
 
 // adopt makes a file of the given type appear at a second place. A symbolic link leads to the same path there.
-func adopt(source, target string, kind fs.FileMode) error {
+func adopt(source, path string, kind fs.FileMode) error {
 	if kind&fs.ModeSymlink != 0 {
 		destination, err := os.Readlink(source)
 		if err != nil {
 			return err
 		}
-		return os.Symlink(destination, target)
+		return os.Symlink(destination, path)
 	}
-	if err := createTarget(target, kind.IsDir()); err != nil {
+	target, err := createTarget(path, kind.IsDir())
+	if err != nil {
 		return err
 	}
-	return mount(source, target, "", unix.MS_BIND|unix.MS_REC, "")
+	defer target.Close()
+	return mount(source, descriptorPath(target), "", unix.MS_BIND|unix.MS_REC, "")
 }
 
 // mountProc mounts /proc for the current PID namespace.
@@ -289,56 +379,6 @@ func mountProc() error {
 		return err
 	}
 	return mount("proc", "/proc", "proc", systemMountFlags, "")
-}
-
-// mountEtc makes changes to /etc go to another directory, which must contain two empty ones for this purpose.
-func mountEtc(directory string, userNamespace bool) error {
-	options := "index=off,lowerdir=" + etcDirectory +
-		",upperdir=" + escapeOverlayPath(filepath.Join(directory, upperName)) +
-		",workdir=" + escapeOverlayPath(filepath.Join(directory, workName))
-	if userNamespace {
-		// The kernel stores information in extended attributes, for example that a directory has been replaced. In a user
-		// namespace, it can use only those of the user.
-		err := mount("overlay", etcDirectory, "overlay", 0, "userxattr,"+options)
-		if !errors.Is(err, unix.EINVAL) {
-			return err
-		}
-		// Some distributions allowed overlays in user namespaces before Linux 5.11 introduced the option.
-	}
-	return mount("overlay", etcDirectory, "overlay", 0, options)
-}
-
-// escapeOverlayPath escapes the characters that have a special meaning in the options of an overlay.
-func escapeOverlayPath(path string) string {
-	return strings.NewReplacer(`\`, `\\`, `,`, `\,`).Replace(path)
-}
-
-// replaceFile replaces a file or a symbolic link. Programs see either the old or the new content. A symbolic link is not
-// followed, because it could lead to a file of the host.
-func replaceFile(path string, version File) (err error) {
-	defer func() {
-		if err != nil {
-			err = fmt.Errorf("cannot replace %s: %w", path, err)
-		}
-	}()
-	if err := os.MkdirAll(filepath.Dir(path), createdMode); err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".pallium-*")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			os.Remove(file.Name())
-		}
-	}()
-	_, err = file.Write(version.Content) // Until now, only the owner has access.
-	err = errors.Join(err, file.Chmod(version.Mode), file.Close())
-	if err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), path)
 }
 
 func mount(source, target, fileSystem string, flags uintptr, options string) error {
