@@ -132,6 +132,12 @@
     "user": "root"
   },
   {
+    "name": "ppp",
+    "description": "Hops with a PPPoE connection, which require root privileges",
+    "tests": "^TestPPP$",
+    "user": "root"
+  },
+  {
     "name": "bridge",
     "description": "Bridge, policy routing and DHCP. Some tests route all traffic of the virtual machine",
     "tests": "^TestBridge$",

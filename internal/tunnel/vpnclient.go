@@ -41,6 +41,7 @@ func (c Config) externalTunnel(name string, reach network.Reach) (*Tunnel, error
 	if err != nil {
 		return nil, err
 	}
+	defer device.Close()
 	return &Tunnel{Device: name, MTU: device.MTU, Reach: reach}, nil
 }
 

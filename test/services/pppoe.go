@@ -2,8 +2,11 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
+	"os/exec"
+	"strconv"
 	"strings"
 )
 
@@ -38,6 +41,8 @@ type PPPoEServer struct {
 	Network netip.Prefix `json:"network"`
 	// DNS is the DNS server that the clients are told to use.
 	DNS netip.Addr `json:"dns"`
+
+	options string // path of the file with the options for all connections
 }
 
 func newPPPoEServer() *PPPoEServer {
@@ -48,7 +53,8 @@ func newPPPoEServer() *PPPoEServer {
 }
 
 func (s *PPPoEServer) start(ctx context.Context, l *Lab) error {
-	options, err := l.writeFile("pppoe/options", strings.Join([]string{
+	var err error
+	s.options, err = l.writeFile("pppoe/options", strings.Join([]string{
 		"require-chap",
 		"ms-dns " + s.DNS.String(),
 		"lcp-echo-interval 5",
@@ -62,10 +68,13 @@ func (s *PPPoEServer) start(ctx context.Context, l *Lab) error {
 	if err := s.writePassword(l.router); err != nil {
 		return err
 	}
-	daemon, err := l.startDaemon(l.router, "pppoe", "pppoe-server",
+	daemon, err := l.startDaemon(l.router, "pppoe",
+		// The PID files of its connections have the same names as those of the clients, which are other computers in reality.
+		"unshare", "--mount", "sh", "-c", `mount -t tmpfs tmpfs /run && exec "$@"`, "sh",
+		"pppoe-server",
 		"-F", // in the foreground
 		"-k", // with the PPPoE implementation of the kernel
-		"-I", dslNetwork.bridge, "-C", "lab", "-N", pppoeSessions, "-O", options,
+		"-I", dslNetwork.bridge, "-C", "lab", "-N", pppoeSessions, "-O", s.options,
 		"-L", pppoeServerAddress.String(), "-R", pppoeServerAddress.Next().String())
 	if err != nil {
 		return err
@@ -77,6 +86,27 @@ func (s *PPPoEServer) start(ctx context.Context, l *Lab) error {
 		_, err := l.Client.run(ctx, "", "pppoe-discovery", "-I", s.Interface, "-a", "1", "-t", "1") // one attempt
 		return err
 	})
+}
+
+// Connections returns the IDs of the server's processes, one for each connection. Such a process ends some time after its
+// connection.
+func (s *PPPoEServer) Connections() ([]int, error) {
+	out, err := exec.Command("pgrep", "-f", "^pppd plugin .* file "+s.options+" ").Output()
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return nil, nil // There is no such process.
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cannot find the connections of the PPPoE server: %w", err)
+	}
+	var connections []int
+	for field := range strings.FieldsSeq(string(out)) {
+		id, err := strconv.Atoi(field)
+		if err != nil {
+			return nil, err
+		}
+		connections = append(connections, id)
+	}
+	return connections, nil
 }
 
 // writePassword writes a file that the server and the clients have in common.

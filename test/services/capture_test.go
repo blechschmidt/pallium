@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +95,21 @@ func TestFindLeaks(t *testing.T) {
 	} {
 		if err := findLeaks(test.packets, []netip.Addr{hop, another}, 1); (err != nil) != test.want {
 			t.Errorf("%s of two addresses: got the error %v", name, err)
+		}
+	}
+
+	inside := sent(resolver, 53)
+	inside.PPP = true
+	for name, test := range map[string]struct {
+		packets []Packet
+		want    string
+	}{
+		"only":    {append(slices.Clone(local), inside, inside), ""},
+		"none":    {local, "the client has not used any PPPoE connection"},
+		"outside": {[]Packet{inside, sent(hop, 1080)}, "> " + hop.String() + ":1080"},
+	} {
+		if err := findPPPoELeaks(test.packets); (err != nil) != (test.want != "") || err != nil && !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s in a PPPoE connection: got the error %v, want %q", name, err, test.want)
 		}
 	}
 }

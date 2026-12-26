@@ -4,8 +4,8 @@ import (
 	"errors"
 
 	"github.com/blechschmidt/pallium/internal/config"
+	"github.com/blechschmidt/pallium/internal/hops"
 	"github.com/blechschmidt/pallium/internal/jsonconf"
-	"github.com/blechschmidt/pallium/internal/tunnel"
 )
 
 // checkSupport returns an error for every setting that a session cannot fulfill. If pallium ignored one, the session
@@ -21,9 +21,15 @@ func checkSupport(c config.Config, root bool) error {
 
 	network := at.Property("network")
 	for i, hop := range c.Network.Chain {
+		if _, ok := hop.(*hops.PPP); !ok {
+			continue
+		}
 		at := network.Property("chain").Element(i)
-		if !tunnel.Supports(hop) {
-			errs = append(errs, at.Errorf("the hop type %q is not supported yet", hop.Type()))
+		if !root {
+			errs = append(errs, at.Errorf("a PPP hop requires root privileges"))
+		}
+		if i > 0 {
+			errs = append(errs, at.Errorf("a PPP hop must be the first hop of a chain"))
 		}
 	}
 	if c.Network.Bridge != nil && !root {

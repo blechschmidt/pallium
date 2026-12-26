@@ -82,11 +82,7 @@ func (l Link) outerRules(filter Filter) error {
 
 // create creates the pair of interfaces.
 func (l Link) create() error {
-	var namespace *os.File
-	err := l.Outer.Space.Do(func() (err error) {
-		namespace, err = os.Open("/proc/thread-self/ns/net")
-		return err
-	})
+	namespace, err := openNamespace(l.Outer.Space)
 	if err != nil {
 		return err
 	}
@@ -108,6 +104,15 @@ func (l Link) create() error {
 			return nil
 		})
 	})
+}
+
+// openNamespace returns a file that stands for a network namespace in requests to the kernel.
+func openNamespace(space Space) (file *os.File, err error) {
+	err = space.Do(func() (err error) {
+		file, err = os.Open("/proc/thread-self/ns/net")
+		return err
+	})
+	return file, err
 }
 
 // newHardwareAddr returns a random address for a virtual interface.

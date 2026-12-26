@@ -618,6 +618,29 @@ can use it. When pallium closes it, or does not exist any more, `openvpn` ends.
   end of the program. If the file contains any of them, `openvpn` sees a copy in which these lines are comments. The
   numbers of the lines in its messages remain correct.
 
+#### PPP
+
+`pppd` builds a PPPoE connection over an Ethernet interface of the host. Such a connection only needs to exchange frames
+with the server of the provider, so the set gets a macvlan interface: another interface with its own MAC address at the
+same line. The host and its own connection keep theirs.
+
+```
+program ─────┼── next ── ppp0 ═══ eth1 (macvlan) ──┼── eth1 ── modem ── provider
+```
+
+- **Line:** The macvlan interface has the name from the options file, because `pppd` looks for it, even if the profile
+  contains another interface. It is private, so the host cannot reach it, and it neither uses ARP nor IPv6. Otherwise, it
+  would tell others in the network that it exists.
+- **Routes:** The hop does not need the way over the host at all, and `pppd` would refuse to set a default route next to
+  another one. Therefore, pallium removes the routes through `previous`. Without the kill switch, they are moved to a
+  table that is only used if there is no other route.
+- **Options:** Administrators often put `nodefaultroute` into the options file, so that `pppd` does not change the routes
+  of the host. In this case, `pppd` in the set sees a copy that contains the opposite.
+- **State:** `pppd` stores the DNS servers in `/etc/ppp/resolv.conf`, and a database and a PID file with the name of the
+  interface in `/run`. The set has its own version of all these files. As the interface `ppp0` can also exist on the
+  host, the names would be the same.
+- **Start:** pallium waits until there is an interface of the type PPP with a default route, which `pppd` sets last.
+
 #### Scripts
 
 A script does the same with any other client. pallium does not know what happens in it, but only looks at the result.

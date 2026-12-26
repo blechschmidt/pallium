@@ -388,11 +388,13 @@ func TestParseHop(t *testing.T) {
 			},
 		},
 		"ppp": {
-			"defaults": {document: `{"type": "ppp"}`, want: &PPP{Provider: "provider"}},
+			"defaults": {document: `{"type": "ppp"}`, want: &PPP{Provider: "provider", Timeout: time.Minute}},
 			"all properties": {
-				document: `{"type": "ppp", "provider": "isp", "device": "eth0"}`, want: &PPP{Provider: "isp", Device: "eth0"},
+				document: `{"type": "ppp", "provider": "isp", "device": "eth0", "timeout": 1.5}`,
+				want:     &PPP{Provider: "isp", Device: "eth0", Timeout: 1500 * time.Millisecond},
 			},
-			"no device": {document: `{"type": "ppp", "device": null}`, want: &PPP{Provider: "provider"}},
+			"no device":        {document: `{"type": "ppp", "device": null}`, want: &PPP{Provider: "provider", Timeout: time.Minute}},
+			"negative timeout": {document: `{"type": "ppp", "timeout": -1}`, wantErr: "timeout: must be greater than 0"},
 			"provider as path": {
 				document: `{"type": "ppp", "provider": "../isp"}`,
 				wantErr:  "provider: must be the name of a file in /etc/ppp/peers, not a path",

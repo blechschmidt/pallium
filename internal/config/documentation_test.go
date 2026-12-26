@@ -106,6 +106,9 @@ func TestDocumentedProfiles(t *testing.T) {
 				Options: hops.Options{DNS: servers}, Address: netip.MustParseAddrPort("192.0.2.1:1080"), Version: 5,
 			}}
 		},
+		"doc/overview.md: PPP": func(c *Config) {
+			c.Network.Chain = []hops.Hop{&hops.PPP{Provider: "provider", Timeout: 60e9}}
+		},
 		"doc/overview.md: Script": func(c *Config) {
 			c.Network.Chain = []hops.Hop{&hops.Script{
 				Command: []string{"/etc/pallium/scripts/openconnect"}, Interface: "tun0",
@@ -187,6 +190,7 @@ func TestDocumentedProperties(t *testing.T) {
 		"doc/overview.md: SSH":                         `{"chain": [{"type": "ssh", "destination": "a", "?": 0}]}`,
 		"doc/overview.md: Tor":                         `{"chain": [{"type": "tor", "?": 0}]}`,
 		"doc/overview.md: WireGuard":                   `{"chain": [{"type": "wireguard", "config": "a", "?": 0}]}`,
+		"doc/overview.md: PPP":                         `{"chain": [{"type": "ppp", "?": 0}]}`,
 		"doc/overview.md: Network":                     `{"network": {"?": 0}}`,
 		"doc/overview.md: Virtual Users":               `{"sandbox": {"virtuser": {"name": "a", "?": 0}}}`,
 		"doc/overview.md: Bridging":                    `{"network": {"bridge": {"?": 0}}}`,
@@ -252,7 +256,7 @@ func TestOtherExamples(t *testing.T) {
 				"run": {"command": "chromium --user-data-dir=\"$(mktemp -d)\""}
 			}`,
 			change: func(c *Config) {
-				c.Network.Chain = []hops.Hop{&hops.PPP{Provider: "provider", Device: "eth0"}}
+				c.Network.Chain = []hops.Hop{&hops.PPP{Provider: "provider", Device: "eth0", Timeout: 60e9}}
 				c.Run.Command = []string{"/bin/sh", "-c", `chromium --user-data-dir="$(mktemp -d)"`}
 			},
 		},

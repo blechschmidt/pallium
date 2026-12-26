@@ -30,7 +30,7 @@ func linkType(hardware uint16) (uint32, error) {
 	switch hardware {
 	case unix.ARPHRD_ETHER, unix.ARPHRD_LOOPBACK:
 		return linkTypeEthernet, nil
-	case unix.ARPHRD_NONE: // such as a TUN device
+	case unix.ARPHRD_NONE, unix.ARPHRD_PPP: // such as a TUN device
 		return linkTypeIP, nil
 	default:
 		return 0, fmt.Errorf("interfaces of the type %d are not supported", hardware)

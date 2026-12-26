@@ -399,10 +399,10 @@ of the row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| HOP-64 | `ppp`: an additional PPPoE connection ([F62](#findings)) | `pallium/hops/ppp.py:2` | `pallium/hops/ppp.py` | `internal/hops` | `integration.TestPPP/egress` | todo T09 |
-| HOP-65 | `provider` (default `provider`): file in `/etc/ppp/peers` | `pallium/hops/ppp.py:38` | `pallium/hops/ppp.py` | `internal/hops` | `TestParsePPPProvider` | todo T09 |
-| HOP-66 | `device` (default: the device in the provider file) | `pallium/hops/ppp.py:50` | `pallium/hops/ppp.py` | `internal/hops` | `TestParsePPPProvider/device` | todo T09 |
-| HOP-67 | The hop requires root and must be the first one | `pallium/hops/ppp.py:21` | `pallium/hops/ppp.py` | `internal/hops` | `integration.TestPPP/errors` | todo T09 |
+| HOP-64 | `ppp`: an additional PPPoE connection ([F62](#findings)) | `pallium/hops/ppp.py:2` | `pallium/hops/ppp.py` | `internal/tunnel` | `integration.TestPPP/egress`, `integration.TestPPP/dns`, `integration.TestPPP/second_hop`, `integration.TestPPP/existing_connection`, `integration.TestPPP/interruption`, `integration.TestPPP/removal`, `integration.TestPPP/cleanup` | pass |
+| HOP-65 | `provider` (default `provider`): file in `/etc/ppp/peers` | `pallium/hops/ppp.py:38` | `pallium/hops/ppp.py` | `internal/hops`, `internal/tunnel` | `TestParsePPPOptions`, `TestAdaptPPPOptions`, `integration.TestPPP/provider` | pass |
+| HOP-66 | `device` (default: the device in the provider file) | `pallium/hops/ppp.py:50` | `pallium/hops/ppp.py` | `internal/tunnel` | `TestPPPDevice`, `integration.TestPPP/provider`, `integration.TestPPP/errors` | pass |
+| HOP-67 | The hop requires root and must be the first one | `pallium/hops/ppp.py:21` | `pallium/hops/ppp.py` | `internal/session` | `TestCheckSupport`, `integration.TestPPP/errors` | pass |
 
 ### OpenConnect
 
@@ -633,7 +633,7 @@ Where the code of each file goes, and in which step.
 | `pallium/hops/hop.py` | `internal/hops`, `internal/session`, `internal/tunnel` | T03, T08 | Parsing first, then DNS and routes |
 | `pallium/hops/openconnect.py` | `internal/hops` | T03 | Replaced by an error that points to the type `script` |
 | `pallium/hops/openvpn.py` | `internal/hops`, `internal/tunnel` | T09 | Including questions in the terminal, for example for a password |
-| `pallium/hops/ppp.py` | `internal/hops` | T09 |  |
+| `pallium/hops/ppp.py` | `internal/hops`, `internal/tunnel`, `internal/network` | T09 | Waits until the connection is established, and notices when `pppd` ends |
 | `pallium/hops/script.py` | `internal/hops`, `internal/tunnel` | T09 | Waits until the network interface is ready, and accepts numbers as properties |
 | `pallium/hops/socks.py` | `internal/hops`, `internal/tunnel`, `internal/proxy`, `internal/netstack` | T08 | pallium contains the client for proxies. `tun2socks` is optional |
 | `pallium/hops/socksapp.py` | `internal/tunnel` | T08 | What the SSH hop and the Tor hop have in common |

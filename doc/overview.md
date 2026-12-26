@@ -19,6 +19,7 @@ property that specifies the type of hop as a string. Currently, the following ty
     * SSH
 * HTTP (`CONNECT` method)
 * WireGuard
+* PPP, for another connection to your internet provider with PPPoE
 * [Script](#script), for a VPN that pallium does not support itself, such as OpenConnect
 
 ### General properties for hops
@@ -32,7 +33,7 @@ All hops support the following properties:
 
 ### DNS servers
 
-The programs in a session use the DNS servers of the last hop. OpenVPN, WireGuard and Tor provide servers, whereas
+The programs in a session use the DNS servers of the last hop. OpenVPN, WireGuard, Tor and PPP provide servers, whereas
 SOCKS, HTTP and SSH do not. For these, set the property `dns`, because the programs cannot look up any names otherwise:
 
 ```json
@@ -185,6 +186,34 @@ pallium does not execute the commands in a file, such as those in `PostUp`. `Tab
 `DNS` have no effect either. A message says which settings are concerned.
 
 WireGuard does not tell whether a server answers. Therefore, a session also starts if nobody can reach the server.
+
+### PPP
+
+| Name | Value |
+|---|---|
+| **type** | `ppp` |
+| provider | Name of the file in `/etc/ppp/peers` with the options for the connection. The default is `provider`. |
+| device | Name of the network interface to which the modem is connected. By default, it is the one in the file. |
+| timeout | Number of seconds after which the connection must exist. The default is 60. |
+
+If your computer connects to the internet with PPPoE itself, for example through a DSL modem, a session can have a
+connection of its own. Some providers permit several at the same time, and each of them has another IP address. Programs
+in the session then have a different address from those outside:
+
+```json
+{
+  "network": {
+    "chain": [{"type": "ppp"}]
+  }
+}
+```
+
+The hop uses the program `pppd` and its files in `/etc/ppp`. Create them first, for example with `pppoeconf`, so that
+the command `pppd call provider`, or `pon` for short, builds a connection without pallium. If the host is already
+connected, its connection remains as it is.
+
+This hop requires root privileges, and must be the first one of the chain. Programs can only use IPv4. If the connection
+ends, their traffic is blocked. With the option `persist` in the file of the provider, `pppd` then connects again.
 
 ### Script
 

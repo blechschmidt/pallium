@@ -148,6 +148,46 @@ func (e End) RouteFrom(incoming string, networks []netip.Prefix, restricted []Ve
 	})
 }
 
+// YieldRoutes takes the routes to other networks from the inner end. A program can then set the default routes itself. If it
+// saw others, it would possibly leave them alone.
+//
+// If the link is a fallback, it is still used for everything for which there is no other route.
+func (l Link) YieldRoutes(isFallback bool) error {
+	return l.Inner.withLink(func(handle *netlink.Handle, link netlink.Link) error {
+		table, err := unusedTable(handle)
+		if err != nil {
+			return err
+		}
+		for _, version := range Versions() {
+			routes, err := listRoutes(handle, version, unix.RT_TABLE_MAIN)
+			if err != nil {
+				return err
+			}
+			routes = slices.DeleteFunc(routesThrough(routes, link.Attrs().Index), func(route netlink.Route) bool { return route.Gw == nil })
+			for _, route := range routes {
+				if err := handle.RouteDel(&route); err != nil {
+					return fmt.Errorf("cannot remove the route to %s through the interface %s: %w", route.Dst, l.Inner.Name, err)
+				}
+			}
+			if !isFallback || len(routes) == 0 {
+				continue
+			}
+			for _, route := range routes {
+				route.Table = table
+				if err := handle.RouteAdd(&route); err != nil {
+					return fmt.Errorf("cannot keep the route to %s through the interface %s: %w", route.Dst, l.Inner.Name, err)
+				}
+			}
+			rule := netlink.NewRule()
+			rule.Priority, rule.Table = fallback, table
+			if err := addRule(handle, version, rule); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // addUnreachableRoute makes the kernel reject packets for which a table has no other route. Otherwise, it would continue
 // with the next table.
 func addUnreachableRoute(handle *netlink.Handle, version Version, table int) error {

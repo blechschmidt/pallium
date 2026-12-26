@@ -243,6 +243,24 @@ func (c *Capture) CheckLeaksToAny(t testing.TB, allowed ...netip.Addr) {
 	c.checkLeaks(t, allowed, 1)
 }
 
+// CheckPPPoE is like [Capture.CheckLeaks], but the client may only have used PPPoE connections, no matter to whom it has sent
+// packets through them. It is an error if it has not used any.
+func (c *Capture) CheckPPPoE(t testing.TB) {
+	t.Helper()
+	if err := findPPPoELeaks(c.Packets(t)); err != nil {
+		t.Errorf("%v\nThe recording is in %s.", err, filepath.Base(c.path))
+	}
+}
+
+func findPPPoELeaks(packets []Packet) error {
+	others := slices.DeleteFunc(slices.Clone(packets), func(packet Packet) bool { return packet.PPP && packet.Destination.IsValid() })
+	err := findLeaks(others, nil, 0)
+	if len(others) == len(packets) {
+		err = errors.Join(err, errors.New("the client has not used any PPPoE connection"))
+	}
+	return err
+}
+
 func (c *Capture) checkLeaks(t testing.TB, allowed []netip.Addr, required int) {
 	t.Helper()
 	if err := findLeaks(c.Packets(t), allowed, required); err != nil {

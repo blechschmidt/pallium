@@ -738,6 +738,7 @@ func testWrongTypes(t *testing.T) {
 		{`{"chain": [{"type": "script", "path": "a", "variable": %s}]}`, "string number boolean"},
 		{`{"chain": [{"type": "ppp", "provider": %s}]}`, "string"},
 		{`{"chain": [{"type": "ppp", "device": %s}]}`, "null string"},
+		{`{"chain": [{"type": "ppp", "timeout": %s}]}`, "number"},
 	}
 	samples := map[string]string{
 		"null": `null`, "boolean": `true`, "number": `5`, "string": `"text"`, "array": `[]`, "object": `{}`,

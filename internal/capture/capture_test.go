@@ -148,7 +148,9 @@ func TestWithTag(t *testing.T) {
 }
 
 func TestLinkType(t *testing.T) {
-	for hardware, want := range map[uint16]uint32{unix.ARPHRD_ETHER: 1, unix.ARPHRD_LOOPBACK: 1, unix.ARPHRD_NONE: 101} {
+	for hardware, want := range map[uint16]uint32{
+		unix.ARPHRD_ETHER: 1, unix.ARPHRD_LOOPBACK: 1, unix.ARPHRD_NONE: 101, unix.ARPHRD_PPP: 101,
+	} {
 		if got, err := linkType(hardware); err != nil || got != want {
 			t.Errorf("got %d for the type %d (%v), want %d", got, hardware, err, want)
 		}

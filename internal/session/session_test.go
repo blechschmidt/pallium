@@ -67,8 +67,17 @@ func TestCheckSupport(t *testing.T) {
 		"chain": {
 			document: `{"chain": [{"type": "dummy", "dns": ["1.1.1.1", "tcp://1.1.1.1"]}, {"type": "socks", "address": "192.0.2.1"},
 				{"type": "http", "address": "192.0.2.1"}, {"type": "ssh", "destination": "a"}, {"type": "tor"},
-				{"type": "wireguard", "config": "/a"}, {"type": "ppp"}]}`,
-			want: []string{`network.chain[6]: the hop type "ppp" is not supported yet`},
+				{"type": "wireguard", "config": "/a"}, {"type": "openvpn", "config": "/a"}, {"type": "script", "path": "a"}]}`,
+		},
+		"PPP": {document: `{"chain": [{"type": "ppp"}, {"type": "tor"}]}`, root: true},
+		"PPP without root privileges": {
+			document: `{"chain": [{"type": "ppp"}]}`, want: []string{"network.chain[0]: a PPP hop requires root privileges"},
+		},
+		"PPP after another hop": {
+			document: `{"chain": [{"type": "dummy"}, {"type": "ppp"}, {"type": "ppp"}]}`, root: true,
+			want: []string{
+				"network.chain[1]: a PPP hop must be the first hop of a chain", "network.chain[2]: a PPP hop must be the first hop of a chain",
+			},
 		},
 		"port forwarding": {document: `{"network": {"port_forwarding": {"local": ["tcp://127.0.0.1:1:127.0.0.1:2"]}}}`},
 		"sandbox": {

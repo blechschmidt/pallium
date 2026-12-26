@@ -87,17 +87,8 @@ type Tunnel struct {
 	Relays []network.Relay
 }
 
-// Supports says whether Start can run a hop.
-func Supports(hop hops.Hop) bool {
-	switch hop.(type) {
-	case *hops.Dummy, *hops.OpenVPN, *hops.Script, *hops.SOCKS, *hops.HTTP, *hops.SSH, *hops.Tor, *hops.WireGuard:
-		return true
-	}
-	return false
-}
-
 // Programs returns the names of the external programs that hops use. Which ones are necessary depends on the profile.
-func Programs() []string { return []string{openVPN, ssh, tor, tun2socks} }
+func Programs() []string { return []string{openVPN, pppd, ssh, tor, tun2socks} }
 
 // Reserved returns the networks behind the tunnel of a hop in which addresses have a special meaning. No link of the session
 // must use them.
@@ -116,6 +107,8 @@ func Start(ctx context.Context, hop hops.Hop, config Config, pool *network.Pool,
 		return nil, nil
 	case *hops.OpenVPN:
 		return config.startOpenVPN(ctx, hop, cleanup)
+	case *hops.PPP:
+		return config.startPPP(ctx, hop, cleanup)
 	case *hops.Script:
 		return config.startScript(ctx, hop, cleanup)
 	case *hops.SOCKS:
@@ -131,7 +124,7 @@ func Start(ctx context.Context, hop hops.Hop, config Config, pool *network.Pool,
 	case *hops.WireGuard:
 		return config.startWireGuard(ctx, hop)
 	}
-	return nil, fmt.Errorf("the hop type %q is not supported yet", hop.Type())
+	return nil, fmt.Errorf("the hop type %q does not have an implementation", hop.Type())
 }
 
 // warnAboutLoopback tells the user if the address of a proxy does not mean the host, but the namespaces of the hop.
