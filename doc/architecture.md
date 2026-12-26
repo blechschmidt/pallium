@@ -595,6 +595,12 @@ program ─────┼── next ── tun0 ═══ openvpn ── previ
 - **DNS servers of the host:** Many VPN clients start scripts that change the DNS servers of the system. The file
   `/etc/resolv.conf` only belongs to the set, but some of these scripts use a service of the host over D-Bus, or the
   program `resolvconf`. Neither is available in the set.
+- **State:** Clients store PID files and their state in `/run`, for example the previous DNS servers. Without root
+  privileges, they could not do so, and with them, sessions would disturb each other and the same programs on the host.
+  Therefore, the set has its own `/run`. The directories and sockets of the host are still at their places there, because
+  a client can need one of its services, for example to read a smart card.
+
+#### OpenVPN
 
 pallium controls `openvpn` through its management interface. This is a Unix socket in a directory that only exists in the
 set, and that only root can access. `openvpn` connects to pallium, which only accepts this one connection, so nobody else
@@ -611,6 +617,26 @@ can use it. When pallium closes it, or does not exist any more, `openvpn` ends.
 - **Configuration file:** Some options do not work in a session, for example `daemon`, because pallium would not notice the
   end of the program. If the file contains any of them, `openvpn` sees a copy in which these lines are comments. The
   numbers of the lines in its messages remain correct.
+
+#### Scripts
+
+A script does the same with any other client. pallium does not know what happens in it, but only looks at the result.
+
+- **Input:** The script gets the standard input of the front end, so that it can ask for a password like any other
+  program. The file goes to the supervisor together with the configuration. A new pseudoterminal would not work: it has to
+  be closed after the setup, and the kernel then ends the programs that the script has left in the background. The front
+  end restores the mode of the terminal if the script does not do so, for example after Ctrl+C. As a background job, the
+  script gets no input.
+- **Stopping:** The script is not in the session of processes to which the terminal belongs, so Ctrl+Z only stops the
+  front end. As the script would then take away what the user types into the shell, the supervisor checks regularly
+  whether the front end has been stopped, and stops and continues the script as well.
+- **End of the setup:** Programs in the background may still have to set up the network interface when the script has
+  ended. As long as there are any, pallium waits until the interface has an address and routes, and until they do not
+  change any more. Otherwise, it only looks once.
+- **DNS:** The next set gets the content of `/etc/resolv.conf` at this time, including search domains and options. Only
+  the servers that it cannot reach are missing, such as those with a loopback address.
+- **Failure:** The kernel reports when the network interface disappears. If there is no new one with the same name after
+  five seconds, the user gets a message. The kill switch works in the meantime, too.
 
 ### Programs that are a proxy
 
@@ -857,6 +883,7 @@ ssh ── pallium-askpass ── supervisor ── front end ── terminal
 - The answer is not written to any file, argument or variable.
 
 The questions of `openvpn` arrive through its management interface instead. The rest of the way is the same.
+[Scripts](#scripts) read the answers from the terminal themselves.
 
 If there is no terminal, or if the user forces `ssh` to use another program with `SSH_ASKPASS_REQUIRE`, pallium does not
 interfere. If the hop runs `ssh` as a user who is not permitted to execute pallium, questions are not possible, and
@@ -975,7 +1002,7 @@ directory that contains no other program.
 
 There are only three reasons to start another program:
 
-- The user wants to run it in a session.
+- The user wants to run it in a session, or their profile contains it as a script.
 - A profile asks for `slirpnetstack` or `slirp4netns` with the property `slirp_backend`, or for `tun2socks` with
   `tun2socks_path`.
 - It is an application that no Go library can replace, such as OpenVPN. There are Go libraries for SSH, but they know

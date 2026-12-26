@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -375,6 +376,7 @@ func TestMounts(t *testing.T) {
 			t.Errorf("got the error %v for an unknown file system", err)
 		}
 	})
+	t.Run("separate", func(t *testing.T) { testSeparateDirectory(t) })
 	t.Run("missing source", func(t *testing.T) {
 		set, err := netns.Create(t.Context(), netns.Config{
 			UserNamespace: !privileged(), Mounts: []netns.Mount{{Source: "/nonexistent", Target: "/mnt"}},
@@ -395,6 +397,41 @@ func TestMounts(t *testing.T) {
 		t.Errorf("/mnt of the system contains %v (%v)", entries, err)
 	}
 	checkFile(t, runtime+"/session/shared", "shared")
+}
+
+// testSeparateDirectory gives a set of namespaces its own version of a directory with all kinds of files.
+func testSeparateDirectory(t *testing.T) {
+	directory := t.TempDir()
+	writeFile(t, directory+"/program.pid", "1")
+	writeFile(t, directory+"/service/file", "content")
+	writeFile(t, directory+"/hidden/file", "content")
+	listener, err := net.Listen("unix", directory+"/socket")
+	err = errors.Join(err, unix.Mkfifo(directory+"/fifo", 0o600), os.Symlink("service/file", directory+"/link"),
+		os.Symlink("nowhere", directory+"/broken-link"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go http.Serve(listener, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "answer") }))
+	set := createSet(t, netns.Config{Mounts: []netns.Mount{{Target: directory + "/covered", Type: "tmpfs"}}})
+	shell(t, set.Start, "echo inside > "+directory+"/covered/file")
+	if err := set.Separate(t.Context(), directory, "hidden", "missing"); err != nil {
+		t.Fatal(err)
+	}
+	expectOutput(t, set.Start, "cd "+directory+"; ls -A; stat --format %a .; readlink broken-link; cat link covered/file; stat --format %F fifo",
+		"broken-link\ncovered\nfifo\nlink\nservice\nsocket\n755\nnowhere\ncontentinside\nfifo")
+	expectOutput(t, set.Start, "curl -sS --unix-socket "+directory+"/socket http://service", "answer")
+	shell(t, set.Start, "cd "+directory+"; echo changed > service/file; echo 2 > program.pid; mkdir hidden; touch hidden/new new")
+	checkFile(t, directory+"/service/file", "changed\n")
+	checkFile(t, directory+"/program.pid", "1")
+	for _, name := range []string{"new", "hidden/new"} {
+		if _, err := os.Lstat(directory + "/" + name); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s is visible outside: %v", name, err)
+		}
+	}
+	if err := set.Separate(t.Context(), directory+"/missing"); err != nil {
+		t.Errorf("got the error %v for a directory that does not exist", err)
+	}
 }
 
 // TestRootMount replaces the whole root directory.

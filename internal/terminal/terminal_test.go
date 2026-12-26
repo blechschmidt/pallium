@@ -126,3 +126,49 @@ func TestMakeRaw(t *testing.T) {
 		t.Errorf("got the mode %+v, want the previous one %+v", after, before)
 	}
 }
+
+func TestKeepMode(t *testing.T) {
+	controller, terminal := open(t, Size{})
+	expectInput := func(want string) {
+		t.Helper()
+		buffer := make([]byte, 100)
+		if n, err := terminal.Read(buffer); err != nil || string(buffer[:n]) != want {
+			t.Errorf("got the input %q (%v), want %q", buffer[:n], err, want)
+		}
+	}
+	// enter waits for the echo, because the text arrives at the terminal some time after the end of write.
+	enter := func(text, echo string) {
+		t.Helper()
+		write(t, controller, text)
+		read(t, controller, echo)
+	}
+	before := getMode(t, terminal)
+	restore := KeepMode(terminal)
+	enter("for the next program\r", "for the next program\r\n")
+	if err := restore(); err != nil {
+		t.Error(err)
+	}
+	expectInput("for the next program\n")
+
+	if _, err := changeMode(terminal, unix.TCSETS, func(mode *unix.Termios) { mode.Lflag &^= unix.ICANON }); err != nil {
+		t.Fatal(err)
+	}
+	enter("a part of a passw", "a part of a passw")
+	if err := restore(); err != nil {
+		t.Error(err)
+	}
+	if after := getMode(t, terminal); after != before {
+		t.Errorf("got the mode %+v, want the previous one %+v", after, before)
+	}
+	enter("next line\r", "next line\r\n")
+	expectInput("next line\n")
+
+	file, err := os.Open("/dev/null")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := KeepMode(file)(); err != nil {
+		t.Errorf("got the error %v for a file that is not a terminal", err)
+	}
+}

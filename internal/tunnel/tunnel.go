@@ -48,6 +48,8 @@ type Config struct {
 	TrustedFiles []File
 	// Ask asks the user a question of a program. It is nil if this is not possible.
 	Ask supervisor.Asker
+	// Input is the standard input for scripts. It can be nil.
+	Input *os.File
 }
 
 // Uplink describes how the programs of a hop reach servers, either through the previous hop or through the host.
@@ -76,6 +78,8 @@ type Tunnel struct {
 	NoUDP bool
 	// DNS contains the servers that the next hop uses by default.
 	DNS []netip.Addr
+	// ResolvConf is a file /etc/resolv.conf with further settings for the next hop, such as search domains. It can be nil.
+	ResolvConf []byte
 	// Resolver takes the place of these servers if it is valid. Only the programs of the hop can reach it, so there has to be
 	// a relay. As the hop does not support UDP, it should also answer the queries that programs send to other servers.
 	Resolver netip.AddrPort
@@ -86,7 +90,7 @@ type Tunnel struct {
 // Supports says whether Start can run a hop.
 func Supports(hop hops.Hop) bool {
 	switch hop.(type) {
-	case *hops.Dummy, *hops.OpenVPN, *hops.SOCKS, *hops.HTTP, *hops.SSH, *hops.Tor, *hops.WireGuard:
+	case *hops.Dummy, *hops.OpenVPN, *hops.Script, *hops.SOCKS, *hops.HTTP, *hops.SSH, *hops.Tor, *hops.WireGuard:
 		return true
 	}
 	return false
@@ -112,6 +116,8 @@ func Start(ctx context.Context, hop hops.Hop, config Config, pool *network.Pool,
 		return nil, nil
 	case *hops.OpenVPN:
 		return config.startOpenVPN(ctx, hop, cleanup)
+	case *hops.Script:
+		return config.startScript(ctx, hop, cleanup)
 	case *hops.SOCKS:
 		config.warnAboutLoopback(hop.Address.Addr())
 		return config.startProxy(ctx, socksServer(hop), hop.Tun2socks, pool, cleanup)

@@ -6,15 +6,49 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/blechschmidt/pallium/test/services"
 )
 
 // TestExamples checks the examples in doc/examples.md.
 func TestExamples(t *testing.T) {
-	c := newPalliumClient(t)
+	c := newPalliumClient(t, services.OpenConnect)
 	t.Run("wireshark", func(t *testing.T) { c.forEachUser(t, testWireshark) })
+	t.Run("openconnect", func(t *testing.T) { c.forEachUser(t, testOpenConnect) })
+}
+
+// testOpenConnect uses the profile in the comment of the script for openconnect. Only the server and the username are
+// those of the service lab.
+func testOpenConnect(t *testing.T, c palliumClient) {
+	server := c.lab.OpenConnect
+	path := documentedScript(t)
+	_, rest, _ := strings.Cut(readFile(t, path), "could look as follows:\n#\n")
+	comment, _, _ := strings.Cut(rest, "\n#\n# Items are passed")
+	profile := regexp.MustCompile(`(?m)^# ?`).ReplaceAllString(comment, "")
+	for documented, own := range map[string]string{"server.example.com": server.Name, "john.doe": server.Username} {
+		if strings.Count(profile, documented) != 1 {
+			t.Fatalf("the documentation does not contain %s:\n%s", documented, profile)
+		}
+		profile = strings.ReplaceAll(profile, documented, own)
+	}
+
+	c.shell(t, "mkdir -p /etc/pallium/scripts; cp "+path+" /etc/pallium/scripts; chmod 755 /etc/pallium/scripts/openconnect")
+	defer c.shell(t, "rm -r /etc/pallium/scripts")
+
+	// The user enters the password. The messages of openconnect are on standard error.
+	cmd := c.command("exec", "--one-shot", c.writeOwn(t, "profile.json", profile),
+		"curl", "-sS", "--max-time", "60", "http://"+public4, "http://["+public6+"]")
+	got := runCommand(t, cmd, server.Password+"\n")
+	if want := server.IPv4.String() + server.IPv6.String(); got.status != 0 || got.stdout != want {
+		t.Errorf("got %+v, want the output %q", got, want)
+	}
+	if !strings.Contains(got.stderr, "Password:") {
+		t.Errorf("the user has not seen the question for the password: %q", got.stderr)
+	}
 }
 
 // testWireshark records the packets of a program. A script stands for Wireshark and copies them.

@@ -55,6 +55,8 @@ type ended struct {
 type Session struct {
 	// Cleanup runs after the function of the session has returned.
 	sysutil.Cleanup
+	// Input is the standard input for the programs of the setup, see [Dialog]. Ready closes it. It can be nil.
+	Input   *os.File
 	conn    *ipc.Conn
 	answers chan answer
 
@@ -71,6 +73,9 @@ func (s *Session) Ready(information any) error {
 	s.asking.Lock()
 	defer s.asking.Unlock()
 	s.cannotAsk = true
+	if s.Input != nil {
+		s.Input.Close()
+	}
 	return s.conn.Send(response{Ready: content})
 }
 
@@ -108,8 +113,12 @@ func supervise[Config any](run func(context.Context, Config, *Session) error) er
 	session := &Session{conn: conn, answers: make(chan answer, 1)}
 	err = protect(func() error {
 		var r request
-		if _, err := conn.Receive(&r, 0); err != nil {
+		files, err := conn.Receive(&r, 1)
+		if err != nil {
 			return err
+		}
+		if len(files) > 0 {
+			session.Input = files[0]
 		}
 		var config Config
 		if err := json.Unmarshal(r.Config, &config); err != nil {
@@ -164,6 +173,14 @@ type Supervisor struct {
 	cleanupErr error
 }
 
+// Dialog is how the setup of a session can communicate with the user. The zero value means that it cannot.
+type Dialog struct {
+	// Ask answers the questions of the setup. It is not called any more after Start. If it is nil, all questions fail.
+	Ask Asker
+	// Input is the standard input for the programs of the setup. If it is nil, they do not get any.
+	Input *os.File
+}
+
 // Start starts a supervisor and waits until its session is ready. The role is the first argument of Register. The
 // configuration is converted to JSON for the supervisor, and the information of the session is stored in the last
 // argument, which has to be a pointer.
@@ -174,15 +191,12 @@ type Supervisor struct {
 // If the setup fails or the context is cancelled, Start waits until the supervisor has cleaned up. The error is that of
 // the context only if nothing is left. After Start, the context has no effect. If the current process ends in any way, the
 // session ends as well.
-//
-// The last function answers the questions of the setup. It is not called any more after Start. If it is nil, all questions
-// fail.
-func Start(ctx context.Context, role string, config, information any, ask Asker) (*Supervisor, error) {
+func Start(ctx context.Context, role string, config, information any, dialog Dialog) (*Supervisor, error) {
 	attributes := &syscall.SysProcAttr{}
 	if !security.IsRoot() {
 		sysutil.MapUser(attributes, security.User{}, security.User{UID: os.Getuid(), GID: os.Getgid()})
 	}
-	s, err := start(role, config, attributes, ask)
+	s, err := start(role, config, attributes, dialog)
 	if err != nil {
 		return nil, fmt.Errorf("cannot start the supervisor of the session: %w", err)
 	}
@@ -192,7 +206,7 @@ func Start(ctx context.Context, role string, config, information any, ask Asker)
 	return s, nil
 }
 
-func start(role string, config any, attributes *syscall.SysProcAttr, ask Asker) (*Supervisor, error) {
+func start(role string, config any, attributes *syscall.SysProcAttr, dialog Dialog) (*Supervisor, error) {
 	content, err := json.Marshal(config)
 	if err != nil {
 		return nil, err
@@ -212,10 +226,14 @@ func start(role string, config any, attributes *syscall.SysProcAttr, ask Asker) 
 		return nil, sysutil.ExplainStartError(cmd, err)
 	}
 	s := &Supervisor{
-		cmd: cmd, conn: conn, ask: ask,
+		cmd: cmd, conn: conn, ask: dialog.Ask,
 		questions: make(chan Question, 1), ready: make(chan json.RawMessage, 1), done: make(chan struct{}),
 	}
-	sendErr := conn.Send(request{Config: content})
+	var files []*os.File
+	if dialog.Input != nil {
+		files = append(files, dialog.Input)
+	}
+	sendErr := conn.Send(request{Config: content}, files...)
 	go s.receive()
 	if sendErr != nil {
 		return nil, errors.Join(sendErr, s.Stop(stopTimeout))

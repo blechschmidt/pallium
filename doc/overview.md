@@ -19,6 +19,7 @@ property that specifies the type of hop as a string. Currently, the following ty
     * SSH
 * HTTP (`CONNECT` method)
 * WireGuard
+* [Script](#script), for a VPN that pallium does not support itself, such as OpenConnect
 
 ### General properties for hops
 
@@ -184,6 +185,50 @@ pallium does not execute the commands in a file, such as those in `PostUp`. `Tab
 `DNS` have no effect either. A message says which settings are concerned.
 
 WireGuard does not tell whether a server answers. Therefore, a session also starts if nobody can reach the server.
+
+### Script
+
+| Name | Value |
+|---|---|
+| **type** | `script` |
+| **path** | Path of a program, or an array with a program and its arguments. |
+| interface | Name of the network interface that the program sets up. The default is `tun0`. |
+
+With this hop, you can use a VPN that pallium does not support itself. The program creates the network interface of the
+tunnel and sets its addresses and routes. This only concerns the network of the hop, not that of the host. The program is
+root there, even if you start pallium without root privileges.
+
+The program gets all other properties of the hop in environment variables. Their names begin with `PALLIUM_SCRIPT_`, and
+the name of the property follows in upper case. `PALLIUM_SCRIPT_INTERFACE` always contains the name of the network
+interface. For example, the script [extra/scripts/openconnect](/extra/scripts/openconnect) starts the client
+`openconnect`, which supports Cisco AnyConnect and other protocols, with `$PALLIUM_SCRIPT_DESTINATION` and
+`$PALLIUM_SCRIPT_USERNAME`:
+
+```json
+{
+  "network": {
+    "chain": [{
+      "type": "script",
+      "path": "/etc/pallium/scripts/openconnect",
+      "destination": "vpn.example.com",
+      "username": "john.doe"
+    }]
+  }
+}
+```
+
+The session starts as soon as the program has ended and the network interface is ready. If the exit status is not 0, the
+session does not start. The program can leave others running in the background, as `openconnect -b` does. They end with
+the session.
+
+* **Input:** The program can ask you something in the terminal, such as the password in this example. You do not see the
+  question if the hop is `quiet`.
+* **DNS:** The next hop and the programs of the session use the servers and search domains that are in
+  `/etc/resolv.conf` at the end of the program. If it does not change the file, these are the servers of the previous
+  hop. The file of the host remains as it is.
+* **Routes:** If the network interface does not lead to the internet, see [Kill switch](#kill-switch).
+* **Files:** Changes in `/etc` and `/run` are only visible in the hop. All other files are those of the host. In `/run`,
+  the program finds the sockets of services on the host, but not D-Bus.
 
 
 ## Network

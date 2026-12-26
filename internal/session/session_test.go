@@ -278,14 +278,13 @@ func TestEnter(t *testing.T) {
 }
 
 func TestIsLocalServer(t *testing.T) {
-	c := chain{localServer: netip.MustParseAddr("127.0.0.53"), ownServer: []netip.Addr{netip.MustParseAddr("10.112.108.1"), netip.MustParseAddr("fd70::1")}}
-	for address, want := range map[string]bool{"127.0.0.53": true, "10.112.108.1": true, "fd70::1": true, "10.112.108.2": false, "1.1.1.1": false} {
+	c := chain{ownServer: []netip.Addr{netip.MustParseAddr("10.112.108.1"), netip.MustParseAddr("fd70::1")}}
+	for address, want := range map[string]bool{
+		"127.0.0.53": true, "::1": true, "10.112.108.1": true, "fd70::1": true, "10.112.108.2": false, "1.1.1.1": false,
+	} {
 		if got := c.isLocalServer(netip.MustParseAddr(address)); got != want {
 			t.Errorf("got %v for %s", got, address)
 		}
-	}
-	if (&chain{}).isLocalServer(netip.MustParseAddr("127.0.0.53")) {
-		t.Error("got a local server although there is none")
 	}
 }
 

@@ -3,6 +3,7 @@ package netns
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -226,6 +227,60 @@ func replaceRoot(m Mount, source *os.File) (detach func() error, err error) {
 		}
 		return os.Chdir("/")
 	}, nil
+}
+
+// separate replaces a directory, see [Namespace.Separate].
+func separate(directory string, without []string) (err error) {
+	original, err := openPath(directory)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("cannot separate %s from that of the host: %w", directory, err)
+		}
+	}()
+	if err != nil {
+		return err
+	}
+	defer original.Close()
+	entries, err := os.ReadDir(descriptorPath(original))
+	if err != nil {
+		return err
+	}
+	options := "mode=" + strconv.FormatInt(createdMode, 8)
+	if err := mount("tmpfs", directory, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, options); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Type().IsRegular() || slices.Contains(without, entry.Name()) {
+			continue
+		}
+		target := filepath.Join(directory, entry.Name())
+		err := adopt(filepath.Join(descriptorPath(original), entry.Name()), target, entry.Type())
+		if errors.Is(err, fs.ErrNotExist) {
+			err = os.Remove(target) // The original has disappeared in the meantime.
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// adopt makes a file of the given type appear at a second place. A symbolic link leads to the same path there.
+func adopt(source, target string, kind fs.FileMode) error {
+	if kind&fs.ModeSymlink != 0 {
+		destination, err := os.Readlink(source)
+		if err != nil {
+			return err
+		}
+		return os.Symlink(destination, target)
+	}
+	if err := createTarget(target, kind.IsDir()); err != nil {
+		return err
+	}
+	return mount(source, target, "", unix.MS_BIND|unix.MS_REC, "")
 }
 
 // mountProc mounts /proc for the current PID namespace.

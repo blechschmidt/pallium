@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -54,6 +55,8 @@ type chain struct {
 	cleanup *sysutil.Cleanup
 	// ask asks the user a question. It is nil if this is not possible.
 	ask supervisor.Asker
+	// input is the standard input for scripts. It can be nil.
+	input *os.File
 
 	host *network.Host // nil if the session does not change the network of the host
 	pool *network.Pool
@@ -241,7 +244,7 @@ func (c *chain) startHop(ctx context.Context, index int, hop hops.Hop, link netw
 			Link: link, Provided: c.provided, Available: c.available, NoUDP: c.noUDP, DNS: dns.ParseResolvConf(c.resolvConf),
 		},
 		Next: nextName, Versions: c.versions, KillSwitch: killSwitch,
-		Root: c.Root, Quiet: quiet, Programs: c.Programs, User: c.User, TrustedFiles: c.TrustedFiles, Ask: c.ask,
+		Root: c.Root, Quiet: quiet, Programs: c.Programs, User: c.User, TrustedFiles: c.TrustedFiles, Ask: c.ask, Input: c.input,
 	}, c.pool, c.cleanup)
 	if err != nil {
 		return err
@@ -281,6 +284,9 @@ func (c *chain) startHop(ctx context.Context, index int, hop hops.Hop, link netw
 			return nil // The servers of the previous hop still work.
 		}
 		c.setServers(servers)
+		if t.ResolvConf != nil {
+			c.resolvConf = dns.ReplaceServers(t.ResolvConf, servers...)
+		}
 		if len(servers) == 0 {
 			c.withoutServers = index
 		}
@@ -308,10 +314,10 @@ func (c *chain) enter(t *tunnel.Tunnel, bypassed bool) {
 	c.mtu = min(cmp.Or(c.mtu, usualMTU), mtu)
 }
 
-// isLocalServer says whether a DNS server from resolv.conf only answers the previous hop or the host. It cannot be reached
+// isLocalServer says whether a DNS server only answers the hop itself, the previous one or the host. It cannot be reached
 // through a tunnel.
 func (c *chain) isLocalServer(server netip.Addr) bool {
-	return server == c.localServer || slices.Contains(c.ownServer, server)
+	return dns.IsLocal(server) || slices.Contains(c.ownServer, server)
 }
 
 // via describes what the connections of a hop have to use. The result is empty if there is no such requirement.

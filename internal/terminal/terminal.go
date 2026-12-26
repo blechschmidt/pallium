@@ -99,6 +99,27 @@ func MakeRaw(file *os.File) (restore func() error, err error) {
 	})
 }
 
+// KeepMode remembers the mode of a terminal. The returned function restores it if another program has changed it, for example
+// because the program has been interrupted while the user was entering a password. It does nothing if the file is not a
+// terminal, and in the background, where the terminal has the mode of the shell.
+func KeepMode(file *os.File) (restore func() error) {
+	fd := int(file.Fd())
+	original, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+	return func() error {
+		if err != nil || !InForeground(file) {
+			return nil
+		}
+		if mode, err := unix.IoctlGetTermios(fd, unix.TCGETS); err != nil || *mode == *original {
+			return nil // The user can have closed the terminal.
+		}
+		// What the user has already entered was for the program. The shell would show it.
+		if err := unix.IoctlSetTermios(fd, unix.TCSETSF, original); err != nil {
+			return fmt.Errorf("cannot restore the mode of the terminal: %w", err)
+		}
+		return nil
+	}
+}
+
 // changeMode changes the mode of a terminal with one of the requests unix.TCSETS, unix.TCSETSW and unix.TCSETSF, see
 // ioctl_tty(2). The returned function restores the previous mode.
 func changeMode(file *os.File, request uint, change func(*unix.Termios)) (restore func() error, err error) {

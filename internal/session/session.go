@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/blechschmidt/pallium/internal/config"
@@ -48,6 +49,9 @@ type Options struct {
 	// returns the answer. This happens only during the start, and the context ends if nobody needs the answer any more. If it
 	// is nil, there is nobody whom the programs could ask.
 	Ask func(ctx context.Context, question Question) (string, error)
+	// Input is the standard input for the scripts of the profile, which can ask for a password, for example. If it is nil,
+	// they do not get any. If it is a terminal, a script that has been interrupted can leave it in another mode.
+	Input *os.File
 }
 
 // Question is a question for the user.
@@ -88,8 +92,12 @@ func Start(ctx context.Context, dirs config.Dirs, profile *config.Profile, optio
 	if p.Quiet = options.Quiet || profile.Config.Run.Quiet; p.Quiet {
 		p.LogLevel = max(p.LogLevel, slog.LevelWarn)
 	}
+	dialog := supervisor.Dialog{Ask: options.Ask}
+	if slices.ContainsFunc(profile.Config.Network.Chain, tunnel.ReadsInput) {
+		dialog.Input = options.Input
+	}
 	var info information
-	s, err := supervisor.Start(ctx, supervisorRole, p, &info, options.Ask)
+	s, err := supervisor.Start(ctx, supervisorRole, p, &info, dialog)
 	if err != nil {
 		return nil, identify(err)
 	}

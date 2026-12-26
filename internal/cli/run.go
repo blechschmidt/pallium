@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 	"syscall"
@@ -121,8 +122,16 @@ func (p *process) startSession(profile *config.Profile, options session.Options)
 			return terminal.Ask(ctx, question.Text, question.Visible)
 		}
 	}
+	// The input of a background job is for the shell. The kernel would not keep a script from reading it.
+	if !terminal.IsTerminal(os.Stdin) || terminal.InForeground(os.Stdin) {
+		options.Input = os.Stdin
+	}
 	return func(ctx context.Context) (*session.Session, bool, error) {
+		restoreMode := terminal.KeepMode(os.Stdin)
 		s, err := session.Start(ctx, p.dirs, profile, options)
+		if err := restoreMode(); err != nil {
+			slog.Warn("The terminal can behave in an unusual way.", "error", err)
+		}
 		if errors.Is(err, session.ErrAlreadyRunning) {
 			err = fmt.Errorf("%w (--new-session creates another session)", err)
 		}

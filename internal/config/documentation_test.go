@@ -106,6 +106,12 @@ func TestDocumentedProfiles(t *testing.T) {
 				Options: hops.Options{DNS: servers}, Address: netip.MustParseAddrPort("192.0.2.1:1080"), Version: 5,
 			}}
 		},
+		"doc/overview.md: Script": func(c *Config) {
+			c.Network.Chain = []hops.Hop{&hops.Script{
+				Command: []string{"/etc/pallium/scripts/openconnect"}, Interface: "tun0",
+				Variables: map[string]string{"destination": "vpn.example.com", "username": "john.doe"},
+			}}
+		},
 		"doc/overview.md: Port forwarding": func(c *Config) {
 			c.Network.PortForwarding.Local = []LocalForward{{
 				Protocol: "tcp",
@@ -170,8 +176,10 @@ func TestDocumentedProfiles(t *testing.T) {
 
 // TestDocumentedProperties makes sure that every property in the tables of the documentation is known.
 func TestDocumentedProperties(t *testing.T) {
+	const script = "doc/overview.md: Script"
 	// Each document contains the unknown property "?". The warning about it lists all known ones.
 	documents := map[string]string{
+		script: "", // It gets all unknown properties, so there is no warning.
 		"doc/overview.md: General properties for hops": `{"chain": [{"type": "dummy", "?": 0}]}`,
 		"doc/overview.md: OpenVPN":                     `{"chain": [{"type": "openvpn", "config": "a", "?": 0}]}`,
 		"doc/overview.md: SOCKS":                       `{"chain": [{"type": "socks", "address": "192.0.2.1", "?": 0}]}`,
@@ -191,6 +199,15 @@ func TestDocumentedProperties(t *testing.T) {
 			continue
 		}
 		if !ok {
+			continue
+		}
+		if section.name == script {
+			for _, property := range section.properties {
+				// Only the unknown ones can have any type.
+				if _, err := Parse([]byte(`{"chain": [{"type": "script", "path": "a", "` + property + `": 0}]}`)); err == nil {
+					t.Errorf("%s: the property %q is unknown", section.name, property)
+				}
+			}
 			continue
 		}
 		profile, err := Parse([]byte(document))

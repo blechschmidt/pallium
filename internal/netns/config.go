@@ -31,10 +31,11 @@ type (
 	// controlRequest contains exactly one of its fields. If it contains none, a connection is attached to it, through
 	// which a client starts a program. In this case, there is no response.
 	controlRequest struct {
-		Setup  *setupRequest      `json:",omitempty"`
-		Files  map[string][]byte  `json:",omitempty"`
-		Mounts []mountInstruction `json:",omitempty"`
-		Read   ipc.Bytes          `json:",omitempty"` // the path of a file whose content is the answer
+		Setup    *setupRequest      `json:",omitempty"`
+		Files    map[string][]byte  `json:",omitempty"`
+		Mounts   []mountInstruction `json:",omitempty"`
+		Separate *separation        `json:",omitempty"`
+		Read     ipc.Bytes          `json:",omitempty"` // the path of a file whose content is the answer
 	}
 
 	setupRequest struct {
@@ -44,6 +45,12 @@ type (
 		RuntimeDir    ipc.Bytes
 		Hostname      string
 		Mounts        []mountInstruction
+	}
+
+	// separation contains the arguments of Separate.
+	separation struct {
+		Directory ipc.Bytes
+		Without   []string
 	}
 
 	// mountInstruction is a Mount in a format that does not depend on the encoding of paths.

@@ -71,6 +71,9 @@ func TestReplaceServers(t *testing.T) {
 			t.Errorf("got %q for %q, want %q", got, content, want)
 		}
 	}
+	if got := ReplaceServers([]byte("nameserver 127.0.0.53\n")); got == nil || len(got) != 0 {
+		t.Errorf("got %#v without servers, want an empty file", got)
+	}
 }
 
 func TestParseOpenVPNOptions(t *testing.T) {

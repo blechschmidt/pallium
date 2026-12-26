@@ -114,7 +114,7 @@ func runSession(ctx context.Context, end context.CancelCauseFunc, p plan, resour
 
 	c := &chain{
 		plan: p, runtimeDir: runtimeDir, directory: directory, hops: completeChain(hopsOfProfile),
-		end: end, cleanup: &resources.Cleanup,
+		end: end, cleanup: &resources.Cleanup, input: resources.Input,
 	}
 	if p.CanAsk {
 		c.ask = resources.Ask

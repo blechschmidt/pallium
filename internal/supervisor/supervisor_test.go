@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -38,12 +39,17 @@ type testConfig struct {
 	CleanupError bool
 	// Questions are asked at the same time during the setup.
 	Questions []Question
+	// InputSize is the number of bytes that the setup reads from the standard input of the front end.
+	InputSize int
 }
 
 type testInformation struct {
 	PID int
 	// Answers contains the answers to the questions in their order. Errors have the prefix "error: ".
 	Answers []string `json:",omitempty"`
+	// Input is what the setup has read. HasInput says whether there is an input at all.
+	Input    string `json:",omitempty"`
+	HasInput bool   `json:",omitempty"`
 }
 
 func init() {
@@ -74,7 +80,16 @@ func init() {
 			first := askSession(short, session, Question{Text: "First?"})
 			return errors.New(first + ", " + askSession(ctx, session, Question{Text: "Second?"}))
 		}
-		information := testInformation{PID: os.Getpid(), Answers: make([]string, len(config.Questions))}
+		information := testInformation{
+			PID: os.Getpid(), Answers: make([]string, len(config.Questions)), HasInput: session.Input != nil,
+		}
+		if config.InputSize > 0 {
+			input := make([]byte, config.InputSize)
+			if _, err := io.ReadFull(session.Input, input); err != nil {
+				return err
+			}
+			information.Input = string(input)
+		}
 		var questions sync.WaitGroup
 		for i, question := range config.Questions {
 			questions.Go(func() { information.Answers[i] = askSession(ctx, session, question) })
@@ -85,6 +100,11 @@ func init() {
 		}
 		if len(config.Questions) > 0 {
 			return errors.New(askSession(ctx, session, Question{Text: "Too late?"}))
+		}
+		if session.Input != nil {
+			if _, err := session.Input.Stat(); !errors.Is(err, os.ErrClosed) {
+				return fmt.Errorf("the input is still open after the setup: %v", err)
+			}
 		}
 		switch config.Failure {
 		case "early":
@@ -97,7 +117,7 @@ func init() {
 	})
 	// This role plays the front end, so that the test can kill it.
 	reexec.Register("test-front-end", func(args []string) int {
-		s, err := start(testRole, testConfig{Path: args[0], CleanupError: true}, new(syscall.SysProcAttr), nil)
+		s, err := start(testRole, testConfig{Path: args[0], CleanupError: true}, new(syscall.SysProcAttr), Dialog{})
 		if err != nil {
 			fmt.Println(err)
 			return 1
@@ -125,7 +145,12 @@ func startSession(t *testing.T, config testConfig) *Supervisor {
 // startAsking does the same with a function that answers questions.
 func startAsking(t *testing.T, config testConfig, ask Asker) *Supervisor {
 	t.Helper()
-	s, err := start(testRole, config, new(syscall.SysProcAttr), ask)
+	return startWithDialog(t, config, Dialog{Ask: ask})
+}
+
+func startWithDialog(t *testing.T, config testConfig, dialog Dialog) *Supervisor {
+	t.Helper()
+	s, err := start(testRole, config, new(syscall.SysProcAttr), dialog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,11 +349,47 @@ func TestFrontEndKilled(t *testing.T) {
 	}
 }
 
+// TestInput checks that the setup can read the standard input of the front end, but only what it needs.
+func TestInput(t *testing.T) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	if _, err := write.WriteString("for the setup\nfor the program\n"); err != nil {
+		t.Fatal(err)
+	}
+	write.Close()
+	for _, test := range []struct {
+		input *os.File
+		size  int
+		want  testInformation
+	}{
+		{read, 14, testInformation{Input: "for the setup\n", HasInput: true}},
+		{nil, 0, testInformation{}},
+	} {
+		s := startWithDialog(t, testConfig{Path: filepath.Join(t.TempDir(), "file"), InputSize: test.size}, Dialog{Input: test.input})
+		var got testInformation
+		if err := s.waitUntilReady(t.Context(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Input != test.want.Input || got.HasInput != test.want.HasInput {
+			t.Errorf("got %+v, want %+v", got, test.want)
+		}
+		if err := s.Stop(time.Minute); err != nil {
+			t.Error(err)
+		}
+	}
+	if rest, err := io.ReadAll(read); err != nil || string(rest) != "for the program\n" {
+		t.Errorf("got the rest %q and the error %v", rest, err)
+	}
+}
+
 // TestStart checks the real start, which needs a user namespace. If the system does not allow it, the error must say so.
 func TestStart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "file")
 	var information testInformation
-	s, err := Start(t.Context(), testRole, testConfig{Path: path}, &information, nil)
+	s, err := Start(t.Context(), testRole, testConfig{Path: path}, &information, Dialog{})
 	var pathError *fs.PathError
 	if errors.As(err, &pathError) && !security.IsRoot() && errors.Is(err, fs.ErrPermission) {
 		if want := "cannot start the supervisor of the session: "; !strings.HasPrefix(err.Error(), want) {
@@ -347,14 +408,14 @@ func TestStart(t *testing.T) {
 	}
 	checkRemoved(t, path)
 
-	_, err = Start(t.Context(), testRole, testConfig{Path: path, Failure: "error"}, &information, nil)
+	_, err = Start(t.Context(), testRole, testConfig{Path: path, Failure: "error"}, &information, Dialog{})
 	if !errors.Is(err, unix.ENODEV) || err.Error() != "broken setup: no such device" {
 		t.Errorf("got the error %v for a failed setup", err)
 	}
 	checkRemoved(t, path)
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := Start(ctx, testRole, testConfig{Path: path, Failure: "slow"}, &information, nil); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := Start(ctx, testRole, testConfig{Path: path, Failure: "slow"}, &information, Dialog{}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("got the error %v after a timeout", err)
 	}
 	checkRemoved(t, path)

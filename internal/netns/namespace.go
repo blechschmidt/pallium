@@ -277,6 +277,17 @@ func (n *Namespace) Mount(ctx context.Context, mounts []Mount) error {
 	return err
 }
 
+// Separate gives the programs in the namespaces another directory in place of one of the host, so that they can create files
+// there which nobody else sees. This is useful for /run, where they store PID files and their state, for example.
+//
+// The directory still contains the directories and sockets of the original one, because the programs can need services of the
+// host. But it does not contain those with the given names, and no regular files, which only describe programs of the host.
+// If there is no such directory, nothing changes.
+func (n *Namespace) Separate(ctx context.Context, directory string, without ...string) error {
+	_, err := n.request(ctx, controlRequest{Separate: &separation{ipc.Bytes(directory), without}})
+	return err
+}
+
 // Start starts a program in the namespaces. The context applies only to the start. Close the result.
 func (n *Namespace) Start(ctx context.Context, program Program) (*Process, error) {
 	conn, file, err := ipc.Pair()

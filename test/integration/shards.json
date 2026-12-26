@@ -120,6 +120,18 @@
     "user": "root"
   },
   {
+    "name": "script-root",
+    "description": "Hops with a script, among them the one for openconnect, as root",
+    "tests": "^TestScriptHop$/^root$",
+    "user": "root"
+  },
+  {
+    "name": "script-user",
+    "description": "Hops with a script, without root privileges",
+    "tests": "^TestScriptHop$/^tester$",
+    "user": "root"
+  },
+  {
     "name": "bridge",
     "description": "Bridge, policy routing and DHCP. Some tests route all traffic of the virtual machine",
     "tests": "^TestBridge$",

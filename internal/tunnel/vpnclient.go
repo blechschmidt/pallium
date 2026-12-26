@@ -9,8 +9,6 @@ import (
 	"slices"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/blechschmidt/pallium/internal/dns"
 	"github.com/blechschmidt/pallium/internal/netns"
 	"github.com/blechschmidt/pallium/internal/network"
@@ -20,14 +18,17 @@ import (
 // the next hop uses the same routes as the programs of the hop, because only the client knows what is behind the tunnel. The
 // following functions are for such programs.
 
-// protectHost keeps the programs of the hop from changing the DNS servers of the host. This is what the scripts of many
-// clients do: they send the servers to a service of the host over D-Bus, or to the program resolvconf, whose files belong to
-// the host. If both are missing, they change /etc/resolv.conf, which is only that of the hop.
+// protectHost keeps the programs of the hop from changing the host, and from disturbing the same programs outside.
+//
+// This applies in particular to the DNS servers. The scripts of many clients send them to a service of the host over D-Bus,
+// or to the program resolvconf, whose files belong to the host. If both are missing, they change /etc/resolv.conf, which is
+// only that of the hop.
 func (c Config) protectHost(ctx context.Context) error {
-	mounts := []netns.Mount{{
-		Target: "/run/dbus", Type: "tmpfs", Flags: unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC | unix.MS_RDONLY,
-		Options: map[string]string{"mode": "0755"}, SkipMissing: true,
-	}}
+	// The clients vpnc, openconnect and pppd store their state in /run. Without root privileges, they could not do so.
+	if err := c.Set.Separate(ctx, "/run", "dbus", "pppd", "vpnc"); err != nil {
+		return err
+	}
+	var mounts []netns.Mount
 	for _, path := range []string{"/sbin/resolvconf", "/usr/sbin/resolvconf", "/usr/bin/resolvconf"} {
 		mounts = append(mounts, netns.Mount{Source: os.DevNull, Target: path, SkipMissing: true}) // It is not executable.
 	}

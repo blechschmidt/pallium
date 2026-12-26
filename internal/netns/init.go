@@ -83,6 +83,8 @@ func runInit() error {
 			err = replaceFiles(request.Files)
 		case request.Mounts != nil:
 			err = performMounts(decodeMounts(request.Mounts), func() error { return nil })
+		case request.Separate != nil:
+			err = separate(string(request.Separate.Directory), request.Separate.Without)
 		case request.Read != "":
 			content, err = readFile(string(request.Read))
 		default:

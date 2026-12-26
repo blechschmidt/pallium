@@ -36,9 +36,9 @@ func FormatResolvConf(servers []netip.Addr) []byte {
 	return content
 }
 
-// ReplaceServers replaces the name servers in a resolv.conf file. The other settings remain.
+// ReplaceServers replaces the name servers in a resolv.conf file. The other settings remain. The result is never nil.
 func ReplaceServers(content []byte, servers ...netip.Addr) []byte {
-	var result []byte
+	result := []byte{}
 	for line := range bytes.Lines(content) {
 		if fields := bytes.Fields(line); len(fields) == 0 || string(fields[0]) != "nameserver" {
 			result = append(bytes.TrimSuffix(append(result, line...), []byte("\n")), '\n')

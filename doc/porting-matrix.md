@@ -387,12 +387,13 @@ of the row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| HOP-58 | `script`: a script sets up the network interface | `README.md:26`, `pallium/hops/script.py:9` | `pallium/hops/script.py` | `internal/hops` | `integration.TestScriptHop/egress` | todo T09 |
-| HOP-59 | `path` as a string | `extra/scripts/openconnect:9` | `pallium/hops/script.py` | `internal/hops` | `integration.TestScriptHop/egress` | todo T09 |
-| HOP-60 | `path` as an array with arguments | `pallium/hops/script.py:21` | `pallium/hops/script.py` | `internal/hops` | `TestScriptCommand/array` | todo T09 |
-| HOP-61 | All other properties become environment variables named `PALLIUM_SCRIPT_<NAME>` ([F28](#findings)) | `extra/scripts/openconnect:17` | `pallium/hops/script.py` | `internal/hops` | `TestScriptCommand/environment` | todo T09 |
-| HOP-62 | `interface` (default `tun0`): the device that the kill switch protects | `pallium/hops/script.py:26` | `pallium/hops/script.py` | `internal/hops` | `integration.TestScriptHop/interface` | todo T09 |
-| HOP-63 | The `resolv.conf` written by the script is used in the next namespace | `pallium/hops/script.py:30` | `pallium/hops/script.py` | `internal/hops` | `integration.TestScriptHop/resolv_conf` | todo T09 |
+| HOP-58 | `script`: a script sets up the network interface | `README.md:26`, `pallium/hops/script.py:9` | `pallium/hops/script.py` | `internal/tunnel` | `integration.TestScriptHop/root/egress`, `integration.TestScriptHop/tester/egress`, `integration.TestScriptHop/root/second_hop`, `integration.TestScriptHop/tester/second_hop` | pass |
+| HOP-59 | `path` as a string | `extra/scripts/openconnect:9` | `pallium/hops/script.py` | `internal/tunnel` | `integration.TestScriptHop/root/properties`, `integration.TestScriptHop/tester/properties`, `integration.TestExamples/openconnect/root`, `integration.TestExamples/openconnect/tester` | pass |
+| HOP-60 | `path` as an array with arguments | `pallium/hops/script.py:21` | `pallium/hops/script.py` | `internal/tunnel` | `integration.TestScriptHop/root/properties`, `integration.TestScriptHop/tester/properties` | pass |
+| HOP-61 | All other properties become environment variables named `PALLIUM_SCRIPT_<NAME>` ([F28](#findings)) | `extra/scripts/openconnect:17` | `pallium/hops/script.py` | `internal/tunnel` | `TestScriptEnvironment`, `integration.TestScriptHop/root/properties`, `integration.TestScriptHop/tester/properties` | pass |
+| HOP-62 | `interface` (default `tun0`): the device that the kill switch protects | `pallium/hops/script.py:26` | `pallium/hops/script.py` | `internal/tunnel` | `integration.TestScriptHop/root/interface`, `integration.TestScriptHop/tester/interface`, `integration.TestScriptHop/root/removal/kill_switch`, `integration.TestScriptHop/tester/removal/kill_switch` | pass |
+| HOP-63 | The `resolv.conf` written by the script is used in the next namespace | `pallium/hops/script.py:30` | `pallium/hops/script.py` | `internal/tunnel` | `integration.TestScriptHop/root/resolv_conf`, `integration.TestScriptHop/tester/resolv_conf` | pass |
+| HOP-69 | The script reads the standard input of pallium, for example a password. It must end, but can leave programs in the background | `extra/scripts/openconnect:22` | `pallium/hops/script.py` | `internal/tunnel`, `internal/session` | `integration.TestScriptHop/root/input`, `integration.TestScriptHop/tester/input`, `integration.TestScriptHop/root/questions`, `integration.TestScriptHop/tester/questions`, `integration.TestScriptHop/root/background`, `integration.TestScriptHop/tester/background` | pass |
 
 ### PPP
 
@@ -488,7 +489,7 @@ the whole system run in a virtual machine and under the reboot timer of step 2.
 | EXM-08 | BitTorrent client behind OpenVPN, using the X11 socket of the host | `doc/examples.md:112` | `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestExamples/bittorrent` | todo T13 |
 | EXM-09 | Virtual machine behind Tor, connected to the bridge `torbr` | `doc/examples.md:133` | `pallium/profiles.py`, `pallium/dhcp.py`, `pallium/hops/tor.py` | `internal/session` | `integration.TestExamples/vm_behind_tor` | todo T13 |
 | EXM-10 | Installed Tor profile with the top-level `chain` | `extra/profiles/tor.json:2` | `extra/profiles/tor.json` | `internal/hops` | `integration.TestExamples/tor_profile` | todo T13 |
-| EXM-11 | OpenConnect through the script hop, the documented way to use it | `README.md:26`, `extra/scripts/openconnect:4` | `extra/scripts/openconnect`, `pallium/hops/script.py` | `internal/hops` | `integration.TestExamples/openconnect` | todo T09 |
+| EXM-11 | OpenConnect through the script hop, the documented way to use it | `README.md:26`, `extra/scripts/openconnect:4` | `extra/scripts/openconnect`, `pallium/hops/script.py` | `internal/tunnel` | `integration.TestExamples/openconnect/root`, `integration.TestExamples/openconnect/tester` | pass |
 | EXM-12 | PPP with a temporary browser profile | `pallium/hops/ppp.py:10` | `pallium/hops/ppp.py` | `internal/hops` | `integration.TestExamples/ppp` | todo T13 |
 | EXM-13 | Use of pallium as a library ([F49](#findings)) | `README.md:100`, `examples/tor.py:26` | `examples/tor.py` | `pkg/pallium` | `integration.TestExamples/api` | todo T15 |
 | EXM-14 | A browser of a virtual user does not reuse the browser that already runs on the host | `README.md:283` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/sandbox` | `integration.TestExamples/separate_browser` | todo T13 |
@@ -633,7 +634,7 @@ Where the code of each file goes, and in which step.
 | `pallium/hops/openconnect.py` | `internal/hops` | T03 | Replaced by an error that points to the type `script` |
 | `pallium/hops/openvpn.py` | `internal/hops`, `internal/tunnel` | T09 | Including questions in the terminal, for example for a password |
 | `pallium/hops/ppp.py` | `internal/hops` | T09 |  |
-| `pallium/hops/script.py` | `internal/hops` | T09 |  |
+| `pallium/hops/script.py` | `internal/hops`, `internal/tunnel` | T09 | Waits until the network interface is ready, and accepts numbers as properties |
 | `pallium/hops/socks.py` | `internal/hops`, `internal/tunnel`, `internal/proxy`, `internal/netstack` | T08 | pallium contains the client for proxies. `tun2socks` is optional |
 | `pallium/hops/socksapp.py` | `internal/tunnel` | T08 | What the SSH hop and the Tor hop have in common |
 | `pallium/hops/ssh.py` | `internal/hops`, `internal/tunnel`, `internal/supervisor`, `internal/terminal` | T08 | Including questions in the terminal, for example for a password |

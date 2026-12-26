@@ -23,8 +23,8 @@ Regarding networking, pallium currently supports the following types of network 
 * HTTP (`CONNECT` method)
 * WireGuard
 
-Other hops that are not explicitly supported, such as OpenConnect, can be easily scripted
-(see [extra/scripts](/extra/scripts)).
+Other hops that are not explicitly supported, such as OpenConnect, can be easily
+[scripted](/doc/overview.md#script) (see [extra/scripts](/extra/scripts)).
 
 Pallium's goal is to be easily extensible by anything that supports routing through a network interface.
 
@@ -81,6 +81,7 @@ The following additional software is required depending on the hop chain and nee
 | Tor (SOCKS)             | tor                                                                                                                                        |
 | SSH (SOCKS)             | ssh                                                                                                                                        |
 | HTTP                    | none (or [tun2socks](https://github.com/xjasonlyu/tun2socks))                                                                              |
+| OpenConnect (script)    | openconnect                                                                                                                                |
 | GUI isolation           | [Xpra](https://xpra.org/)                                                                                                                  |
 | Unprivileged sandboxing | none (or [slirpnetstack](https://github.com/tun2proxy/slirpnetstack) or [slirp4netns](https://github.com/rootless-containers/slirp4netns)) |
 | Kernel isolation        | [gVisor](https://github.com/google/gvisor)                                                                                                 |
