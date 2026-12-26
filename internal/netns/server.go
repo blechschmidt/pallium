@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,6 +31,10 @@ const (
 	defaultPath = "/bin:/usr/bin"
 )
 
+// endingSignals are those after which a program has to end soon, see [foregroundGrace]. After others, for example because of
+// Ctrl+C, the user may still want to read what the program has written.
+var endingSignals = []syscall.Signal{unix.SIGHUP, unix.SIGTERM, unix.SIGKILL}
+
 // errMissingFiles means that a client has not followed the protocol.
 var errMissingFiles = errors.New("cannot start the program: standard input, output or error is missing")
 
@@ -44,8 +49,8 @@ type server struct {
 	// usesGuest says that programs only run on gVisor. As long as guest is nil, they cannot start.
 	usesGuest bool
 	guest     atomic.Pointer[guestKernel]
-	// abandoned is closed if the session has ended, but nobody reads the rest of the output.
-	abandoned chan struct{}
+	// closing is closed when the session has ended all programs, see [awaitOutput].
+	closing chan struct{}
 
 	// mu keeps the server from collecting processes while one is being started. The standard library collects the process
 	// itself if the start fails. It also makes sure that a signal cannot hit a new process with the same ID.
@@ -76,14 +81,15 @@ type (
 		signal(syscall.Signal)
 		// end ends the process group.
 		end()
-		// wait waits until the program has ended, and returns the last message for the client.
-		wait() programResponse
+		// wait waits until the program has ended, and returns the last message for the client. The channel is closed as soon as
+		// the program has to end, see [awaitOutput].
+		wait(ending <-chan struct{}) programResponse
 	}
 )
 
 func newServer(userNamespace bool, restrictions Restrictions) *server {
 	s := &server{
-		userNamespace: userNamespace, restrictions: restrictions, abandoned: make(chan struct{}),
+		userNamespace: userNamespace, restrictions: restrictions, closing: make(chan struct{}),
 		programs: make(map[int]*runningProgram),
 	}
 	ended := make(chan os.Signal, 1) // One is enough, because each signal causes all ended processes to be collected.
@@ -130,22 +136,29 @@ func (s *server) serveRequest(
 	} else {
 		err = conn.Send(response)
 	}
+	ending := make(chan struct{})
+	requestEnd := sync.OnceFunc(func() { close(ending) })
 	if err != nil {
+		requestEnd()
 		started.program.end()
-		started.program.wait()
+		started.program.wait(ending)
 		return
 	}
 	go func() {
 		for {
 			var request signalRequest
 			if _, err := conn.Receive(&request, 0); err != nil {
+				requestEnd()
 				started.program.end()
 				return
 			}
 			started.program.signal(request.Signal)
+			if slices.Contains(endingSignals, request.Signal) {
+				requestEnd()
+			}
 		}
 	}()
-	conn.Send(started.program.wait())
+	conn.Send(started.program.wait(ending))
 }
 
 // workingDirectory returns the directory in which a program starts. If the kernel did not find it or denied the access, the
@@ -379,7 +392,7 @@ func (p *runningProgram) end() {
 	}
 }
 
-func (p *runningProgram) wait() programResponse {
+func (p *runningProgram) wait(<-chan struct{}) programResponse {
 	<-p.done
 	return exited(syscall.WaitStatus(p.status))
 }

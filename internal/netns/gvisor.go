@@ -369,7 +369,7 @@ func (g *guestKernel) start(request programRequest, files []*os.File) (_ *starte
 	program, started, controlling := &guestProgram{kernel: g}, new(startedProgram), noTerminal
 	defer func() {
 		if err != nil {
-			program.finish(nil)
+			program.finish(nil, nil)
 			started.controller.Close() // allows nil
 		}
 	}()
@@ -473,7 +473,7 @@ func (p *guestProgram) signal(signal syscall.Signal) { p.process.Signal(signal) 
 
 func (p *guestProgram) end() { p.process.Close() }
 
-func (p *guestProgram) wait() programResponse {
+func (p *guestProgram) wait(ending <-chan struct{}) programResponse {
 	status, err := p.process.Wait()
 	p.process.Close()
 	response := exited(status)
@@ -482,25 +482,19 @@ func (p *guestProgram) wait() programResponse {
 	} else if err != nil {
 		response = programResponse{Error: ipc.NewError(err)}
 	}
-	if err := p.finish(p.process.position); err != nil && response.Error == nil {
+	if err := p.finish(p.process.position, ending); err != nil && response.Error == nil {
 		response = programResponse{Error: ipc.NewError(err)}
 	}
 	return response
 }
 
-// finish passes on the rest of the output of the program. The position is that of its standard input, or nil.
-func (p *guestProgram) finish(position *int64) error {
+// finish passes on the rest of the output of the program. The position is that of its standard input, or nil. For ending, see
+// [awaitOutput].
+func (p *guestProgram) finish(position *int64, ending <-chan struct{}) error {
 	if p.stdio == nil {
 		return nil
 	}
-	finished := make(chan error, 1)
-	go func() { finished <- p.stdio.finish(position) }()
-	select {
-	case err := <-finished:
-		return err
-	case <-p.kernel.server.abandoned:
-		return nil
-	}
+	return awaitOutput(func() error { return p.stdio.finish(position) }, ending, p.kernel.server.closing)
 }
 
 // lostResponse returns the last message for the client of a program whose wrapper has ended without a report.

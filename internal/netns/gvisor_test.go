@@ -4,10 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
+	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -123,4 +127,63 @@ func useWrappers(s *server) (err error) {
 	s.usesGuest = true
 	s.guest.Store(g)
 	return nil
+}
+
+// TestEarlyProgram checks that no program can start before gVisor is ready.
+func TestEarlyProgram(t *testing.T) {
+	s := new(server) // One from newServer would collect the processes of other tests.
+	s.guest.Store(&guestKernel{server: s, ready: make(chan struct{})})
+	const want = "gVisor is not ready yet"
+	if _, err := s.startOnGuest(programRequest{}, nil); err == nil || err.Error() != want {
+		t.Errorf("got the error %v, want %s", err, want)
+	}
+}
+
+// TestOutputAtEnd checks that others can still read the output of a program when the session ends, but do not have to.
+func TestOutputAtEnd(t *testing.T) {
+	for name, isRead := range map[string]bool{"read": true, "unread": false} {
+		t.Run(name, func(t *testing.T) {
+			own, file := newConnection(t, "unix", filepath.Join(t.TempDir(), "socket"))
+			relay, output, err := newOutputRelay(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			file.Close()
+			output.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
+			size, err := output.Write(make([]byte, 16<<20))
+			if !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("%d bytes have a place (%v)", size, err)
+			}
+			output.Close()
+			s := &server{closing: make(chan struct{})}
+			result := make(chan error, 1)
+			go func() {
+				program := guestProgram{kernel: &guestKernel{server: s}, stdio: &stdio{out: []*outputRelay{relay}}}
+				result <- program.finish(nil, nil)
+			}()
+			waits := func(when string) {
+				select {
+				case err := <-result:
+					t.Fatalf("got the result %v %s", err, when)
+				case <-time.After(200 * time.Millisecond):
+				}
+			}
+			waits("before the end of the session")
+			close(s.closing)
+			waits("although the output has not arrived")
+			if isRead {
+				if content, err := io.ReadAll(own); err != nil || len(content) != size {
+					t.Errorf("got %d of %d bytes (%v)", len(content), size, err)
+				}
+			}
+			select {
+			case err := <-result:
+				if err != nil {
+					t.Error(err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Error("it does not end")
+			}
+		})
+	}
 }

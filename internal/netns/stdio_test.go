@@ -365,7 +365,7 @@ func testStandardFiles(t *testing.T, n *Namespace) {
 // endedProgram is a program that has already ended.
 type endedProgram struct{ programControl }
 
-func (endedProgram) wait() programResponse { return exited(0) }
+func (endedProgram) wait(<-chan struct{}) programResponse { return exited(0) }
 
 // TestFinishOutput checks what happens if a program ends before the relay has noticed its last output.
 func TestFinishOutput(t *testing.T) {
@@ -381,7 +381,7 @@ func TestFinishOutput(t *testing.T) {
 			result := make(chan error, 1)
 			relays := []*outputRelay{{pipe: read, file: target(write)}}
 			go func() {
-				response := wrappedProgram{endedProgram{}, &wrapper{out: relays}}.wait()
+				response := wrappedProgram{endedProgram{}, &wrapper{server: new(server), out: relays}}.wait(nil)
 				result <- response.Error.Err()
 			}()
 			select {
@@ -573,6 +573,102 @@ func TestInterruptedStart(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestUnreadOutput checks that it is possible to end a program although nobody reads its output.
+func TestUnreadOutput(t *testing.T) { forEachServer(t, testUnreadOutput) }
+
+func testUnreadOutput(t *testing.T, n *Namespace) {
+	type reader interface {
+		io.Reader
+		syscall.Conn
+	}
+	for name, create := range map[string]func(t *testing.T) (reader, *os.File){
+		"pipe": func(t *testing.T) (reader, *os.File) { return newPipe(t) },
+		"connection": func(t *testing.T) (reader, *os.File) {
+			own, file := newConnection(t, "unix", filepath.Join(t.TempDir(), "socket"))
+			return own.(*net.UnixConn), file
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			own, file := create(t)
+			process, err := n.Start(t.Context(), Program{Args: []string{"yes"}, Env: os.Environ(), Stdout: file})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer process.Close()
+			file.Close()
+			waitForBacklog(t, own)
+			if err := process.Signal(syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-process.Done():
+			case <-time.After(10 * time.Second):
+				t.Fatal("it does not end")
+			}
+			if status, err := process.Wait(); err != nil || status != syscall.WaitStatus(unix.SIGTERM) {
+				t.Errorf("got the status %x (%v)", status, err)
+			}
+			// What the program has written before its end is not lost.
+			output, err := io.ReadAll(own)
+			if err != nil || len(output) == 0 || strings.Trim(string(output), "y\n") != "" {
+				t.Errorf("got %d bytes of output (%v), or the content is different", len(output), err)
+			}
+		})
+	}
+}
+
+// TestInterruptedOutput checks that the output is complete after Ctrl+C on gVisor, even if the user reads it slowly, for example
+// with "less".
+func TestInterruptedOutput(t *testing.T) {
+	n := startServer(t, "guest")
+	own, file := newPipe(t)
+	messages, stderr := newPipe(t)
+	// The pipe has 64 KiB, so not everything fits into it. The program can write the rest nevertheless.
+	script := "trap 'echo end; exit 3' INT; head -c 100000 /dev/zero | tr '\\0' x; echo ready >&2; while true; do sleep 0.05; done"
+	process, err := n.Start(t.Context(), Program{Args: []string{"sh", "-c", script}, Env: os.Environ(), Stdout: file, Stderr: stderr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer process.Close()
+	file.Close()
+	readLine(t, messages)
+	if err := process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-process.Done():
+		t.Error("got the exit status before the output")
+	case <-time.After(outputGrace + 500*time.Millisecond):
+	}
+	if output, err := io.ReadAll(own); err != nil || string(output) != strings.Repeat("x", 100000)+"end\n" {
+		t.Errorf("got %d bytes of output (%v), or the content is different", len(output), err)
+	}
+	if status, err := process.Wait(); err != nil || status.ExitStatus() != 3 {
+		t.Errorf("got the status %x (%v)", status, err)
+	}
+}
+
+// waitForBacklog waits until nothing more fits into a pipe or connection that nobody reads.
+func waitForBacklog(t *testing.T, own syscall.Conn) {
+	t.Helper()
+	conn, err := own.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for last, deadline := 0, time.Now().Add(20*time.Second); ; time.Sleep(200 * time.Millisecond) {
+		unread := 0
+		if controlErr := conn.Control(func(fd uintptr) { unread, err = unix.IoctlGetInt(int(fd), unix.TIOCINQ) }); controlErr != nil || err != nil {
+			t.Fatal(controlErr, err)
+		}
+		if unread > 0 && unread == last {
+			return
+		}
+		if last = unread; time.Now().After(deadline) {
+			t.Fatalf("the program has not written enough, but only %d bytes", unread)
+		}
+	}
 }
 
 // TestUnwritableOutput checks the message if only pallium notices that the output is lost.

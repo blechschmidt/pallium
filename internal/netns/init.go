@@ -241,9 +241,8 @@ func (s *server) endAll() {
 		guest.end() // Its programs would otherwise end without a chance to finish their work.
 	}
 	endProcesses(s.collect)
-	timer := time.AfterFunc(killTime, func() { close(s.abandoned) })
+	close(s.closing)
 	s.reports.Wait()
-	timer.Stop()
 }
 
 func (s *server) isEnding() bool {

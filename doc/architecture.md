@@ -1069,8 +1069,11 @@ program has read it from the pipe.
 
 `runsc exec` makes the user of the program the owner of its own standard files. The files of the host are therefore passed
 in addition to them, and the wrapper gives them to the program as its standard files. The only exception is the terminal
-that the init process has created for the program. The exit status arrives only after all output that the program has
-written.
+that the init process has created for the program.
+
+The exit status arrives only after all output that the program has written. After `SIGTERM` or `SIGHUP`, or if the session
+ends, nobody may be left who reads this output. In this case, the exit status arrives one or two seconds after the end of
+the program (`awaitOutput`), and what others read later is still passed on as long as the session exists.
 
 **Terminal.** The init process creates the terminal, as for all other programs. It is the controlling terminal of
 `runsc exec`, which passes the signals for Ctrl+C or a new size on to gVisor. The wrapper gives it up in favor of the

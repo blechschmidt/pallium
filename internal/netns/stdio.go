@@ -15,6 +15,9 @@ import (
 // relaySize is the number of bytes that a relay passes on at once.
 const relaySize = 64 << 10
 
+// outputGrace is the time that the rest of the output of a program has, see [awaitOutput].
+const outputGrace = time.Second
+
 // multiplexer is the device number of /dev/ptmx. Whoever opens it gets a new terminal.
 var multiplexer = unix.Mkdev(5, 2)
 
@@ -274,6 +277,26 @@ func finishAll(relays []*outputRelay) error {
 		return fmt.Errorf("cannot write the output of the program: %w", err)
 	}
 	return nil
+}
+
+// awaitOutput waits until a function has passed on the rest of the output of a program that has ended. This can take forever if
+// nobody reads the output. Hence, it only has a limited time as soon as one of the channels is closed, because the program or the
+// session has to end. If the session goes on, the function continues in the background, so the output is not lost.
+func awaitOutput(pass func() error, ending, closing <-chan struct{}) error {
+	finished := make(chan error, 1)
+	go func() { finished <- pass() }()
+	select {
+	case err := <-finished:
+		return err
+	case <-ending:
+	case <-closing:
+	}
+	select {
+	case err := <-finished:
+		return err
+	case <-time.After(outputGrace):
+		return nil
+	}
 }
 
 // inputRelay passes on the input of a program through a pipe. It only takes what the program reads, if this is possible. The rest

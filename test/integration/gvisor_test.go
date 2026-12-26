@@ -141,27 +141,28 @@ func TestGVisor(t *testing.T) {
 		expectText(t, execIn(t, "guest", "cat /tmp/file"), "new\n")
 	})
 	t.Run("end", func(t *testing.T) {
-		// Programs have time to finish their work.
-		program := startPallium(t, "exec", "guest", "sh", "-c", "trap 'sleep 0.5; echo finished > /shared/finished; exit 7' TERM; echo ready; while true; do sleep 0.1; done")
+		// Programs have time to finish their work. This one does not start any other process for it, which can take long here.
+		program := startPallium(t, "exec", "guest", "python3", "-c", `import os, signal, time
+def finish(*_):
+    time.sleep(0.5)
+    with open("/shared/finished", "w") as file:
+        file.write("finished\n")
+    os._exit(7)
+signal.signal(signal.SIGTERM, finish)
+print("ready", flush=True)
+while True:
+    time.sleep(60)`)
 		program.waitForText("ready")
 		ignorant := startPallium(t, "exec", "guest", "sh", "-c", "trap '' TERM HUP; echo ready; while true; do sleep 1; done")
 		ignorant.waitForText("ready")
-		// Nobody reads what this one writes, so pallium cannot pass it on.
-		read, write, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer read.Close()
-		busy := startProcess(t, palliumCommand("exec", "guest", "sh", "-c", "echo ready >&2; exec yes"), func(cmd *exec.Cmd) { cmd.Stdout = write })
-		write.Close()
-		busy.waitForText("ready")
+		busy := startUnread(t)
 		start := time.Now()
 		f.end()
 		if waited := time.Since(start); waited > 9*time.Second { // Without an orderly end, it takes 11 seconds.
 			t.Errorf("the session has ended only after %v", waited)
 		}
-		if status := busy.wait(); status == 0 {
-			t.Errorf("got the status %d of the program that still writes", status)
+		if status := busy.wait(); status != 128+int(unix.SIGTERM) && status != 128+int(unix.SIGKILL) {
+			t.Errorf("got the status %d of the program that still writes: %s", status, busy.text())
 		}
 		if status := program.wait(); status != 7 {
 			t.Errorf("got the status %d", status)
@@ -216,6 +217,11 @@ func testGuestPrograms(t *testing.T) {
 			t.Errorf("got the status %d and the output %q", status, f.text())
 		}
 		expectText(t, execIn(t, "guest", "pgrep --count --full 'while tru[e]' || true"), "0\n")
+		busy := startUnread(t)
+		busy.signal(syscall.SIGTERM)
+		if status := busy.wait(); status != 128+int(unix.SIGTERM) || busy.text() != "" {
+			t.Errorf("got the status %d and the message %q of a program whose output nobody reads", status, busy.text())
+		}
 	})
 	t.Run("background", func(t *testing.T) {
 		// A program can outlive the one that has started it. The init process collects it.
@@ -290,6 +296,31 @@ func testGuestFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectText(t, execIn(t, "guest", "cat /shared/file; test -e /shared/moved || echo ' removed'"), "changed on the host removed\n")
+}
+
+// startUnread starts a program that writes to a connection until nothing more fits into it, because nobody reads the output.
+func startUnread(t *testing.T) *frontEnd {
+	t.Helper()
+	own, output := socketPair(t)
+	f := startProcess(t, palliumCommand("exec", "guest", "yes"), func(cmd *exec.Cmd) { cmd.Stdout = output })
+	output.Close()
+	conn, err := own.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := 0
+	eventually(t, func() error {
+		time.Sleep(500 * time.Millisecond)
+		before := last
+		if err := conn.Control(func(fd uintptr) { last, err = unix.IoctlGetInt(int(fd), unix.TIOCINQ) }); err != nil {
+			t.Fatal(err)
+		}
+		if err != nil || last == 0 || last != before {
+			return fmt.Errorf("the program still writes: %d bytes (%v), %s", last, err, f.text())
+		}
+		return nil
+	})
+	return f
 }
 
 // socketPair returns both ends of a connection. The second one is for another process.

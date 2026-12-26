@@ -224,9 +224,9 @@ type wrappedProgram struct {
 	wrapper *wrapper
 }
 
-func (p wrappedProgram) wait() programResponse {
-	response := p.programControl.wait()
-	if err := finishAll(p.wrapper.out); err != nil {
+func (p wrappedProgram) wait(ending <-chan struct{}) programResponse {
+	response := p.programControl.wait(ending)
+	if err := awaitOutput(func() error { return finishAll(p.wrapper.out) }, ending, p.wrapper.closing); err != nil {
 		return programResponse{Error: ipc.NewError(err)}
 	}
 	if input := p.wrapper.input; input != nil {
