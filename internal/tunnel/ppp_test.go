@@ -65,6 +65,7 @@ func TestPPPDevice(t *testing.T) {
 		"plugin in options":   {"user alice\neth0\nnoauth", "eth0"},
 		"value of an option":  {"plugin rp-pppoe.so\nlinkname wan\nuser user\neth0", "eth0"},
 		"option of plugin":    {"plugin rp-pppoe.so pppoe-verbose\neth0", "eth0"},
+		"only an option":      {"plugin rp-pppoe.so pppoe-verbose\nnoauth", ""},
 		"missing interface":   {"noauth\nplugin rp-pppoe.so enp3s0\nlock", "enp3s0"},
 		"existing is better":  {"plugin rp-pppoe.so persist\neth0", "eth0"},
 		"comment":             {"#plugin rp-pppoe.so eth0\n", ""},

@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"time"
 
 	"github.com/blechschmidt/pallium/internal/config"
@@ -92,12 +91,8 @@ func Start(ctx context.Context, dirs config.Dirs, profile *config.Profile, optio
 	if p.Quiet = options.Quiet || profile.Config.Run.Quiet; p.Quiet {
 		p.LogLevel = max(p.LogLevel, slog.LevelWarn)
 	}
-	dialog := supervisor.Dialog{Ask: options.Ask}
-	if slices.ContainsFunc(profile.Config.Network.Chain, tunnel.ReadsInput) {
-		dialog.Input = options.Input
-	}
 	var info information
-	s, err := supervisor.Start(ctx, supervisorRole, p, &info, dialog)
+	s, err := supervisor.Start(ctx, supervisorRole, p, &info, supervisor.Dialog{Ask: options.Ask, Input: options.Input})
 	if err != nil {
 		return nil, identify(err)
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ import (
 type fakeUser struct {
 	questions []supervisor.Question
 	answers   []string
+	flushed   int // how often the user has got to see what openvpn has written so far
 }
 
 func (u *fakeUser) ask(ctx context.Context, question supervisor.Question) (string, error) {
@@ -32,12 +34,11 @@ func (u *fakeUser) ask(ctx context.Context, question supervisor.Question) (strin
 
 // newTestControl returns the control connection of a hop. The user cannot answer questions if it is nil.
 func newTestControl(t *testing.T, username, password *string, user *fakeUser) *openVPNControl {
-	c := Config{Index: 1}
-	if user != nil {
-		c.Ask = user.ask
-	}
-	o := c.newOpenVPNControl(t.Context(), &hops.OpenVPN{Config: "/etc/openvpn/client.ovpn", Username: username, Password: password})
+	o := Config{}.newOpenVPNControl(t.Context(), &hops.OpenVPN{Config: "/etc/openvpn/client.ovpn", Username: username, Password: password})
 	o.flush = func() {}
+	if user != nil {
+		o.ask, o.flush = user.ask, func() { user.flushed++ }
+	}
 	return o
 }
 
@@ -61,6 +62,9 @@ func answerAuth(username, password string) []string {
 }
 
 func TestOpenVPNControl(t *testing.T) {
+	interrupted := func(reason string) string {
+		return "level=WARN msg=\"The connection of openvpn is interrupted. openvpn tries to restore it.\" reason=" + reason + "\n"
+	}
 	const wrong = "the server has rejected the username or the password"
 	question := func(text string, visible bool) supervisor.Question {
 		return supervisor.Question{Text: text, Visible: visible}
@@ -76,6 +80,7 @@ func TestOpenVPNControl(t *testing.T) {
 		environment        []string
 		// failure is the result for the last message. problem is the reason if openvpn ends after it.
 		failure, problem string
+		warnings         string
 	}{
 		{
 			name: "connection",
@@ -102,19 +107,38 @@ func TestOpenVPNControl(t *testing.T) {
 				{">UPDOWN:DOWN", nil}, {">UPDOWN:ENV,dev=tun0", nil}, {">UPDOWN:ENV,END", nil},
 				{">UPDOWN:UP", nil}, {">UPDOWN:ENV,dev=tun1", nil}, {">UPDOWN:ENV,END", nil}, {connected, nil},
 			}),
-			environment: []string{"dev=tun1"},
+			environment: []string{"dev=tun1"}, warnings: interrupted("ping-restart"),
 		},
 		{
 			name: "the same interface after an interruption",
 			dialog: slices.Concat(interfaceUp, []exchange{
 				{connected, nil}, {">STATE:1,RECONNECTING,ping-restart,,,,,", nil}, {connected, nil},
 			}),
+			environment: []string{"dev=tun0"}, warnings: interrupted("ping-restart"),
+		},
+		{
+			// openvpn describes an interface in the same way before it removes the interface.
+			name: "an interface that disappears",
+			dialog: slices.Concat(interfaceUp, []exchange{
+				{connected, nil}, {">UPDOWN:DOWN", nil}, {">UPDOWN:ENV,dev=tun0", nil}, {">UPDOWN:ENV,signal=sigusr1", nil},
+				{">UPDOWN:ENV,END", nil}, {connected, nil},
+			}),
 			environment: []string{"dev=tun0"},
+		},
+		{
+			// Attempts before the first connection do not interrupt anything, and there is only one message for each interruption.
+			name: "several attempts",
+			dialog: slices.Concat([]exchange{{">STATE:1,RECONNECTING,early,,,,,", nil}}, interfaceUp, []exchange{
+				{connected, nil}, {">STATE:1,RECONNECTING,first,,,,,", nil}, {">STATE:1,RECONNECTING,second,,,,,", nil},
+				{connected, nil}, {">STATE:1,RECONNECTING,third,,,,,", nil},
+			}),
+			environment: []string{"dev=tun0"}, warnings: interrupted("first") + interrupted("third"),
 		},
 		{
 			name:        "failed route",
 			dialog:      slices.Concat(interfaceUp, []exchange{{">STATE:1,CONNECTED,ROUTE_ERROR,10.40.1.2,198.51.100.40,1194,,", nil}}),
 			environment: []string{"dev=tun0"},
+			warnings:    "level=WARN msg=\"openvpn could not set up everything, for example a route.\" result=ROUTE_ERROR\n",
 		},
 		{
 			name:    "no interface",
@@ -272,6 +296,15 @@ func TestOpenVPNControl(t *testing.T) {
 			),
 			questions: []supervisor.Question{username, password}, environment: []string{"dev=tun0"}, problem: wrong,
 		},
+		{
+			// With "auth-retry nointeract", openvpn tries the same credentials again without asking. The server accepts them now.
+			name: "credentials of the profile after a mistake of the server", username: new("jane"), password: new("secret"),
+			dialog: slices.Concat(
+				[]exchange{{requestAuth, answerAuth("jane", "secret")}, {rejectAuth, nil}}, interfaceUp,
+				[]exchange{{connected, nil}, {requestAuth, answerAuth("jane", "secret")}},
+			),
+			environment: []string{"dev=tun0"},
+		},
 		{name: "token", dialog: []exchange{{">PASSWORD:Auth-Token:SESS_ID_AT_secret", nil}}},
 		{
 			name: "smart card", dialog: []exchange{{">NEED-OK:Need 'token-insertion-request' confirmation MSG:Please insert it", nil}},
@@ -296,6 +329,13 @@ func TestOpenVPNControl(t *testing.T) {
 				user = &fakeUser{answers: test.answers}
 			}
 			o := newTestControl(t, test.username, test.password, user)
+			var warnings strings.Builder
+			o.log = slog.New(slog.NewTextHandler(&warnings, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+				if a.Key == slog.TimeKey {
+					return slog.Attr{}
+				}
+				return a
+			}}))
 			for i, e := range test.dialog {
 				failure := ""
 				if i == len(test.dialog)-1 {
@@ -306,8 +346,11 @@ func TestOpenVPNControl(t *testing.T) {
 					t.Fatalf("got the answer %q and the error %q for %q, want %q and %q", answer, message, e.message, e.answer, failure)
 				}
 			}
-			if user != nil && !slices.Equal(user.questions, test.questions) {
-				t.Errorf("got the questions %+v, want %+v", user.questions, test.questions)
+			if user != nil && (!slices.Equal(user.questions, test.questions) || user.flushed != len(test.questions)) {
+				t.Errorf("got the questions %+v after %d updates of the output, want %+v", user.questions, user.flushed, test.questions)
+			}
+			if warnings.String() != test.warnings {
+				t.Errorf("got the warnings %q, want %q", &warnings, test.warnings)
 			}
 			if environment, _ := o.tunnel(); !slices.Equal(environment, test.environment) {
 				t.Errorf("got the environment %q, want %q", environment, test.environment)
@@ -333,20 +376,45 @@ type fakeOpenVPN struct {
 	commands *bufio.Reader
 }
 
+// startFakeOpenVPN connects to pallium. It works only in a bubble of the package synctest.
 func startFakeOpenVPN(t *testing.T, o *openVPNControl) *fakeOpenVPN {
-	var other net.Conn
-	f := &fakeOpenVPN{t: t}
-	f.conn, other = net.Pipe()
-	f.commands = bufio.NewReader(f.conn)
-	o.listener = unusedListener{}
-	go o.serve(other)
-	return f
+	conn, other := net.Pipe()
+	o.listener = newFakeListener(other)
+	go o.accept()
+	synctest.Wait()
+	return &fakeOpenVPN{t: t, conn: conn, commands: bufio.NewReader(conn)}
 }
 
-// unusedListener is a listener that has already been closed.
-type unusedListener struct{ net.Listener }
+// fakeListener is a listener for the given connections.
+type fakeListener struct {
+	net.Listener
+	conns  chan net.Conn
+	closed context.Context
+	close  context.CancelFunc
+}
 
-func (unusedListener) Close() error { return net.ErrClosed }
+func newFakeListener(conns ...net.Conn) fakeListener {
+	l := fakeListener{conns: make(chan net.Conn, len(conns))}
+	l.closed, l.close = context.WithCancel(context.Background())
+	for _, conn := range conns {
+		l.conns <- conn
+	}
+	return l
+}
+
+func (l fakeListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.conns:
+		return conn, nil
+	case <-l.closed.Done():
+		return nil, net.ErrClosed
+	}
+}
+
+func (l fakeListener) Close() error {
+	l.close()
+	return nil
+}
 
 func (f *fakeOpenVPN) send(messages ...string) {
 	f.t.Helper()
@@ -386,6 +454,9 @@ func TestOpenVPNConnection(t *testing.T) {
 			f.expect(answerAuth("jane", "secret")...)
 			if environment, err := o.tunnel(); environment != nil || err != nil {
 				t.Errorf("got %q and %v before the connection", environment, err)
+			}
+			if o.listener.(fakeListener).closed.Err() == nil {
+				t.Error("another program could connect")
 			}
 			for _, message := range interfaceUp {
 				f.send(message.message)
@@ -466,6 +537,18 @@ func TestOpenVPNConnection(t *testing.T) {
 			}
 		})
 	})
+	// openvpn has already ended when pallium answers.
+	t.Run("last messages", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			o := newTestControl(t, name, secret, nil)
+			f := startFakeOpenVPN(t, o)
+			f.send(requestAuth + "\r\n" + rejectAuth + " ['Try it later']")
+			f.conn.Close()
+			if got := messageOf(o.lastProblem()); got != "the server has rejected the username or the password: Try it later" {
+				t.Errorf("got %q", got)
+			}
+		})
+	})
 	// The connection of a program can outlive it if it has started others.
 	t.Run("connection after the end", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
@@ -481,18 +564,41 @@ func TestOpenVPNConnection(t *testing.T) {
 			f.conn.Close()
 		})
 	})
-	t.Run("end before the connection", func(t *testing.T) {
+	t.Run("no connection", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			o := newTestControl(t, name, secret, nil)
-			o.listener = unusedListener{}
+			o.listener = newFakeListener()
+			go o.accept()
+			start := time.Now()
+			if err := o.lastProblem(); err != nil {
+				t.Error(err)
+			}
+			if waited := time.Since(start); waited > 0 {
+				t.Errorf("openvpn has not connected before its end, but the result has taken %v", waited)
+			}
+		})
+	})
+	t.Run("connection during the end", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			o := newTestControl(t, name, secret, nil)
+			o.listener = newFakeListener()
 			o.close()
 			conn, other := net.Pipe()
-			go o.serve(other) // This can happen at the same time as the end.
+			go o.serve(other)
 			if data, err := io.ReadAll(conn); err != nil || len(data) > 0 {
 				t.Errorf("got %q and %v", data, err)
 			}
 		})
 	})
+}
+
+func TestQuietOpenVPNControl(t *testing.T) {
+	for _, quiet := range []bool{false, true} {
+		o := Config{Quiet: quiet}.newOpenVPNControl(t.Context(), &hops.OpenVPN{})
+		if o.log.Enabled(t.Context(), slog.LevelWarn) == quiet {
+			t.Errorf("the user gets to know about interruptions: %v", !quiet)
+		}
+	}
 }
 
 func TestOpenVPNCommand(t *testing.T) {

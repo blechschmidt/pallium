@@ -258,5 +258,12 @@ func testWireGuard(t *testing.T, c palliumClient) {
 			c.expectNoSession(t)
 		}
 	})
+	t.Run("cleanup", func(t *testing.T) {
+		check := c.newSessionCheck(t)
+		s := c.start(t, chainOf(hop).String())
+		s.last(t).expectSeenAs(t, public4, server.IPv4)
+		s.end()
+		check.nothingRemains()
+	})
 	t.Run("end", func(t *testing.T) { c.testEnd(t, hop) })
 }

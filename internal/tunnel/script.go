@@ -36,12 +36,6 @@ const (
 	suspensionInterval = 100 * time.Millisecond
 )
 
-// ReadsInput says whether a hop can use standard input during the setup.
-func ReadsInput(hop hops.Hop) bool {
-	_, ok := hop.(*hops.Script)
-	return ok
-}
-
 // scriptInterface is the network interface that a script has left behind, and the output of the program to which it belongs.
 type scriptInterface struct {
 	*network.Removal

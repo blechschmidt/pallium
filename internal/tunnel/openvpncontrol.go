@@ -40,9 +40,8 @@ var errNoAnswer = errors.New("the user cannot answer any question")
 // openVPNControl is the connection through which pallium controls openvpn. pallium accepts the connection, and openvpn ends
 // as soon as it is closed. See doc/management-notes.txt in the source code of openvpn.
 type openVPNControl struct {
-	hop   *hops.OpenVPN
-	index int  // the number of the hop
-	quiet bool // whether the user does not want to know about interruptions
+	hop *hops.OpenVPN
+	log *slog.Logger // for what the user should know later, for example about interruptions
 	// ask asks the user, but only until the context ends. It is nil if this is not possible.
 	ask     supervisor.Asker
 	ctx     context.Context
@@ -103,22 +102,17 @@ func (c Config) controlOpenVPN(
 	listener.SetUnlinkOnClose(false) // The number of the file can have another meaning by then.
 	o := c.newOpenVPNControl(ctx, hop)
 	o.flush, o.listener = output.Flush, listener
-	go func() {
-		conn, err := listener.Accept()
-		listener.Close() // Nobody else has to connect.
-		if err != nil {
-			close(o.done)
-			return
-		}
-		o.serve(conn)
-	}()
+	go o.accept()
 	return o, path, nil
 }
 
 func (c Config) newOpenVPNControl(ctx context.Context, hop *hops.OpenVPN) *openVPNControl {
 	o := &openVPNControl{
-		hop: hop, index: c.Index, quiet: c.Quiet, ask: c.Ask, done: make(chan struct{}),
+		hop: hop, log: slog.With("hop", c.Index), ask: c.Ask, done: make(chan struct{}),
 		credentials: make(map[string]*openVPNCredentials),
+	}
+	if c.Quiet {
+		o.log = slog.New(slog.DiscardHandler)
 	}
 	o.ctx, o.stopAsk = context.WithCancel(ctx)
 	return o
@@ -166,6 +160,17 @@ func (o *openVPNControl) lastProblem() error {
 	return o.problem()
 }
 
+// accept waits for the connection and handles all messages.
+func (o *openVPNControl) accept() {
+	conn, err := o.listener.Accept()
+	o.listener.Close() // Nobody else has to connect.
+	if err != nil {
+		close(o.done)
+		return
+	}
+	o.serve(conn)
+}
+
 // serve handles all messages of openvpn.
 func (o *openVPNControl) serve(conn net.Conn) {
 	defer close(o.done)
@@ -187,19 +192,14 @@ func (o *openVPNControl) serve(conn net.Conn) {
 		if err != nil && o.ctx.Err() != nil && errors.Is(err, context.Cause(o.ctx)) {
 			continue // The program has ended, so its remaining messages matter instead of the question.
 		}
-		for _, command := range commands {
-			if err == nil {
-				_, err = io.WriteString(conn, command+"\n")
-				if err != nil {
-					continue // openvpn has ended, but its last messages can say why.
-				}
-			}
-		}
 		if err != nil {
 			o.mu.Lock()
 			defer o.mu.Unlock()
 			o.err = err
 			return
+		}
+		for _, command := range commands {
+			io.WriteString(conn, command+"\n") // If this fails, openvpn has ended. Its last messages can say why.
 		}
 	}
 }
@@ -263,12 +263,12 @@ func (o *openVPNControl) changeState(fields []string) error {
 		for _, credentials := range o.credentials {
 			credentials.rejection = nil
 		}
-		if detail != "SUCCESS" && !o.quiet {
-			slog.Warn("openvpn could not set up everything, for example a route.", "hop", o.index, "result", detail)
+		if detail != "SUCCESS" {
+			o.log.Warn("openvpn could not set up everything, for example a route.", "result", detail)
 		}
 	case "RECONNECTING":
-		if o.environment != nil && !o.lost && !o.quiet {
-			slog.Warn("The connection of openvpn is interrupted. openvpn tries to restore it.", "hop", o.index, "reason", detail)
+		if o.environment != nil && !o.lost {
+			o.log.Warn("The connection of openvpn is interrupted. openvpn tries to restore it.", "reason", detail)
 		}
 		o.lost = true
 	}

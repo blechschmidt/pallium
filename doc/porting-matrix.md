@@ -375,7 +375,7 @@ of the row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| HOP-51 | `wireguard`, with the implementation in the kernel | `doc/overview.md:83` | `pallium/hops/wireguard.py` | `internal/tunnel` | `integration.TestWireGuard/root/egress`, `integration.TestWireGuard/tester/egress` | pass |
+| HOP-51 | `wireguard`, with the implementation in the kernel | `doc/overview.md:83` | `pallium/hops/wireguard.py` | `internal/tunnel` | `integration.TestWireGuard/root/egress`, `integration.TestWireGuard/tester/egress`, `integration.TestWireGuard/root/cleanup`, `integration.TestWireGuard/tester/cleanup` | pass |
 | HOP-52 | `config` | `doc/overview.md:88` | `pallium/hops/wireguard.py` | `internal/tunnel` | `integration.TestWireGuard/root/egress`, `integration.TestWireGuard/tester/egress` | pass |
 | HOP-53 | `[Interface]` with `PrivateKey`, `Address` and `DNS` | `pallium/hops/wireguard.py:31` | `pallium/hops/wireguard.py` | `internal/wireguard` | `TestParseFile/interface` | pass |
 | HOP-54 | `[Peer]` with `PublicKey`, `PresharedKey`, `Endpoint` and `AllowedIPs` | `pallium/hops/wireguard.py:40` | `pallium/hops/wireguard.py` | `internal/wireguard` | `TestParseFile/peer` | pass |

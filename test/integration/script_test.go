@@ -333,6 +333,16 @@ func (c palliumClient) testScriptQuestions(t *testing.T) {
 		}
 		check.nothingRemains()
 	})
+	t.Run("changed mode", func(t *testing.T) {
+		// In contrast to openconnect, this script does not restore the mode of the terminal.
+		careless := newProfile(t, chainOf(scriptHop(`stty -echo; echo "Your secret:"; read -r line`).with("quiet", false)).String())
+		u, p := start(t, "pallium", "run", careless)
+		u.expect("Your secret:")
+		u.enter("\x03")
+		if status := p.wait(); status != 128+int(unix.SIGINT) {
+			t.Errorf("got the status %d", status)
+		}
+	})
 	t.Run("job control", func(t *testing.T) {
 		check := c.newSessionCheck(t)
 		u, shell := start(t, "bash", "--norc", "--noprofile", "-i")
