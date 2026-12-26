@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sync"
 	"syscall"
 	"time"
@@ -270,20 +270,33 @@ func (n *Namespace) connect(client *os.File) error {
 // forever, and can be used outside of the function.
 //
 // The function must not start goroutines, because they run on other threads. This includes functions that do this
-// internally, for example net.Dial if it has to resolve a name. It must also not start processes with sysutil.Start or
-// with Pdeathsig.
+// internally, for example net.Dial if it has to resolve a name. It must also not start processes, see StartHelper.
 func (n *Namespace) Do(f func() error) error {
-	return onNewThread(func() error {
-		var switchErr error
-		network, err := n.network.SyscallConn() // In contrast to Fd, this keeps the file from being closed meanwhile.
-		if err == nil {
-			err = network.Control(func(fd uintptr) { switchErr = unix.Setns(int(fd), unix.CLONE_NEWNET) })
-		}
-		if err := errors.Join(err, switchErr); err != nil {
-			return fmt.Errorf("cannot switch to the network namespace: %w", err)
+	return sysutil.OnNewThread(func() error {
+		if err := n.enter(); err != nil {
+			return err
 		}
 		return f()
 	})
+}
+
+// enter moves the calling thread to the network namespace.
+func (n *Namespace) enter() error {
+	var switchErr error
+	network, err := n.network.SyscallConn() // In contrast to Fd, this keeps the file from being closed meanwhile.
+	if err == nil {
+		err = network.Control(func(fd uintptr) { switchErr = unix.Setns(int(fd), unix.CLONE_NEWNET) })
+	}
+	if err := errors.Join(err, switchErr); err != nil {
+		return fmt.Errorf("cannot switch to the network namespace: %w", err)
+	}
+	return nil
+}
+
+// StartHelper starts a program that shares only the network namespace. Everything else is that of the current process, so
+// the programs in the namespaces do not see it. End it before the namespaces, which it would keep alive otherwise.
+func (n *Namespace) StartHelper(cmd *exec.Cmd) (*sysutil.Process, error) {
+	return sysutil.StartAfter(n.enter, cmd)
 }
 
 // Netlink returns a handle to configure the interfaces, addresses and routes in the network namespace. It can be used on
@@ -298,23 +311,4 @@ func (n *Namespace) Netlink() (*netlink.Handle, error) {
 		return nil, fmt.Errorf("cannot access the network configuration: %w", err)
 	}
 	return handle, nil
-}
-
-// onNewThread calls a function on a thread that ends afterwards. The function can change the thread in ways that cannot
-// be undone.
-func onNewThread(f func() error) error {
-	result := make(chan error, 1)
-	go func() {
-		// Without a call of UnlockOSThread, the thread ends together with the goroutine.
-		runtime.LockOSThread()
-		if unix.Gettid() != unix.Getpid() {
-			result <- f()
-			return
-		}
-		// This is the main thread, which would remain, because Go cannot end it. While it is locked, another goroutine gets
-		// another thread.
-		result <- onNewThread(f)
-		runtime.UnlockOSThread()
-	}()
-	return <-result
 }

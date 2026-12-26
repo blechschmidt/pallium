@@ -11,16 +11,27 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/blechschmidt/pallium/internal/relay"
 )
 
-// control sets the options of a socket of the host before it is used. The network is "tcp4", for example.
-func (c Config) control(network, _ string, socket syscall.RawConn) error {
-	var optionErr error
-	err := socket.Control(func(fd uintptr) { optionErr = c.setOptions(int(fd), network) })
-	return errors.Join(err, optionErr)
+// dialer opens TCP connections of the host.
+func (c Config) dialer() net.Dialer {
+	return net.Dialer{Control: controlWith(c.route), KeepAliveConfig: relay.KeepAlive}
 }
 
-func (c Config) setOptions(fd int, network string) error {
+// controlWith returns a function that sets the options of a socket of the host before it is used. The network is "tcp4",
+// for example.
+func controlWith(setOptions func(fd int, network string) error) func(network, _ string, socket syscall.RawConn) error {
+	return func(network, _ string, socket syscall.RawConn) error {
+		var optionErr error
+		err := socket.Control(func(fd uintptr) { optionErr = setOptions(int(fd), network) })
+		return errors.Join(err, optionErr)
+	}
+}
+
+// route sets the options that determine the way of the packets.
+func (c Config) route(fd int, _ string) error {
 	if c.Interface != "" {
 		if err := unix.BindToDevice(fd, c.Interface); err != nil {
 			return fmt.Errorf("cannot use the network interface %s: %w", c.Interface, err)
@@ -31,8 +42,13 @@ func (c Config) setOptions(fd int, network string) error {
 			return fmt.Errorf("cannot mark the traffic: %w", err)
 		}
 	}
-	if strings.HasPrefix(network, "tcp") {
-		return nil
+	return nil
+}
+
+// setOptions sets all options of a socket for datagrams or echo requests.
+func (c Config) setOptions(fd int, network string) error {
+	if err := c.route(fd, network); err != nil {
+		return err
 	}
 	// Go permits broadcasts by default. A router would not forward them.
 	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_BROADCAST, 0); err != nil {
@@ -47,7 +63,7 @@ func (c Config) setOptions(fd int, network string) error {
 
 // listenUDP returns a socket that can exchange datagrams with any address of the same IP version as the given one.
 func (c Config) listenUDP(address netip.Addr) (*net.UDPConn, error) {
-	listener := net.ListenConfig{Control: c.control}
+	listener := net.ListenConfig{Control: controlWith(c.setOptions)}
 	conn, err := listener.ListenPacket(context.Background(), networkOf("udp", address), "")
 	if err != nil {
 		return nil, err

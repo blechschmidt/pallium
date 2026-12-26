@@ -30,7 +30,8 @@ type netStack struct {
 	config Config
 	stack  *stack.Stack
 	// uploads keeps track of what the programs send to servers.
-	uploads relay.Transfers
+	uploads  relay.Transfers
+	problems problems
 }
 
 // newStack creates a stack that receives the packets of the programs through the given device.

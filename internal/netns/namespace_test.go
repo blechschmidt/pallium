@@ -2,80 +2,14 @@ package netns
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
-	"time"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/blechschmidt/pallium/internal/reexec"
 )
-
-func init() {
-	reexec.Register("test-threads", func([]string) int {
-		if err := checkThreads(); err != nil {
-			fmt.Println(err)
-			return 1
-		}
-		return 0
-	})
-}
-
-// checkThreads checks that functions never run on the main thread, which would remain.
-func checkThreads() error {
-	threads := make(map[int]bool)
-	for range 200 {
-		var thread int
-		failure := errors.New("failure")
-		if err := onNewThread(func() error { thread = unix.Gettid(); return failure }); err != failure {
-			return fmt.Errorf("got the error %v, want that of the function", err)
-		}
-		if thread == unix.Getpid() {
-			return errors.New("the function runs on the main thread")
-		}
-		threads[thread] = true
-	}
-	for i := 0; ; i++ {
-		remaining := 0
-		for thread := range threads {
-			if _, err := os.Stat(fmt.Sprintf("/proc/self/task/%d", thread)); err == nil {
-				remaining++
-			}
-		}
-		if remaining == 0 {
-			return nil
-		}
-		if i == 200 {
-			return fmt.Errorf("%d of %d threads remain", remaining, len(threads))
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func TestOnNewThread(t *testing.T) {
-	// With a single thread for Go code, the function would run on the main thread without the special case.
-	for _, threads := range []string{"1", "4"} {
-		cmd := reexec.Command("test-threads")
-		cmd.Env = append(os.Environ(), "GOMAXPROCS="+threads)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Errorf("with %s threads: %s (%v)", threads, out, err)
-		}
-	}
-	var group sync.WaitGroup
-	for range 50 {
-		group.Go(func() {
-			if err := onNewThread(func() error { return nil }); err != nil {
-				t.Error(err)
-			}
-		})
-	}
-	group.Wait()
-}
 
 // TestCreateError checks that nothing is left after an error. The integration tests cover the success.
 func TestCreateError(t *testing.T) {

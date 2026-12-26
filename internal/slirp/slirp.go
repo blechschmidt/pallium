@@ -92,7 +92,7 @@ func (c Config) connectEmbedded(ctx context.Context, pool *network.Pool, cleanup
 			connection.DNS = network.OuterAddress(own)
 		}
 	}
-	if connection.stack, err = netstack.Start(ctx, device, settings, c.Root, cleanup); err != nil {
+	if connection.stack, err = netstack.Start(ctx, device, settings, netstack.Options{Root: c.Root}, cleanup); err != nil {
 		return nil, err
 	}
 	return connection, nil

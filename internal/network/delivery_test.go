@@ -15,6 +15,9 @@ import (
 	"github.com/blechschmidt/pallium/internal/nft"
 )
 
+// own is the current process, which stands for one that passes data on.
+var own = Relay{Current, os.Getpid()}
+
 func TestSumBacklog(t *testing.T) {
 	left := sumBacklog([]socket{{unconfirmed: 101}, {unconfirmed: 1}, {unconfirmed: 0}})
 	if want := (backlog{connections: 3, unconfirmed: 103}); left != want || left.data() != 100 {
@@ -209,7 +212,7 @@ func TestSelectClosing(t *testing.T) {
 }
 
 func TestWatchRelays(t *testing.T) {
-	relayed := watchRelays([]int{os.Getpid()})
+	relayed := watchRelays([]Relay{own})
 	sender, receiver := connect(t)
 	size := fill(sender)
 	next := func() uint64 {
@@ -318,13 +321,13 @@ func TestAwaitClosing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	if !AwaitClosing(t.Context(), os.Getpid(), true) {
+	if !AwaitClosing(t.Context(), own, true) {
 		t.Error("A listener counts as a connection.")
 	}
 	client, server := connect(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	if AwaitClosing(ctx, os.Getpid(), false) {
+	if AwaitClosing(ctx, own, false) {
 		t.Error("The connection does not count.")
 	}
 	const delay = 100 * time.Millisecond
@@ -333,7 +336,7 @@ func TestAwaitClosing(t *testing.T) {
 		client.CloseWrite()
 		server.CloseWrite()
 	})
-	if !AwaitClosing(t.Context(), os.Getpid(), false) {
+	if !AwaitClosing(t.Context(), own, false) {
 		t.Error("The end of the connection does not count.")
 	}
 	if waited := time.Since(start); waited < delay {
@@ -379,12 +382,12 @@ func TestAwaitClosingEarly(t *testing.T) {
 		<-ended
 	}()
 	time.Sleep(50 * time.Millisecond)
-	if !AwaitClosing(t.Context(), os.Getpid(), false) {
+	if !AwaitClosing(t.Context(), own, false) {
 		t.Error("The attempt counts, although the program does not receive anything before it succeeds.")
 	}
 	short, cancelShort := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancelShort()
-	if AwaitClosing(short, os.Getpid(), true) {
+	if AwaitClosing(short, own, true) {
 		t.Error("The attempt does not count.")
 	}
 }

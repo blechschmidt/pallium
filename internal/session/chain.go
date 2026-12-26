@@ -53,7 +53,7 @@ type chain struct {
 	// sets contains the namespaces of the hops that have been connected so far.
 	sets []*netns.Namespace
 	// relays contains the IDs of other processes that pass data on between the session and the network of the host.
-	relays []int
+	relays []network.Relay
 	// resolvConf is the content of /etc/resolv.conf for the next hop. If it is nil, there is no such file.
 	resolvConf []byte
 	// localServer is the DNS server in resolvConf if it only answers the host itself, and there is no other one.
@@ -236,7 +236,7 @@ func (c *chain) connectSlirp(ctx context.Context, set network.End) (network.Link
 		<-connection.Done()
 		c.end(connection.Wait())
 	}()
-	c.relays = append(c.relays, connection.PID())
+	c.relays = append(c.relays, network.Relay{Space: network.Current, PID: connection.PID()})
 	if connection.DNS.IsValid() {
 		c.localServer, c.forwarder = netip.Addr{}, connection.DNS
 		c.resolvConf = dns.ReplaceServers(c.resolvConf, c.forwarder)

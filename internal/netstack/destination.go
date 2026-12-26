@@ -3,6 +3,8 @@ package netstack
 import (
 	"net/netip"
 	"slices"
+
+	"github.com/blechschmidt/pallium/internal/proxy"
 )
 
 // dnsPort is the port of a DNS server.
@@ -23,6 +25,8 @@ type Config struct {
 	Interface string
 	// Mark is the mark of all packets that leave the host. It requires the capability CAP_NET_ADMIN, unless it is zero.
 	Mark uint32
+	// Proxy connects the programs with all servers, if it is not nil.
+	Proxy *proxy.Server
 }
 
 // unavailable contains the networks that no program can reach through a stack.

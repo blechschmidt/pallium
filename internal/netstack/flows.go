@@ -18,7 +18,9 @@ import (
 // flows passes on datagrams and echo requests.
 type flows struct {
 	*netStack
-	sockets *relay.Flows[flow]
+	sockets *relay.Flows[flow, *net.UDPConn]
+	// associations replaces the sockets if there is a proxy.
+	associations *relay.Flows[flow, *association]
 }
 
 // flow identifies a socket of a program, which gets one of the host. The program can use it for any number of
@@ -29,7 +31,12 @@ type flow struct {
 	program netip.AddrPort
 }
 
-func newFlows(s *netStack) *flows { return &flows{netStack: s, sockets: relay.NewFlows[flow]()} }
+func newFlows(s *netStack) *flows {
+	return &flows{
+		netStack: s, sockets: relay.NewFlows[flow, *net.UDPConn](1),
+		associations: relay.NewFlows[flow, *association](associationFiles),
+	}
+}
 
 // handleUDP processes a datagram of a program.
 func (f *flows) handleUDP(id stack.TransportEndpointID, pkt *stack.PacketBuffer) bool {
@@ -72,11 +79,14 @@ func (f *flows) forward(from flow, to netip.AddrPort, pkt *stack.PacketBuffer, d
 
 // send sends data to a destination. If this is not possible without waiting, the data is lost.
 func (f *flows) send(from flow, to netip.AddrPort, data []byte) error {
+	if f.config.Proxy != nil {
+		return f.sendToProxy(from, to, data)
+	}
 	open := func() (*net.UDPConn, error) { return f.config.listenUDP(to.Addr()) }
 	if from.protocol != header.UDPProtocolNumber {
 		open = func() (*net.UDPConn, error) { return f.config.listenEcho(to.Addr()) }
 	}
-	socket, err := f.sockets.Get(from, open, func(socket *relay.Flow) error { return f.receive(from, socket) })
+	socket, err := f.sockets.Get(from, open, func(socket *relay.Flow[*net.UDPConn]) error { return f.receive(from, socket) })
 	if err != nil {
 		return err
 	}
@@ -84,7 +94,7 @@ func (f *flows) send(from flow, to netip.AddrPort, data []byte) error {
 }
 
 // receive waits for an answer or an error, and passes it on to the program.
-func (f *flows) receive(to flow, socket *relay.Flow) error {
+func (f *flows) receive(to flow, socket *relay.Flow[*net.UDPConn]) error {
 	return relay.Receive(socket.Conn, func(fd int, buffer []byte) bool {
 		size, sender, err := unix.Recvfrom(fd, buffer, unix.MSG_DONTWAIT)
 		if err != nil {
@@ -97,12 +107,17 @@ func (f *flows) receive(to flow, socket *relay.Flow) error {
 }
 
 // answer passes a packet on to the program.
-func (f *flows) answer(to flow, sender unix.Sockaddr, data []byte, socket *relay.Flow) {
+func (f *flows) answer(to flow, sender unix.Sockaddr, data []byte, socket *relay.Flow[*net.UDPConn]) {
 	from := f.addressOf(sender, to)
 	if !from.IsValid() || to.protocol != header.UDPProtocolNumber && !isEchoReply(to.protocol, data) {
 		return
 	}
 	socket.Continue()
+	f.deliver(from, to, data)
+}
+
+// deliver sends data to the program of a flow.
+func (f *flows) deliver(from netip.AddrPort, to flow, data []byte) {
 	pkt := newPacket(to.protocol, from, to.program, data)
 	defer pkt.DecRef()
 	if err := f.write(from.Addr(), to.program.Addr(), pkt); err != nil {
@@ -123,11 +138,17 @@ func (f *flows) receiveError(to flow, fd int) bool {
 	if !from.IsValid() || to.protocol != header.UDPProtocolNumber && size < len(data) {
 		return true
 	}
-	pkt := newPacket(to.protocol, to.program, from, data[:size])
-	defer pkt.DecRef()
-	addNetworkHeader(pkt, to.program.Addr(), from.Addr())
-	f.reject(pkt, rejectionOf(queuedError(control[:controlSize])))
+	f.rejectData(to, from, data[:size], rejectionOf(queuedError(control[:controlSize])))
 	return true
+}
+
+// rejectData tells a program why data that it has sent earlier does not reach the destination. Only the beginning of the
+// data is necessary.
+func (f *flows) rejectData(from flow, to netip.AddrPort, data []byte, reason rejection) {
+	pkt := newPacket(from.protocol, from.program, to, data)
+	defer pkt.DecRef()
+	addNetworkHeader(pkt, from.program.Addr(), to.Addr())
+	f.reject(pkt, reason)
 }
 
 // addressOf returns the address under which the program of a flow knows the other side. It is invalid if the program must

@@ -30,7 +30,7 @@ func startProcess(t *testing.T, ctx context.Context, config Config) (*Process, *
 	inner, outer := newDevices(t)
 	cleanup := &sysutil.Cleanup{}
 	t.Cleanup(func() { cleanup.Run() })
-	process, err := Start(ctx, outer, config, false, cleanup)
+	process, err := Start(ctx, outer, config, Options{}, cleanup)
 	outer.Close() // The process has a reference of its own.
 	return process, inner, cleanup, err
 }

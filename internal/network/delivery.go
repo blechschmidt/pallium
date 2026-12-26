@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,16 +27,38 @@ const (
 // shorter time.
 var deliveryPatience = 2 * time.Second
 
+// Relay is a process that passes data on for others.
+type Relay struct {
+	// Space is the network namespace of its sockets.
+	Space Space
+	PID   int
+}
+
+// sockets returns the TCP sockets of the process.
+func (r Relay) sockets() (own []socket, _ error) {
+	inodes, err := socketsOf(r.PID)
+	if err != nil || len(inodes) == 0 {
+		return nil, err
+	}
+	err = r.Space.Do(func() (err error) {
+		own, err = listSockets(nft.TCP)
+		return err
+	})
+	return slices.DeleteFunc(own, func(s socket) bool {
+		_, isOwn := inodes[s.inode]
+		return !isOwn
+	}), err
+}
+
 // AwaitDelivery waits until other computers have received everything from the TCP connections in the network namespace. Its
 // programs must have ended. They do not wait themselves, because they rely on the kernel to deliver their data. If the
 // network disappeared at the same time as the programs, the data would get lost.
 //
-// AwaitDelivery gives up if nobody confirms the receipt of anything any more, or if the context ends. Other processes can
-// pass the data on: the current one, and the relays, which are the IDs of processes in the same network namespace. They
-// take more only after they have got rid of a large part of what they already have. In the meantime, it counts what other
-// computers confirm to them.
-func AwaitDelivery(ctx context.Context, space Space, relays ...int) {
-	relayed := watchRelays(append([]int{os.Getpid()}, relays...))
+// AwaitDelivery gives up if nobody confirms the receipt of anything any more, or if the context ends. The relays, which
+// include the current process, can pass the data on. They take more only after they have got rid of a large part of what
+// they already have. In the meantime, it counts what other computers confirm to them.
+func AwaitDelivery(ctx context.Context, space Space, relays ...Relay) {
+	relayed := watchRelays(append([]Relay{{Current, os.Getpid()}}, relays...))
 	left, complete := await(ctx, func() (left backlog, _ error) {
 		own, err := socketsOf(os.Getpid())
 		if err != nil {
@@ -59,20 +80,21 @@ func AwaitDelivery(ctx context.Context, space Space, relays ...int) {
 	}
 }
 
-// watchRelays returns a function whose result changes when other computers have confirmed something to one of the
-// processes.
-func watchRelays(pids []int) func() uint64 {
+// watchRelays returns a function whose result changes when other computers have confirmed something to one of the relays.
+func watchRelays(relays []Relay) func() uint64 {
 	var unconfirmed uint64
 	var last time.Time
 	return func() uint64 {
 		if time.Since(last) >= relayInterval {
-			sockets, err := tcpSocketsOf(pids...)
-			if err != nil { // This only makes the end of the session less patient.
-				slog.Debug("cannot observe the processes that pass data on", "error", err)
-			}
 			unconfirmed = 0
-			for _, s := range sockets {
-				unconfirmed += s.unconfirmed
+			for _, relay := range relays {
+				sockets, err := relay.sockets()
+				if err != nil { // This only makes the end of the session less patient.
+					slog.Debug("cannot observe a process that passes data on", "error", err)
+				}
+				for _, s := range sockets {
+					unconfirmed += s.unconfirmed
+				}
 			}
 			last = time.Now()
 		}
@@ -80,15 +102,15 @@ func watchRelays(pids []int) func() uint64 {
 	}
 }
 
-// AwaitClosing waits until a process in the current network namespace has ended its direction of all TCP connections. If
-// it is a network stack in user space, it has passed on everything from programs that have already ended. The result says
-// whether this is the case, because AwaitClosing gives up in the same cases as AwaitDelivery.
+// AwaitClosing waits until a relay has ended its direction of all TCP connections. If it is a network stack in user space,
+// it has passed on everything from programs that have already ended. The result says whether this is the case, because
+// AwaitClosing gives up in the same cases as AwaitDelivery.
 //
-// If early is true, the process receives data from programs before it is connected with the server. In this case,
+// If early is true, the relay receives data from programs before it is connected with the server. In this case,
 // AwaitClosing waits for connections that are still being established, too.
-func AwaitClosing(ctx context.Context, pid int, early bool) bool {
+func AwaitClosing(ctx context.Context, relay Relay, early bool) bool {
 	_, complete := await(ctx, func() (backlog, error) {
-		sockets, err := tcpSocketsOf(pid)
+		sockets, err := relay.sockets()
 		return sumBacklog(slices.DeleteFunc(sockets, func(s socket) bool {
 			return !s.isOpen() && !(early && s.state == unix.BPF_TCP_SYN_SENT)
 		})), err
@@ -132,23 +154,6 @@ func resetOnExit(process, fd int) error {
 	}
 	err = unix.SetsockoptLinger(own, unix.SOL_SOCKET, unix.SO_LINGER, &unix.Linger{Onoff: 1, Linger: 0})
 	return os.NewSyscallError("setsockopt", err)
-}
-
-// tcpSocketsOf returns the TCP sockets of processes in the current network namespace.
-func tcpSocketsOf(pids ...int) ([]socket, error) {
-	inodes := make(map[uint64]int)
-	for _, pid := range pids {
-		own, err := socketsOf(pid)
-		if err != nil {
-			return nil, err
-		}
-		maps.Copy(inodes, own)
-	}
-	sockets, err := listSockets(nft.TCP)
-	return slices.DeleteFunc(sockets, func(s socket) bool {
-		_, isOwn := inodes[s.inode]
-		return !isOwn
-	}), err
 }
 
 // socketsOf returns the sockets that a process uses: the file descriptor for each inode. If it has ended, there are none.

@@ -35,6 +35,30 @@ type Process struct {
 // If the current process ends without stopping the program, the kernel kills the program. This does not include its own
 // child processes, unless the program is the init process of a PID namespace.
 func Start(cmd *exec.Cmd) (*Process, error) {
+	return start(cmd, func(p *Process) error { return onLastingThread(p.cmd.Start) })
+}
+
+// StartAfter is like [Start], but it starts the program on a new thread after the given function. The function can change
+// the thread in ways that cannot be undone. For example, the program inherits the network namespace.
+func StartAfter(prepare func() error, cmd *exec.Cmd) (*Process, error) {
+	return start(cmd, func(p *Process) error {
+		started := make(chan error, 1)
+		goOnNewThread(func() {
+			err := prepare()
+			if err == nil {
+				err = p.cmd.Start()
+			}
+			started <- err
+			if err == nil {
+				<-p.done // The kernel would kill the program together with the thread.
+			}
+		})
+		return <-started
+	})
+}
+
+// start starts a program with the given function.
+func start(cmd *exec.Cmd, start func(*Process) error) (*Process, error) {
 	var attributes syscall.SysProcAttr
 	if cmd.SysProcAttr != nil {
 		attributes = *cmd.SysProcAttr
@@ -45,10 +69,11 @@ func Start(cmd *exec.Cmd) (*Process, error) {
 	if cmd.WaitDelay == 0 {
 		cmd.WaitDelay = outputDelay
 	}
-	if err := onLastingThread(cmd.Start); err != nil {
+	p := &Process{cmd: cmd, done: make(chan struct{})}
+	if err := start(p); err != nil {
 		return nil, ExplainStartError(cmd, err)
 	}
-	p := &Process{cmd: cmd, pid: cmd.Process.Pid, done: make(chan struct{})}
+	p.pid = cmd.Process.Pid
 	go p.wait()
 	return p, nil
 }

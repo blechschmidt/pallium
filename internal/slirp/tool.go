@@ -280,7 +280,7 @@ func (p *process) stop() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), finishTimeout)
 	defer cancel()
-	if !network.AwaitClosing(ctx, p.PID(), p.tool.acceptsFirst) {
+	if !network.AwaitClosing(ctx, network.Relay{Space: network.Current, PID: p.PID()}, p.tool.acceptsFirst) {
 		slog.Warn("Servers have not received everything that the programs have sent.", "program", p.tool.name)
 		if err := p.WithPID(network.ResetOnExit); err != nil {
 			slog.Debug("servers can mistake the end of the program for the end of its data", "error", err)

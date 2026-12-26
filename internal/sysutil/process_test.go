@@ -218,6 +218,52 @@ func TestStartFromEndingThread(t *testing.T) {
 	}
 }
 
+// TestStartAfter checks that the program inherits the changes of the thread, which must exist as long as the program.
+func TestStartAfter(t *testing.T) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	cmd := exec.Command("sh", "-c", "umask; echo ready; exec sleep 60")
+	cmd.Stdout = write
+	process, err := StartAfter(func() error {
+		if err := unix.Unshare(unix.CLONE_FS); err != nil {
+			return err
+		}
+		unix.Umask(0o123)
+		return nil
+	}, cmd)
+	write.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer process.Stop(0)
+	output := bufio.NewReader(read)
+	if umask := readLine(t, output); umask != "0123" {
+		t.Errorf("the program has the umask %s", umask)
+	}
+	if own := unix.Umask(0o022); own == 0o123 {
+		t.Error("the change affects other threads")
+	} else {
+		unix.Umask(own)
+	}
+	readLine(t, output)
+	select {
+	case <-process.Done():
+		t.Errorf("the program has ended with its thread: %v", process.Wait())
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := process.Stop(time.Minute); err != nil {
+		t.Error(err)
+	}
+
+	failure := errors.New("failure")
+	if process, err := StartAfter(func() error { return failure }, exec.Command("sleep", "60")); err != failure || process != nil {
+		t.Errorf("got (%v, %v), want the error of the function", process, err)
+	}
+}
+
 // TestParentKilled checks that the kernel ends the program if its parent is killed.
 func TestParentKilled(t *testing.T) {
 	parent := exec.Command("/proc/self/exe", "-test.run=^TestParentKilled$")

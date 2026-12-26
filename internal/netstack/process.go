@@ -72,20 +72,30 @@ type Process struct {
 	process *sysutil.Process
 }
 
+// Options says how the process of a stack starts.
+type Options struct {
+	// Root says that the current process has root privileges on the host. The stack then runs as another user.
+	Root bool
+	// Launch starts the process in the network namespace from which it opens its connections. The default is
+	// [sysutil.Start], which uses that of the current process.
+	Launch func(*exec.Cmd) (*sysutil.Process, error)
+	// Quiet hides warnings.
+	Quiet bool
+}
+
 // Start starts a stack for a TUN device, and waits until it is ready. The context applies only to the start. The caller
 // can close the device afterwards, so that it disappears together with the stack.
 //
-// The process has as few privileges as possible, because it processes packets from untrusted programs. If root says that
-// the current process has root privileges on the host, it runs as another user.
-func Start(ctx context.Context, device *os.File, config Config, root bool, cleanup *sysutil.Cleanup) (*Process, error) {
-	p, err := start(ctx, device, config, root, cleanup)
+// The process has as few privileges as possible, because it processes packets from untrusted programs.
+func Start(ctx context.Context, device *os.File, config Config, options Options, cleanup *sysutil.Cleanup) (*Process, error) {
+	p, err := start(ctx, device, config, options, cleanup)
 	if err != nil {
 		return nil, fmt.Errorf("cannot start the user-mode network stack: %w", err)
 	}
 	return p, nil
 }
 
-func start(ctx context.Context, device *os.File, config Config, root bool, cleanup *sysutil.Cleanup) (*Process, error) {
+func start(ctx context.Context, device *os.File, config Config, options Options, cleanup *sysutil.Cleanup) (*Process, error) {
 	conn, file, err := ipc.Pair()
 	if err != nil {
 		return nil, err
@@ -95,7 +105,7 @@ func start(ctx context.Context, device *os.File, config Config, root bool, clean
 	cmd := reexec.Command(role)
 	cmd.ExtraFiles = []*os.File{file}
 	cmd.Dir, cmd.Stderr = "/", os.Stderr
-	if root {
+	if options.Root {
 		var capabilities []uintptr
 		if config.Mark != 0 {
 			capabilities = append(capabilities, unix.CAP_NET_ADMIN)
@@ -104,7 +114,14 @@ func start(ctx context.Context, device *os.File, config Config, root bool, clean
 			return nil, err
 		}
 	}
-	process, err := sysutil.Start(cmd)
+	launch, level := sysutil.Start, logging.CurrentLevel()
+	if options.Launch != nil {
+		launch = options.Launch
+	}
+	if options.Quiet {
+		level = max(level, slog.LevelError)
+	}
+	process, err := launch(cmd)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +131,7 @@ func start(ctx context.Context, device *os.File, config Config, root bool, clean
 	ctx, cancel := context.WithTimeout(ctx, startTimeout)
 	defer cancel()
 	defer context.AfterFunc(ctx, func() { conn.SetReceiveDeadline(time.Now()) })()
-	if err := conn.Send(startRequest{Config: config, LogLevel: logging.CurrentLevel()}, device); err != nil {
+	if err := conn.Send(startRequest{Config: config, LogLevel: level}, device); err != nil {
 		return nil, err
 	}
 	var response startResponse

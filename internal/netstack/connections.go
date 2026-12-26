@@ -42,7 +42,7 @@ type attempt struct {
 func newConnections(s *netStack) *connections {
 	return &connections{
 		netStack: s, attempts: make(map[stack.TransportEndpointID]attempt),
-		dialer: net.Dialer{Timeout: connectTimeout, Control: s.config.control, KeepAliveConfig: relay.KeepAlive},
+		dialer: s.config.dialer(),
 	}
 }
 
@@ -120,7 +120,14 @@ func (c *connections) connect(request connectionRequest, first *stack.PacketBuff
 
 // dial connects the host with a server.
 func (c *connections) dial(server netip.AddrPort) (*relay.TCP, error) {
-	conn, err := c.dialer.DialTCP(context.Background(), "tcp", netip.AddrPort{}, server)
+	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
+	defer cancel()
+	connect := func() (*net.TCPConn, error) { return c.dialer.DialTCP(ctx, "tcp", netip.AddrPort{}, server) }
+	if c.config.Proxy != nil {
+		connect = func() (*net.TCPConn, error) { return c.config.Proxy.Connect(ctx, &c.dialer, server) }
+	}
+	conn, err := connect()
+	c.problems.note(err)
 	if err != nil {
 		return nil, err
 	}

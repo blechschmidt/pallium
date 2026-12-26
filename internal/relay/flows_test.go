@@ -10,14 +10,16 @@ import (
 
 const testTimeout = 10 * time.Second
 
+type udpFlow = Flow[*net.UDPConn]
+
 func listen() (*net.UDPConn, error) {
 	return net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 }
 
 // getFlow returns the flow with the key. Its packets are ignored.
-func getFlow(t *testing.T, flows *Flows[int], key int) *Flow {
+func getFlow(t *testing.T, flows *Flows[int, *net.UDPConn], key int) *udpFlow {
 	t.Helper()
-	flow, err := flows.Get(key, listen, func(f *Flow) error {
+	flow, err := flows.Get(key, listen, func(f *udpFlow) error {
 		_, err := f.Conn.Read(make([]byte, 1))
 		return err
 	})
@@ -27,8 +29,10 @@ func getFlow(t *testing.T, flows *Flows[int], key int) *Flow {
 	return flow
 }
 
-// hasEnded says whether a flow has closed its socket.
-func (f *Flow) hasEnded() bool { return errors.Is(f.Conn.SetWriteDeadline(time.Now()), net.ErrClosed) }
+// hasEnded returns a condition that says whether a flow has closed its socket.
+func hasEnded(f *udpFlow) func() bool {
+	return func() bool { return errors.Is(f.Conn.SetWriteDeadline(time.Now()), net.ErrClosed) }
+}
 
 func waitFor(t *testing.T, condition func() bool) {
 	t.Helper()
@@ -40,7 +44,7 @@ func waitFor(t *testing.T, condition func() bool) {
 }
 
 func TestFlowLimit(t *testing.T) {
-	flows := NewFlows[int]()
+	flows := NewFlows[int, *net.UDPConn](1)
 	flows.limit = 2
 	first, second := getFlow(t, flows, 1), getFlow(t, flows, 2)
 	first.Continue()
@@ -48,7 +52,7 @@ func TestFlowLimit(t *testing.T) {
 		t.Error("The flows do not remain the same.")
 	}
 	third := getFlow(t, flows, 3)
-	waitFor(t, second.hasEnded)
+	waitFor(t, hasEnded(second))
 	if getFlow(t, flows, 1) != first || getFlow(t, flows, 3) != third {
 		t.Error("Another flow than the oldest one has ended.")
 	}
@@ -59,9 +63,9 @@ func TestFlowLimit(t *testing.T) {
 
 // TestFlowTimeout checks that a flow ends after some time without packets, but not if one has arrived in the meantime.
 func TestFlowTimeout(t *testing.T) {
-	flows := NewFlows[int]()
+	flows := NewFlows[int, *net.UDPConn](1)
 	var waits atomic.Int64 // how many times the table has started to wait for a packet
-	flow, err := flows.Get(1, listen, func(f *Flow) error {
+	flow, err := flows.Get(1, listen, func(f *udpFlow) error {
 		waits.Add(1)
 		_, err := f.Conn.Read(make([]byte, 1))
 		return err
@@ -79,7 +83,7 @@ func TestFlowTimeout(t *testing.T) {
 	start := time.Now()
 	flow.use(timeout)
 	flow.Conn.SetReadDeadline(time.Now())
-	waitFor(t, flow.hasEnded)
+	waitFor(t, hasEnded(flow))
 	if passed := time.Since(start); passed < timeout {
 		t.Errorf("The flow has already ended after %v.", passed)
 	}
@@ -92,23 +96,23 @@ func TestFlowTimeout(t *testing.T) {
 
 // TestFlowReplaced checks that the end of a flow does not affect a newer one with the same key.
 func TestFlowReplaced(t *testing.T) {
-	flows := NewFlows[int]()
+	flows := NewFlows[int, *net.UDPConn](1)
 	flows.limit = 1
 	first := getFlow(t, flows, 1)
 	getFlow(t, flows, 2)
 	replacement := getFlow(t, flows, 1)
-	flows.receive(1, first, func(*Flow) error { return net.ErrClosed }) // as if this call had taken longer
-	if getFlow(t, flows, 1) != replacement || replacement.hasEnded() {
+	flows.receive(1, first, func(*udpFlow) error { return net.ErrClosed }) // as if this call had taken longer
+	if getFlow(t, flows, 1) != replacement || hasEnded(replacement)() {
 		t.Error("The new flow has ended as well.")
 	}
 }
 
 func TestFlowsClose(t *testing.T) {
-	flows := NewFlows[int]()
-	all := []*Flow{getFlow(t, flows, 1), getFlow(t, flows, 2)}
+	flows := NewFlows[int, *net.UDPConn](1)
+	all := []*udpFlow{getFlow(t, flows, 1), getFlow(t, flows, 2)}
 	flows.Close()
 	for i, flow := range all {
-		if !flow.hasEnded() {
+		if !hasEnded(flow)() {
 			t.Errorf("The flow %d has not ended.", i)
 		}
 	}
@@ -122,9 +126,9 @@ func TestFlowSend(t *testing.T) {
 	unused.Close()
 	ended := make(chan struct{})
 	defer close(ended)
-	flow, err := NewFlows[int]().Get(1, func() (*net.UDPConn, error) {
+	flow, err := NewFlows[int, *net.UDPConn](1).Get(1, func() (*net.UDPConn, error) {
 		return net.DialUDP("udp", nil, unused.LocalAddr().(*net.UDPAddr))
-	}, func(*Flow) error {
+	}, func(*udpFlow) error {
 		<-ended
 		return net.ErrClosed
 	})
@@ -147,7 +151,7 @@ func TestFlowSend(t *testing.T) {
 }
 
 func TestFlowError(t *testing.T) {
-	flows := NewFlows[int]()
+	flows := NewFlows[int, *net.UDPConn](1)
 	want := errors.New("no socket")
 	if _, err := flows.Get(1, func() (*net.UDPConn, error) { return nil, want }, nil); err != want {
 		t.Errorf("got the error %v", err)

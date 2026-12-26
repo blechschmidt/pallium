@@ -42,7 +42,7 @@ func (p port) listenUDP() (*net.UDPConn, error) {
 
 // serveUDP passes on datagrams until the context is cancelled.
 func (p port) serveUDP(ctx context.Context, conn *net.UDPConn) {
-	flows := relay.NewFlows[client]()
+	flows := relay.NewFlows[client, *net.UDPConn](1)
 	defer flows.Close()
 	data, control := make([]byte, maxDatagram), make([]byte, 128)
 	for {
@@ -63,7 +63,7 @@ func (p port) serveUDP(ctx context.Context, conn *net.UDPConn) {
 }
 
 // send passes a datagram of a client on to the server. The answers of the server use the given socket.
-func (p port) send(ctx context.Context, flows *relay.Flows[client], from client, conn *net.UDPConn, data []byte) error {
+func (p port) send(ctx context.Context, flows *relay.Flows[client, *net.UDPConn], from client, conn *net.UDPConn, data []byte) error {
 	open := func() (*net.UDPConn, error) {
 		server, err := p.dial(ctx)
 		if err != nil {
@@ -71,7 +71,7 @@ func (p port) send(ctx context.Context, flows *relay.Flows[client], from client,
 		}
 		return server.(*net.UDPConn), nil
 	}
-	flow, err := flows.Get(from, open, func(flow *relay.Flow) error { return answer(flow, from, conn) })
+	flow, err := flows.Get(from, open, func(flow *relay.Flow[*net.UDPConn]) error { return answer(flow, from, conn) })
 	if err != nil {
 		return err
 	}
@@ -79,7 +79,7 @@ func (p port) send(ctx context.Context, flows *relay.Flows[client], from client,
 }
 
 // answer waits for a datagram of the server and passes it on to the client.
-func answer(flow *relay.Flow, to client, conn *net.UDPConn) error {
+func answer(flow *relay.Flow[*net.UDPConn], to client, conn *net.UDPConn) error {
 	var readErr error
 	err := relay.Receive(flow.Conn, func(fd int, buffer []byte) bool {
 		size, err := unix.Read(fd, buffer)
