@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -55,11 +54,7 @@ func runCommand() command {
 }
 
 func shellCommand() command {
-	return programCommand("shell", "Open the default shell inside a running session.", "shell", nil,
-		func(p *process, e execution) (int, error) {
-			e.command = []string{cmp.Or(os.Getenv("SHELL"), "sh")}
-			return p.execute(e)
-		})
+	return programCommand("shell", "Open the default shell inside a running session.", "shell", nil, (*process).execute)
 }
 
 func execCommand() command {
@@ -208,7 +203,7 @@ const lastHop = -1
 
 // execution is a program that runs in the foreground of a session.
 type execution struct {
-	command []string
+	command []string // The default is the shell of the user.
 	root    bool
 	hop     int
 	// pidFile is a file for the ID of the init process of the last namespaces. If it is empty, there is none.

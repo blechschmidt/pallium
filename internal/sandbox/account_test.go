@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"fmt"
 	"os"
 	"os/user"
 	"reflect"
@@ -21,10 +22,11 @@ func TestFindAccount(t *testing.T) {
 		want   Account
 	}{
 		"current user":   {config.Sandbox{}, Account{UID: uid, GID: gid}},
-		"virtual user":   {config.Sandbox{VirtualUser: virtual}, Account{Name: "jane", Home: "/home/jane", UID: uid, GID: gid}},
-		"temporary user": {config.Sandbox{VirtualUser: &config.VirtualUser{Name: "$tmp"}}, Account{Name: "tmp", Home: "/home/tmp", UID: uid, GID: gid}},
+		"only paths":     {config.Sandbox{Paths: &config.Paths{}}, Account{OwnFiles: true, UID: uid, GID: gid}},
+		"virtual user":   {config.Sandbox{VirtualUser: virtual}, Account{Name: "jane", Home: "/home/jane", OwnFiles: true, UID: uid, GID: gid}},
+		"temporary user": {config.Sandbox{VirtualUser: &config.VirtualUser{Name: "$tmp"}}, Account{Name: "tmp", Home: "/home/tmp", OwnFiles: true, UID: uid, GID: gid}},
 		"other user":     {config.Sandbox{User: "root"}, Account{User: &netns.User{}, Name: "root", Home: "/root"}},
-		"both":           {config.Sandbox{User: "root", VirtualUser: virtual}, Account{User: &netns.User{}, Name: "jane", Home: "/home/jane"}},
+		"both":           {config.Sandbox{User: "root", VirtualUser: virtual}, Account{User: &netns.User{}, Name: "jane", Home: "/home/jane", OwnFiles: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := FindAccount(test.config)
@@ -123,6 +125,7 @@ func TestEnvironment(t *testing.T) {
 			Account{User: &netns.User{UID: 5}, Name: "games", Home: "/usr/games", UID: 5, Shell: "/usr/sbin/nologin"},
 			append([]string{"PATH=/bin", "HOMEPAGE=http://x", "LANG=C", "DISPLAY=:0"}, "HOME=/usr/games", "USER=games", "LOGNAME=games", "SHELL=/usr/sbin/nologin"),
 		},
+		"root without files": {Account{User: &netns.User{UID: 5}, Name: "games", Home: "/usr/games", UID: 5, Shell: "/bin/sh"}.Root("/bin/fish"), env},
 	} {
 		t.Run(name, func(t *testing.T) {
 			before := slices.Clone(env)
@@ -133,5 +136,28 @@ func TestEnvironment(t *testing.T) {
 				t.Error("the original environment has changed")
 			}
 		})
+	}
+}
+
+func TestRoot(t *testing.T) {
+	const common = "HOME=/ USER=root LOGNAME=root SHELL=%s PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	account := Account{User: &netns.User{UID: 5}, Name: "jane", Home: "/home/jane", UID: 5, Shell: "/usr/sbin/nologin", OwnFiles: true}
+	for shell, want := range map[string]string{
+		"/bin/fish": "/bin/fish", "/usr/local/bin/zsh": "/usr/local/bin/zsh", "": "/bin/sh", "bash": "/bin/sh",
+		// Programs in the sandbox could create these files.
+		"/home/jane/bin/fish": "/bin/sh", "/tmp/sh": "/bin/sh", "/usr/bin/../../tmp/sh": "/bin/sh", "/usr/bin/tools/sh": "/bin/sh",
+	} {
+		root := account.Root(shell)
+		env := root.Environment([]string{
+			"TERM=xterm", "COLORTERM=truecolor", "LANG=en_US.UTF-8", "LC_TIME=C", "HOME=/home/john", "PATH=/home/jane/bin:/bin", "SHELL=" + shell,
+			"BASH_ENV=/tmp/x", "ENV=/tmp/x", "LD_PRELOAD=/tmp/x", "PROMPT_COMMAND=/tmp/x", "XDG_CONFIG_HOME=/home/jane", "ZDOTDIR=/tmp", "DISPLAY=:0",
+			"LC_ALL=/tmp/x", "TERMINFO=/tmp", "PWD=/tmp", "BASH_FUNC_ls%%=() { /tmp/x; }", "LC=x", "FOO=bar",
+		})
+		if got, want := strings.Join(env, " "), "TERM=xterm COLORTERM=truecolor LANG=en_US.UTF-8 LC_TIME=C "+fmt.Sprintf(common, want); got != want {
+			t.Errorf("%q: got the environment\n%s, want\n%s", shell, got, want)
+		}
+		if root.Home != "/" || root.Shell != want || root.User != nil {
+			t.Errorf("%q: got %+v", shell, root)
+		}
 	}
 }

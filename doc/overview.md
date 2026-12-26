@@ -414,8 +414,12 @@ created, in which you are mapped to UID 0, to serve as an administrative user na
 namespace, network, mount and pid namespaces are set up to isolate everything running inside. In a second step, another
 user namespace is created inside these namespaces as a child of the administrative namespace, and UID 0 is mapped back to
 your UID. This ensures that code inside the child namespace cannot tamper with the configuration of the administrative
-namespace, for example with the mounts. `pallium shell --root` and `pallium exec --root` start programs in the
-administrative namespace, so only use them for programs that you trust.
+namespace, for example with the mounts.
+
+`pallium shell --root` and `pallium exec --root` start programs in the administrative namespace, so only use them for
+programs that you trust. These programs do not find any files of the virtual user by accident, such as a `.bashrc` that
+another program has changed: they start in the root directory, and only get the environment variables for the terminal
+and the language. The same applies if there is no virtual user, but the property `paths`.
 
 ### File System
 

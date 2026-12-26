@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -333,19 +334,23 @@ func (s *Session) Hops() []Hop {
 	return hops
 }
 
-// NewProgram returns a program for the namespaces of the hop with the given index, see [Session.StartProgram]. It runs in the
-// environment and with the identity of the user. In the last namespaces, the sandbox can change both. As root, a program has
-// all privileges in its namespaces, but on the host only if the user has them, too. The standard files, the terminal and the
-// umask are those of the template, which [netns.RunInForeground] provides.
+// NewProgram returns a program for the namespaces of the hop with the given index, see [Session.StartProgram]. Without
+// arguments, it is the shell of the user. It runs in the environment and with the identity of the user. In the last
+// namespaces, the sandbox can change both. As root, a program has all privileges in its namespaces, but on the host only if
+// the user has them, too. The standard files, the terminal and the umask are those of the template, which
+// [netns.RunInForeground] provides.
 func (s *Session) NewProgram(hop int, args []string, root bool, template netns.Program) (netns.Program, error) {
-	program, directory := template, s.state.Workdir
+	program, directory, shell := template, s.state.Workdir, os.Getenv("SHELL")
 	program.Args, program.Env = args, os.Environ()
 	if !root && !security.IsRoot() {
 		program.User = &netns.User{UID: os.Getuid(), GID: os.Getgid()}
 	}
 	if hop == -1 || hop == len(s.state.Chain)-1 {
 		account := s.state.Account
-		if !root && account.User != nil {
+		if root {
+			account = account.Root(shell)
+			shell = cmp.Or(account.Shell, shell)
+		} else if account.User != nil {
 			program.User = account.User
 		}
 		program.Env = account.Environment(program.Env)
@@ -353,6 +358,9 @@ func (s *Session) NewProgram(hop int, args []string, root bool, template netns.P
 			// The current directory may not exist in the sandbox.
 			directory, program.OptionalDir = account.Home, true
 		}
+	}
+	if len(args) == 0 {
+		program.Args = []string{cmp.Or(shell, "sh")}
 	}
 	var err error
 	if program.Dir, err = filepath.Abs(directory); err != nil {

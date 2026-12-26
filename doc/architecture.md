@@ -999,9 +999,15 @@ encrypted. gVisor does not give access to these keyrings, so programs on it need
 visible in `/proc/keys`. A mount on this file would keep programs from creating a sandbox of their own, because the kernel
 only permits a new `/proc` in a user namespace if nothing covers the existing one.
 
-**The environment** of a program is that of the user, apart from the variables that describe the user, and those that lead
-to their home directory (`Account.Environment`). Another user of the system also gets no `XDG_RUNTIME_DIR` and no address
-of the D-Bus, because they have no access to them.
+**The environment** of a program is that of the user, apart from the variables that describe the user, and those that
+lead to their home directory (`Account.Environment`). Another user of the system also gets no `XDG_RUNTIME_DIR` and no
+address of the D-Bus, because they have no access to them.
+
+A program that the user starts as root of the set has power over the sandbox. If it is a shell and reads a `.bashrc`
+that another program has created in the home directory of the virtual user, that program has this power, too. In a
+sandbox with files of its own, programs of root therefore start in the root directory, which is also their home
+directory and in which nobody can create files. They only get the variables for the terminal and the language, and
+`PATH` only contains directories of the system (`Account.Root`).
 
 ## gVisor
 

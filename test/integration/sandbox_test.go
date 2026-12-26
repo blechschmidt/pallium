@@ -246,6 +246,7 @@ func TestVirtualUser(t *testing.T) {
 			t.Errorf("got the status %d", status)
 		}
 	})
+	t.Run("root", func(t *testing.T) { testRootEnvironment(t, home) })
 	f.end()
 	check.nothingRemains()
 
@@ -287,6 +288,43 @@ func TestVirtualUser(t *testing.T) {
 			expectMissing(t, filepath.Join(palliumDirs(t).VirtualUsers(), name))
 		}
 	})
+}
+
+// testRootEnvironment checks that a program of root does not read any files of the virtual user johndoe, who could take control of
+// it then.
+func testRootEnvironment(t *testing.T, home string) {
+	cmd := palliumCommand("exec", "--root", "john", "sh", "-ec", "env | sort; id --user; pwd")
+	cmd.Env = []string{
+		"PATH=/home/johndoe/bin:" + os.Getenv("PATH"), "HOME=/home/johndoe", "XDG_RUNTIME_DIR=" + os.Getenv("XDG_RUNTIME_DIR"), "SHELL=/home/johndoe/bin/sh",
+		"BASH_ENV=/home/johndoe/.bashrc", "TERM=xterm", "LANG=C.UTF-8", "LC_ALL=/home/johndoe/locale",
+	}
+	if configured := os.Getenv("HOME"); configured != "" {
+		cmd.Env[1] = "HOME=" + configured // It determines the place of the profiles.
+	}
+	runCommand(t, cmd, "").expect(t, 0, "HOME=/\nLANG=C.UTF-8\nLOGNAME=root\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nPWD=/\n"+
+		"SHELL=/bin/sh\nTERM=xterm\nUSER=root\n0\n/\n", "")
+
+	execIn(t, "john", "echo 'echo executed > /tmp/planted' > .bashrc")
+	defer os.Remove(home + "/.bashrc")
+	for _, test := range []struct {
+		options       []string
+		want, planted string
+	}{
+		{nil, fmt.Sprintf("/bin/bash-%d", os.Getuid()), "executed\n"}, // This shows that the shell of the virtual user reads the file.
+		{[]string{"--root"}, "/bin/bash-0", "missing\n"},
+	} {
+		u := newTerminalUser(t, terminal.Size{Rows: 31, Columns: 99})
+		cmd := palliumCommand(append(append([]string{"shell"}, test.options...), "john")...)
+		cmd.Env = append(os.Environ(), "SHELL=/bin/bash")
+		f := startProcess(t, cmd, u.use)
+		u.expect("pallium:") // the prompt
+		u.enter("echo $BASH-$(id --user); exit\r")
+		u.expect(test.want)
+		if status := f.wait(); status != 0 {
+			t.Errorf("%q: got the status %d", test.options, status)
+		}
+		expectText(t, execIn(t, "john", "cat /tmp/planted 2> /dev/null || echo missing; rm -f /tmp/planted"), test.planted)
+	}
 }
 
 // ownerOfFile returns the ID of the user to whom a file belongs.
