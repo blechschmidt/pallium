@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -37,9 +38,7 @@ func usePatience(t *testing.T, patience time.Duration) {
 }
 
 func TestAwait(t *testing.T) {
-	const patience = 100 * time.Millisecond
-	usePatience(t, patience)
-	stalled := backlog{connections: 1, unconfirmed: 100}
+	patience, stalled := deliveryPatience, backlog{connections: 1, unconfirmed: 100}
 	for _, test := range []struct {
 		name         string
 		find         func(elapsed time.Duration) (backlog, error)
@@ -49,13 +48,13 @@ func TestAwait(t *testing.T) {
 		{"nothing", func(time.Duration) (backlog, error) { return backlog{}, nil }, true, 0},
 		{"no progress", func(time.Duration) (backlog, error) { return stalled, nil }, false, patience},
 		{"progress", func(elapsed time.Duration) (backlog, error) {
-			if elapsed > 3*patience {
+			if elapsed >= 3*patience {
 				return backlog{}, nil
 			}
 			return backlog{connections: 1, unconfirmed: uint64(time.Hour - elapsed)}, nil
 		}, true, 3 * patience},
 		{"progress of a relay", func(elapsed time.Duration) (backlog, error) {
-			if elapsed > 3*patience {
+			if elapsed >= 3*patience {
 				return backlog{}, nil
 			}
 			return backlog{connections: 1, unconfirmed: 100, relayed: uint64(elapsed / (patience / 2))}, nil
@@ -63,14 +62,16 @@ func TestAwait(t *testing.T) {
 		{"error", func(time.Duration) (backlog, error) { return stalled, errors.New("the reason") }, true, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			start := time.Now()
-			left, complete := await(t.Context(), func() (backlog, error) { return test.find(time.Since(start)) })
-			if waited := time.Since(start); complete != test.wantComplete || waited < test.wantWaiting || waited > test.wantWaiting+5*time.Second {
-				t.Errorf("got %v after %v, want %v after %v", complete, waited, test.wantComplete, test.wantWaiting)
-			}
-			if want := map[bool]backlog{true: {}, false: stalled}[complete]; left != want {
-				t.Errorf("got %+v, want %+v", left, want)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				left, complete := await(t.Context(), func() (backlog, error) { return test.find(time.Since(start)) })
+				if waited := time.Since(start); complete != test.wantComplete || waited != test.wantWaiting {
+					t.Errorf("got %v after %v, want %v after %v", complete, waited, test.wantComplete, test.wantWaiting)
+				}
+				if want := map[bool]backlog{true: {}, false: stalled}[complete]; left != want {
+					t.Errorf("got %+v, want %+v", left, want)
+				}
+			})
 		})
 	}
 }
@@ -279,7 +280,7 @@ func connectWith(t *testing.T, address string, clientMultipath, serverMultipath 
 	}
 	client, server = outgoing.(*net.TCPConn), incoming.(*net.TCPConn)
 	for _, conn := range []*net.TCPConn{client, server} {
-		conn.SetDeadline(time.Now().Add(10 * time.Second))
+		conn.SetDeadline(time.Now().Add(endlessPatience))
 		t.Cleanup(func() { conn.Close() })
 	}
 	return client, server

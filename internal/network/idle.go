@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -20,8 +21,13 @@ import (
 	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
-// idleTime is how long a relay has to do nothing until it certainly has nothing left to do.
-const idleTime = 100 * time.Millisecond
+const (
+	// idleTime is how long a relay has to do nothing until it certainly has nothing left to do.
+	idleTime = 100 * time.Millisecond
+	// minIdleChecks is how often this has to be observed. If the current process gets little processor time, a single check
+	// after a long time could be the only moment in which the relay does nothing.
+	minIdleChecks = 3
+)
 
 // Memory says in which connections a relay can have data in its own memory, although it is doing nothing, and for how long.
 type Memory struct {
@@ -44,16 +50,17 @@ type Memory struct {
 //
 // The result says whether everything has been passed on, because AwaitIdle gives up in the same cases as [AwaitDelivery].
 func AwaitIdle(ctx context.Context, relay Relay, memory Memory) bool {
-	last := time.Now()
-	isIdle := func() bool { return time.Since(last) >= idleTime }
+	lastWork, idleChecks := time.Now(), 0 // when the relay had something to do, and the number of checks since then
+	isIdle := func() bool { return idleChecks >= minIdleChecks && time.Since(lastWork) >= idleTime }
 	return sysutil.WaitWithProgress(ctx, deliveryInterval, cmp.Or(memory.Patience, deliveryPatience), func() (workload, bool) {
 		left, running, err := relay.workload(memory)
 		if err != nil { // This is no reason to keep the session.
 			slog.Warn("It is unknown whether everything that the programs have sent has arrived.", "error", err)
 			return workload{}, true
 		}
+		idleChecks++
 		if running || left.bytes > 0 || left.missing > 0 {
-			last = time.Now()
+			lastWork, idleChecks = time.Now(), 0
 		}
 		return left, left.clients == 0 && isIdle()
 	}) || isIdle()
@@ -136,17 +143,26 @@ func (r Relay) details(sockets []socket) ([]*netlink.TCPInfo, error) {
 // AwaitSettling waits until the given time has passed since the relay has sent something. This is necessary if other
 // computers only pass its data on as long as the relay exists, and if they do not confirm it.
 func AwaitSettling(relay Relay, settling time.Duration) error {
-	sockets, err := relay.sockets()
+	passed, err := relay.sinceSending()
+	time.Sleep(settling - passed)
+	return err
+}
+
+// sinceSending returns the time since the relay has sent something over one of its TCP connections. If it has none, or if
+// this is unknown, the time is endless.
+func (r Relay) sinceSending() (time.Duration, error) {
+	const endless = time.Duration(math.MaxInt64)
+	sockets, err := r.sockets()
 	if err != nil {
-		return err
+		return endless, err
 	}
-	details, err := relay.details(sockets)
-	passed := settling
+	// For a socket that waits for connections, the kernel would always return the current time.
+	details, err := r.details(slices.DeleteFunc(sockets, socket.listens))
+	passed := endless
 	for _, d := range details {
 		passed = min(passed, time.Duration(d.Last_data_sent)*time.Millisecond)
 	}
-	time.Sleep(settling - passed)
-	return err
+	return passed, err
 }
 
 // isRunning says whether one of the threads of a process is not waiting for anything other than a processor or a disk.

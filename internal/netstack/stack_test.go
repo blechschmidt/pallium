@@ -42,7 +42,8 @@ func TestMain(m *testing.M) {
 }
 
 const (
-	testTimeout = 10 * time.Second
+	// testTimeout is much more than anything takes, even if the machine is busy with other tests.
+	testTimeout = 30 * time.Second
 	testMTU     = 1500
 	queueSize   = 1024
 )

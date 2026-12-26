@@ -46,20 +46,20 @@ func WaitFor(ctx context.Context, interval time.Duration, condition func() bool)
 
 // WaitWithProgress is like [WaitFor], but it gives up as soon as there has been no progress for the time of patience. The
 // first result of the function has to change whenever there is progress, and the second one says whether it is complete.
+//
+// Only a check can be the reason to give up. If the current process has been stopped or has not got any processor time,
+// it therefore takes into account what others have achieved in the meantime.
 func WaitWithProgress[State comparable](
 	ctx context.Context, interval, patience time.Duration, check func() (state State, complete bool),
-) bool {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	timer := time.AfterFunc(patience, cancel)
-	defer timer.Stop()
+) (complete bool) {
 	var last State
-	return WaitFor(ctx, interval, func() bool {
-		state, complete := check()
-		if state != last {
-			last = state
-			timer.Reset(patience)
+	progress := time.Now()
+	WaitFor(ctx, interval, func() bool {
+		var state State
+		if state, complete = check(); state != last {
+			last, progress = state, time.Now()
 		}
-		return complete
+		return complete || time.Since(progress) >= patience
 	})
+	return complete
 }
