@@ -1,14 +1,18 @@
 package sandbox
 
 import (
+	"encoding/binary"
 	"errors"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/blechschmidt/pallium/internal/netns"
 )
@@ -202,7 +206,8 @@ func TestPermissions(t *testing.T) {
 	const user, group, otherGroup = 12345, 12346, 12347
 	h := newHost(t, "/closed/", "/group/", "/open/", "/private/")
 	own := uint32(os.Getgid()) // the group of the new files
-	for name, mode := range map[string]fs.FileMode{"/closed": 0o755, "/group": 0o775, "/open": 0o757, "/private": 0o700} {
+	// The owner cannot write to the last one at the moment, but could change this.
+	for name, mode := range map[string]fs.FileMode{"/closed": 0o755, "/group": 0o775, "/open": 0o757, "/private": 0o500} {
 		if err := os.Chmod(h.root+name, mode); err != nil {
 			t.Fatal(err)
 		}
@@ -229,7 +234,39 @@ func TestPermissions(t *testing.T) {
 		}
 	}
 
+	t.Run("access control list", func(t *testing.T) {
+		// This list gives everything to the user, but the permissions only show the maximum for everybody in the list.
+		entries := []struct {
+			tag, permissions uint16
+			id               uint32
+		}{{0x01, 7, math.MaxUint32}, {0x02, 7, user}, {0x04, 5, math.MaxUint32}, {0x10, 7, math.MaxUint32}, {0x20, 5, math.MaxUint32}}
+		list := binary.LittleEndian.AppendUint32(nil, 2) // the version of the format
+		for _, entry := range entries {
+			list = binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(list, uint32(entry.tag)|uint32(entry.permissions)<<16), entry.id)
+		}
+		err := unix.Setxattr(h.root+"/closed", "system.posix_acl_access", list, 0)
+		if errors.Is(err, unix.EOPNOTSUPP) {
+			t.Skip("the file system does not support access control lists")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := h
+		h.programs = &netns.User{UID: user, GID: group}
+		if !h.canChange("/closed") {
+			t.Error("the programs can change a directory because of its access control list")
+		}
+	})
+
 	if os.Getuid() == 0 {
+		// The programs of root on gVisor have access to the files of all users.
+		h.programs = &netns.User{}
+		if err := os.Chown(h.root+"/private", user, group); err != nil {
+			t.Fatal(err)
+		}
+		if !h.canChange("/private") || !h.canEnter("/private") {
+			t.Error("root can change the directory of another user")
+		}
 		return
 	}
 	// The kernel answers for the current user.

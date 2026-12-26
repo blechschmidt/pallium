@@ -335,6 +335,62 @@ func TestNew(t *testing.T) {
 	})
 }
 
+// TestExcluded checks that the sandbox notices excluded files with a new name, and says so if there are too many of them.
+func TestExcluded(t *testing.T) {
+	h := newHost(t, "/tree/visible", "/tree/secret")
+	create := func() *Sandbox {
+		t.Helper()
+		paths := &config.Paths{Mode: config.PathModeBase, Whitelist: []string{h.root + "/tree"}, Blacklist: []string{h.root + "/tree/secret*"}}
+		s, err := New(t.Context(), Settings{Config: config.Sandbox{Paths: paths}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := create()
+	if err := os.Rename(h.root+"/tree/secret", h.root+"/tree/new"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Close(); len(got) != 1 || !strings.Contains(got[0], "/tree/secret, which the profile excludes, is now at ") || len(s.Warnings()) > 0 {
+		t.Errorf("got the warnings %q at the start and %q at the end", s.Warnings(), got)
+	}
+
+	var files []string
+	for i := range maxGuarded + 1 {
+		files = append(files, fmt.Sprintf("/tree/secret-%d", i))
+	}
+	writeFiles(t, h, files...)
+	s = create()
+	const want = "The profile excludes 1001 files that programs could rename. The sandbox only notices it for 1000 of them."
+	if got := s.Warnings(); len(got) != 1 || !strings.HasPrefix(got[0], want) {
+		t.Errorf("got the warnings %q, want %q", got, want)
+	}
+	if got := s.Close(); len(got) > 0 {
+		t.Errorf("got the warnings %q at the end", got)
+	}
+}
+
+// TestPrograms checks for whom the rules matter.
+func TestPrograms(t *testing.T) {
+	current, other := &netns.User{UID: os.Getuid(), GID: os.Getgid()}, &netns.User{UID: 1234, GID: 1235}
+	for name, test := range map[string]struct {
+		settings Settings
+		want     *netns.User
+	}{
+		"current user":    {Settings{}, current},
+		"root":            {Settings{Root: true}, nil},
+		"root on gvisor":  {Settings{Root: true, Config: config.Sandbox{GVisor: true}}, current},
+		"other user":      {Settings{Root: true, Account: Account{User: other}}, other},
+		"explicit root":   {Settings{Root: true, Account: Account{User: &netns.User{}}}, nil},
+		"other on gvisor": {Settings{Root: true, Config: config.Sandbox{GVisor: true}, Account: Account{User: other}}, other},
+		"without root":    {Settings{Config: config.Sandbox{GVisor: true}}, current},
+	} {
+		if got := (&Sandbox{Settings: test.settings}).programs(); !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s: got %+v, want %+v", name, got, test.want)
+		}
+	}
+}
+
 func TestUnavailable(t *testing.T) {
 	paths := &config.Paths{
 		Blacklist: []string{"/dev/kvm"}, Whitelist: []string{"/dev/video*", "/opt", "/dev/null"},

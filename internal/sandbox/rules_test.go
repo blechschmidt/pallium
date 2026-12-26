@@ -629,6 +629,35 @@ func TestPathRules(t *testing.T) {
 		}
 	})
 
+	t.Run("closed directory in a changeable one", func(t *testing.T) {
+		// The programs cannot rename the file itself, but one of the directories above it.
+		h := typicalHost(t)
+		h.open(t, "/home/john/project")
+		const directory, file = "/home/john/project/config", "/home/john/project/config/secret/key"
+		if err := errors.Join(os.Chmod(h.root+directory, 0o755), os.Chmod(h.root+path.Dir(file), 0o755)); err != nil {
+			t.Fatal(err)
+		}
+		result, err := build(h, &config.Paths{Mode: config.PathModeBase, Whitelist: []string{"/home/john/project"}, Blacklist: []string{file}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var targets []string
+		for _, m := range result.mounts {
+			targets = append(targets, m.Target)
+		}
+		if !slices.Contains(targets, directory) || !slices.Equal(result.excluded, []string{file}) {
+			t.Errorf("got mounts at %q and the excluded files %q, want also a mount at %s", targets, result.excluded, directory)
+		}
+	})
+
+	t.Run("links in proc", func(t *testing.T) {
+		// They lead to files of the current process, so programs could not have created them.
+		result, err := build(host{}, &config.Paths{Mode: config.PathModeBase, Bind: []config.BindMount{{Target: "/x", Source: "/proc/self/exe"}, {Target: "/y", Source: "/usr"}}}, nil)
+		if err != nil || len(result.mounts) != 3 || result.mounts[1].Source != "/proc/self/exe" || result.mounts[1].Exact || !result.mounts[2].Exact {
+			t.Errorf("got (%+v, %v)", result.mounts, err)
+		}
+	})
+
 	t.Run("relative source", func(t *testing.T) {
 		t.Chdir("/usr/lib")
 		result, err := build(host{}, &config.Paths{Mode: config.PathModeBase, Bind: []config.BindMount{{Target: "/x", Source: "../share"}}}, nil)
@@ -737,6 +766,16 @@ func TestChangedLinks(t *testing.T) {
 				t.Errorf("got the error %v for root", err)
 			}
 		})
+	}
+}
+
+// TestDefaultLinks checks that links do not cause errors for rules that the user cannot change.
+func TestDefaultLinks(t *testing.T) {
+	h := newHost(t, "/usr/lib/libc.so", "/usr/lib64 -> lib", "/lib -> usr/lib")
+	h.programs = &netns.User{UID: os.Getuid() + 1}
+	h.open(t, "/")
+	if _, err := build(h, nil, nil); err != nil {
+		t.Error(err)
 	}
 }
 

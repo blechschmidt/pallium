@@ -392,6 +392,7 @@ func TestMounts(t *testing.T) {
 	t.Run("original", func(t *testing.T) { testOriginalSource(t) })
 	t.Run("substitute", func(t *testing.T) { testSubstitute(t) })
 	t.Run("prepared links", func(t *testing.T) { testPreparedLinks(t) })
+	t.Run("read-only", func(t *testing.T) { testReadOnlyMount(t) })
 	t.Run("missing source", func(t *testing.T) {
 		for source, original := range map[string]bool{"/nonexistent": false, runtime + "/session": false, runtime + "/missing": true} {
 			set, err := netns.Create(t.Context(), netns.Config{
@@ -561,6 +562,19 @@ func testPreparedLinks(t *testing.T) {
 	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
 		t.Errorf("there are new files outside of the namespaces: %v (%v)", entries, err)
 	}
+}
+
+// testReadOnlyMount checks that a mount keeps its other restrictions when it becomes read-only.
+func testReadOnlyMount(t *testing.T) {
+	directory := t.TempDir()
+	set := createSet(t, netns.Config{Mounts: []netns.Mount{{Target: directory, Type: "tmpfs", Flags: unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC}}})
+	shell(t, set.Start, "mkdir "+directory+"/source; echo content > "+directory+"/source/file")
+	if err := set.Mount(t.Context(), []netns.Mount{{Source: directory + "/source", Target: directory + "/target", ReadOnly: true}}); err != nil {
+		t.Fatal(err)
+	}
+	script := "cd " + directory + "; cat target/file; touch target/file 2> /dev/null || echo read-only; touch source/file; " +
+		"while read -r _ _ _ _ target options _; do case $target in $PWD/target) echo $options;; esac; done < /proc/self/mountinfo"
+	expectOutput(t, set.Start, script, "content\nread-only\nro,nosuid,nodev,noexec,relatime")
 }
 
 // testSeparateDirectory gives a set of namespaces its own version of a directory with all kinds of files.
