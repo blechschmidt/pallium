@@ -105,7 +105,7 @@ func testWithoutPrograms(t *testing.T, c palliumClient) {
 
 	// A sandbox does not need any programs of the system either, with the exception of runsc for gVisor.
 	script := "id -un; pwd; hostname; ls -A /home /old 2>&1; " + fetch + services.WebIPv4Name
-	c.pallium(t, "exec", "--one-shot", `{"sandbox": {"virtuser": "guest", "hostname": "empty", "disable_user_namespaces": true}}`, "sh", "-c", script).
+	c.pallium(t, "exec", "--one-shot", `{"sandbox": {"virtuser": "guest", "hostname": "empty", "unpriv_user_ns": false}}`, "sh", "-c", script).
 		expect(t, 0, "guest\n/home/guest\nempty\nls: /old: No such file or directory\n/home:\nguest\n"+client.IPv4.String(), "")
 
 	profile, packets := filepath.Join(sharedDir(t), "profile.json"), filepath.Join(directory, "packets")
