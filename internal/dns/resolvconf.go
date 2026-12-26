@@ -2,6 +2,7 @@ package dns
 
 import (
 	"bytes"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -26,15 +27,13 @@ func ParseResolvConf(content []byte) []netip.Addr {
 	return servers
 }
 
-// FormatResolvConf returns a resolv.conf file with the given name servers.
+// FormatResolvConf returns a resolv.conf file with the given name servers. Without any, the file is empty, but not nil.
 func FormatResolvConf(servers []netip.Addr) []byte {
-	var content bytes.Buffer
+	content := []byte{}
 	for _, server := range servers {
-		content.WriteString("nameserver ")
-		content.WriteString(server.String())
-		content.WriteByte('\n')
+		content = fmt.Appendf(content, "nameserver %s\n", server)
 	}
-	return content.Bytes()
+	return content
 }
 
 // ReplaceServers replaces the name servers in a resolv.conf file. The other settings remain.

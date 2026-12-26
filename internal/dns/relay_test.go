@@ -131,11 +131,19 @@ func unusedPort(t *testing.T, address netip.Addr) netip.AddrPort {
 // relayTo starts a relay and returns its address.
 func relayTo(t *testing.T, servers ...netip.AddrPort) (address netip.AddrPort, end func() error) {
 	t.Helper()
+	return startForwarder(t, &forwarder{space: network.Current, servers: servers})
+}
+
+func startForwarder(t *testing.T, f *forwarder) (address netip.AddrPort, end func() error) {
+	t.Helper()
 	cleanup := &sysutil.Cleanup{}
 	t.Cleanup(func() { cleanup.Run() })
+	if f.idle != nil {
+		cleanup.Add(f.idle.close)
+	}
 	for {
-		address = unusedPort(t, servers[0].Addr())
-		err := startRelay(loopback, []netip.AddrPort{address}, servers, cleanup)
+		address = unusedPort(t, f.servers[0].Addr())
+		err := startRelay(loopback, []netip.AddrPort{address}, f, cleanup)
 		if err == nil {
 			return address, cleanup.Run
 		}
@@ -472,7 +480,7 @@ func TestRelayEnd(t *testing.T) {
 	}
 	again := &sysutil.Cleanup{}
 	defer again.Run()
-	if err := startRelay(loopback, []netip.AddrPort{relay}, nil, again); err != nil {
+	if err := startRelay(loopback, []netip.AddrPort{relay}, &forwarder{}, again); err != nil {
 		t.Errorf("The address is still in use: %v", err)
 	}
 }

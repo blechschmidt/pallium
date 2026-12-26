@@ -46,6 +46,8 @@ type forwarder struct {
 	servers []netip.AddrPort
 	// preferred is the index of the server that has helped last. It is asked first.
 	preferred atomic.Int32
+	// idle makes the forwarder ask the servers over TCP, unless it is nil. It contains connections for further queries.
+	idle *idleConnections
 }
 
 // StartRelay answers the DNS queries of the computers at a link until the cleanup. It receives them at the given addresses
@@ -55,7 +57,15 @@ func StartRelay(end network.End, addresses, servers []netip.Addr, cleanup *sysut
 	if len(servers) == 0 {
 		servers = []netip.Addr{netip.AddrFrom4([4]byte{127, 0, 0, 1})}
 	}
-	return startRelay(end, withPort(addresses), withPort(servers), cleanup)
+	return startRelay(end, withPort(addresses), &forwarder{space: end.Space, servers: withPort(servers)}, cleanup)
+}
+
+// StartTCPRelay is like [StartRelay], but it asks the servers over TCP, and from another network. This makes it possible to
+// use servers behind a proxy that does not support UDP.
+func StartTCPRelay(end network.End, address netip.Addr, space network.Space, servers []netip.AddrPort, cleanup *sysutil.Cleanup) error {
+	f := &forwarder{space: space, servers: servers, idle: &idleConnections{}}
+	cleanup.Add(f.idle.close)
+	return startRelay(end, withPort([]netip.Addr{address}), f, cleanup)
 }
 
 func withPort(addresses []netip.Addr) []netip.AddrPort {
@@ -66,8 +76,7 @@ func withPort(addresses []netip.Addr) []netip.AddrPort {
 	return result
 }
 
-func startRelay(end network.End, addresses, servers []netip.AddrPort, cleanup *sysutil.Cleanup) error {
-	f := &forwarder{space: end.Space, servers: servers}
+func startRelay(end network.End, addresses []netip.AddrPort, f *forwarder, cleanup *sysutil.Cleanup) error {
 	for _, address := range addresses {
 		conn, err := end.ListenPacket("udp", address.String())
 		if err != nil {
@@ -196,6 +205,9 @@ func (f *forwarder) order() []int {
 
 // ask sends a query to a server and returns the answer.
 func (f *forwarder) ask(ctx context.Context, server netip.AddrPort, query []byte) ([]byte, error) {
+	if f.idle != nil {
+		return f.askOverTCP(ctx, server, query)
+	}
 	// Each query has a socket of its own, because it is harder to forge an answer to a random port.
 	conn, err := f.dial(ctx, "udp", server)
 	if err != nil {
@@ -215,7 +227,7 @@ func (f *forwarder) ask(ctx context.Context, server netip.AddrPort, query []byte
 				return false
 			}
 			readErr = os.NewSyscallError("read", err)
-			if err == nil && size >= headerLength && [2]byte(buffer) == [2]byte(query) && isAnswer(buffer) {
+			if err == nil && isAnswerTo(buffer[:size], query) {
 				answer = slices.Clone(buffer[:size])
 			}
 			return true
@@ -249,6 +261,11 @@ func (f *forwarder) dial(ctx context.Context, protocol string, server netip.Addr
 		return err
 	})
 	return conn, err
+}
+
+// isAnswerTo says whether a message is the answer to a query.
+func isAnswerTo(message, query []byte) bool {
+	return len(message) >= headerLength && [2]byte(message) == [2]byte(query) && isAnswer(message)
 }
 
 // isAnswer says whether a message is an answer, and not a query.

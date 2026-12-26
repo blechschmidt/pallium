@@ -54,8 +54,8 @@ func TestFormatResolvConf(t *testing.T) {
 	if got := ParseResolvConf(content); !slices.Equal(got, servers) {
 		t.Errorf("got %v after reading the result, want %v", got, servers)
 	}
-	if got := FormatResolvConf(nil); len(got) != 0 {
-		t.Errorf("got %q without servers, want an empty file", got)
+	if got := FormatResolvConf(nil); got == nil || len(got) != 0 {
+		t.Errorf("got %#v without servers, want an empty file", got) // Without a file, programs would use the one of the host.
 	}
 }
 
