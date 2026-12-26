@@ -69,6 +69,9 @@ type (
 		NoNewPrivileges bool
 		Umask           *int
 		Terminal        *terminal.Size
+
+		// ownTerminal says that the standard files are a terminal that belongs to the program. Clients cannot set it.
+		ownTerminal bool
 	}
 
 	// signalRequest is any further message of a client.
@@ -76,18 +79,23 @@ type (
 		Signal syscall.Signal
 	}
 
-	// programResponse is a message of the init process. It contains exactly one of its fields, apart from Dir.
+	// programResponse is a message of the init process. It contains exactly one of Started, Error and Exited.
 	programResponse struct {
 		// Started is the process ID in the namespaces. If the program has a terminal, its controller is attached.
 		Started int `json:",omitempty"`
-		// Dir is the working directory of the program. It is part of the same message as Started.
+		// Dir is the working directory of the program. It belongs to Started.
 		Dir ipc.Bytes `json:",omitempty"`
-		// Error is the reason why the program could not be started.
+		// Error is the reason why the program could not be started, or why its status is not known.
 		Error *ipc.Error `json:",omitempty"`
 		// Exited is the wait status. No further message follows.
 		Exited *syscall.WaitStatus `json:",omitempty"`
+		// Position is where the program has stopped reading from a regular file as its standard input. It belongs to Exited. Only
+		// programs on gVisor need it.
+		Position *int64 `json:",omitempty"`
 	}
 )
+
+func exited(status syscall.WaitStatus) programResponse { return programResponse{Exited: &status} }
 
 // Process is a program in a set of namespaces.
 type Process struct {
@@ -98,15 +106,33 @@ type Process struct {
 	// Terminal is the controller of the terminal, if the program has one. It is closed by Close.
 	Terminal *os.File
 
-	conn   *ipc.Conn
-	done   chan struct{}
-	status syscall.WaitStatus // valid when done is closed
-	err    error              // valid when done is closed
+	conn *ipc.Conn
+	done chan struct{}
+	// The following fields are valid when done is closed.
+	status   syscall.WaitStatus
+	position *int64 // see programResponse
+	err      error
 }
 
 // startProgram starts a program through a connection to an init process, and closes the connection if that fails. The
 // context applies only to the start.
-func startProgram(ctx context.Context, conn *ipc.Conn, program Program) (_ *Process, err error) {
+func startProgram(ctx context.Context, conn *ipc.Conn, program Program) (*Process, error) {
+	files, closeFiles, err := program.files()
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	defer closeFiles()
+	request := programRequest{
+		Args: ipc.Convert[ipc.Bytes](program.Args), Env: ipc.Convert[ipc.Bytes](program.Env), Dir: ipc.Bytes(program.Dir),
+		OptionalDir: program.OptionalDir, User: program.User, NoNewPrivileges: program.NoNewPrivileges, Umask: program.Umask, Terminal: program.Terminal,
+	}
+	return requestProgram(ctx, conn, request, files, program.Terminal != nil)
+}
+
+// requestProgram is the part of startProgram that communicates with the other process. The last argument says whether this
+// process has to send the controller of a terminal.
+func requestProgram(ctx context.Context, conn *ipc.Conn, request any, files []*os.File, terminal bool) (_ *Process, err error) {
 	defer func() {
 		if err != nil {
 			conn.Close()
@@ -115,16 +141,6 @@ func startProgram(ctx context.Context, conn *ipc.Conn, program Program) (_ *Proc
 	// The connection could be to a process that does not answer.
 	stop := context.AfterFunc(ctx, func() { conn.SetReceiveDeadline(time.Now()) })
 	defer stop()
-
-	files, closeFiles, err := program.files()
-	if err != nil {
-		return nil, err
-	}
-	defer closeFiles()
-	request := programRequest{
-		Args: ipc.Convert[ipc.Bytes](program.Args), Env: ipc.Convert[ipc.Bytes](program.Env), Dir: ipc.Bytes(program.Dir),
-		OptionalDir: program.OptionalDir, User: program.User, NoNewPrivileges: program.NoNewPrivileges, Umask: program.Umask, Terminal: program.Terminal,
-	}
 	if err := conn.Send(request, files...); errors.Is(err, syscall.EPIPE) {
 		return nil, errInitEnded
 	} else if err != nil {
@@ -140,7 +156,7 @@ func startProgram(ctx context.Context, conn *ipc.Conn, program Program) (_ *Proc
 	case err != nil:
 	case response.Error != nil:
 		err = response.Error
-	case (len(received) == 1) != (program.Terminal != nil):
+	case (len(received) == 1) != terminal:
 		err = errors.New("the init process has sent an invalid answer")
 	}
 	if err != nil {
@@ -152,7 +168,7 @@ func startProgram(ctx context.Context, conn *ipc.Conn, program Program) (_ *Proc
 		return nil, context.Cause(ctx)
 	}
 	p := &Process{PID: response.Started, Dir: string(response.Dir), conn: conn, done: make(chan struct{})}
-	if program.Terminal != nil {
+	if terminal {
 		p.Terminal = received[0]
 	}
 	go p.wait()
@@ -194,10 +210,12 @@ func (p *Process) wait() {
 		p.err = errInitEnded
 	case err != nil:
 		p.err = err
+	case response.Error != nil:
+		p.err = response.Error
 	case response.Exited == nil:
 		p.err = errors.New("the init process has sent an invalid answer")
 	default:
-		p.status = *response.Exited
+		p.status, p.position = *response.Exited, response.Position
 	}
 }
 

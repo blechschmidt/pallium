@@ -48,6 +48,24 @@
     "user": "tester"
   },
   {
+    "name": "gvisor-root",
+    "description": "Programs on gVisor: files, terminals, identity, isolation, sockets and failures, as root",
+    "tests": "^(TestGVisor|TestGVisorSandbox|TestGVisorUser|TestGVisorFailure|TestGuestNamespace)$",
+    "user": "root"
+  },
+  {
+    "name": "gvisor-user",
+    "description": "The same without root privileges",
+    "tests": "^(TestGVisor|TestGVisorSandbox|TestGVisorFailure|TestGuestNamespace)$",
+    "user": "tester"
+  },
+  {
+    "name": "gvisor-network",
+    "description": "Tunnels, DNS and port forwarding for programs on gVisor, for root and other users",
+    "tests": "^TestGVisorNetwork$",
+    "user": "root"
+  },
+  {
     "name": "namespaces-root",
     "description": "Namespaces, mounts, programs, terminals and joining sessions, as root",
     "tests": "^(TestNamespaces|TestNetworkAccess|TestMounts|TestRootMount|TestResolvConfOverlay|TestCreateCancelled|TestPrivileged|TestPrograms|TestJoin|TestTerminal|TestSignals)$",

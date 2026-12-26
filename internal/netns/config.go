@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/blechschmidt/pallium/internal/gvisor"
 	"github.com/blechschmidt/pallium/internal/ipc"
 )
 
@@ -27,6 +28,8 @@ type Config struct {
 	Mounts []Mount
 	// Restrictions apply to all programs in the namespaces, whoever starts them.
 	Restrictions Restrictions
+	// GVisor makes all programs run on gVisor instead of on the kernel of the host. No program can start before StartGuest.
+	GVisor *gvisor.Installation
 }
 
 // Restrictions take away possibilities from programs.
@@ -55,6 +58,8 @@ type (
 		Mounts   []mountInstruction `json:",omitempty"`
 		Separate *separation        `json:",omitempty"`
 		Read     ipc.Bytes          `json:",omitempty"` // the path of a file whose content is the answer
+		// StartGuest starts gVisor.
+		StartGuest bool `json:",omitempty"`
 	}
 
 	setupRequest struct {
@@ -65,7 +70,11 @@ type (
 		Hostname      string
 		Mounts        []mountInstruction
 		Restrictions  Restrictions
+		GVisor        *installation
 	}
+
+	// installation is a gvisor.Installation.
+	installation struct{ Runsc, Companions ipc.Bytes }
 
 	// separation contains the arguments of Separate.
 	separation struct {
@@ -93,10 +102,21 @@ type controlResponse struct {
 }
 
 func newSetupRequest(c Config) *setupRequest {
-	return &setupRequest{
+	request := &setupRequest{
 		UserNamespace: c.UserNamespace, EtcDir: ipc.Bytes(c.EtcDir), Files: c.Files, RuntimeDir: ipc.Bytes(c.RuntimeDir),
 		Hostname: c.Hostname, Mounts: encodeMounts(c.Mounts), Restrictions: c.Restrictions,
 	}
+	if c.GVisor != nil {
+		request.GVisor = &installation{ipc.Bytes(c.GVisor.Runsc), ipc.Bytes(c.GVisor.Companions)}
+	}
+	return request
+}
+
+func decodeInstallation(i *installation) *gvisor.Installation {
+	if i == nil {
+		return nil
+	}
+	return &gvisor.Installation{Runsc: string(i.Runsc), Companions: string(i.Companions)}
 }
 
 func encodeMounts(mounts []Mount) []mountInstruction {

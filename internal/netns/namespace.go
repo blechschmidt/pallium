@@ -23,8 +23,11 @@ import (
 	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
-// initGrace is the time that an init process has to end all programs and itself.
-const initGrace = programGrace + killTime + 2*time.Second
+// initGrace is the time that an init process has to end all programs and itself. With gVisor, there are two such processes.
+const (
+	initGrace      = programGrace + killTime + 2*time.Second
+	guestInitGrace = programGrace + killTime + guestGrace + initGrace
+)
 
 // Namespace is a set of namespaces: network, mount, PID, IPC, UTS and, if necessary, user. It exists as long as its init
 // process, which ends together with the current process at the latest.
@@ -33,6 +36,7 @@ type Namespace struct {
 	proc    *os.File // the directory /proc/<pid> of the init process
 	network *os.File // the network namespace
 	overlay bool     // whether changes to /etc are invisible for the host
+	guest   bool     // whether programs run on gVisor
 	cleanup sysutil.Cleanup
 
 	mu      sync.Mutex // allows only one request at a time
@@ -53,7 +57,7 @@ func Create(ctx context.Context, config Config) (_ *Namespace, err error) {
 	if err := errors.Join(validateMounts(config.Mounts), validateFiles(config.Files)); err != nil {
 		return nil, err
 	}
-	n := &Namespace{overlay: config.EtcDir != ""}
+	n := &Namespace{overlay: config.EtcDir != "", guest: config.GVisor != nil}
 	if len(config.Files) > 0 && !n.overlay {
 		return nil, errNoOverlay
 	}
@@ -160,10 +164,14 @@ func (n *Namespace) startInit(userNamespace bool) error {
 // their end, and the kernel can deliver what they have sent.
 func (n *Namespace) EndPrograms() error {
 	n.control.CloseWrite() // tells the init process to end, unless it has already ended
+	grace := initGrace
+	if n.guest {
+		grace = guestInitGrace
+	}
 	select {
 	case <-n.init.Done():
 		return nil
-	case <-time.After(initGrace):
+	case <-time.After(grace):
 		return n.init.Stop(0)
 	}
 }
@@ -284,6 +292,13 @@ func (n *Namespace) Mount(ctx context.Context, mounts []Mount) error {
 // If there is no such directory, nothing changes.
 func (n *Namespace) Separate(ctx context.Context, directory string, without ...string) error {
 	_, err := n.request(ctx, controlRequest{Separate: &separation{ipc.Bytes(directory), without}})
+	return err
+}
+
+// StartGuest starts gVisor, on which all programs in the namespaces run from now on. The interfaces and routes have to exist
+// already, because gVisor reads them only once.
+func (n *Namespace) StartGuest(ctx context.Context) error {
+	_, err := n.request(ctx, controlRequest{StartGuest: true})
 	return err
 }
 

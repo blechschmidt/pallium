@@ -275,7 +275,7 @@ of the row:
 | CFG-40 | `gui` with `"xpra"`, the same as `true` | `pallium/sandbox.py:445` | `pallium/sandbox.py`, `pallium/xpra.py` | `internal/gui` | `TestParseSandbox/gui` | todo T11 |
 | CFG-41 | `gui` with `"expose"`: make the X11 socket of the host available ([F43](#findings)) | `pallium/sandbox.py:448` | `pallium/sandbox.py` | `internal/gui` | `integration.TestGUI/expose` | todo T11 |
 | CFG-42 | `audio` ([F34](#findings)) | `README.md:262` | `pallium/sandbox.py`, `pallium/audio.py` | `internal/audio` | `integration.TestAudio` | stub T11 |
-| CFG-43 | `gvisor` | `README.md:112` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestGVisor/kernel` | todo T10 |
+| CFG-43 | `gvisor` | `README.md:112` | `pallium/sandbox.py` | `internal/gvisor`, `internal/netns`, `internal/sandbox` | `integration.TestGVisor/kernel` | pass |
 | CFG-44 | `paths.mode` with `"append"` (default): rules extend the default rules of a virtual user | `pallium/sandbox.py:586` | `pallium/sandbox.py` | `internal/sandbox` | `TestPathRules/append` | pass |
 | CFG-45 | `paths.mode` with `"base"`: rules start with an empty file system | `pallium/sandbox.py:587` | `pallium/sandbox.py` | `internal/sandbox` | `TestPathRules/base`, `integration.TestPaths/base_mode` | pass |
 | CFG-46 | `paths.bind`: list of `[target, source]` | `README.md:117`, `doc/examples.md:98` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/bind` | pass |
@@ -426,17 +426,20 @@ of the row:
 | SBX-08 | Blacklisted paths are covered by files and directories without permissions | `pallium/sandbox.py:264` | `pallium/sandbox.py` | `internal/netns`, `internal/sandbox` | `integration.TestPaths/blacklist`, `integration.TestRootMount/denied` | pass |
 | SBX-09 | Missing mount points are created. If this is not permitted in a directory, a new one with the same content takes its place, where the Python version failed | `pallium/sandbox.py:181` | `pallium/sandbox.py` | `internal/netns` | `integration.TestPaths/missing_target`, `integration.TestMounts/substitute` | pass |
 | SBX-10 | Rules for nested paths apply from the root down, and exact paths take precedence over patterns | `pallium/sandbox.py:205` | `pallium/sandbox.py` | `internal/sandbox` | `TestPathRules/precedence` | pass |
-| SBX-11 | With gVisor, system calls are handled by the gVisor kernel | `README.md:8`, `doc/FAQ.md:3` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestGVisor/kernel` | todo T10 |
-| SBX-12 | With gVisor, `exec` and `shell` join the running container | `pallium/sandbox.py:661` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestGVisor/exec` | todo T10 |
-| SBX-13 | With gVisor, interactive programs can use the terminal | `pallium/sandbox.py:737` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestGVisor/terminal` | todo T10 |
-| SBX-14 | With gVisor, a command given as a string runs through a shell ([F40](#findings)) | `pallium/sandbox.py:696` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestGVisor/shell_command` | stub T10 |
-| SBX-15 | `gvisor-init` maps the user with `--uid-map` and `--gid-map` and takes over the terminal with `--controlling-terminal` ([F42](#findings)) | `pallium/gvisor-init/main.c:67` | `pallium/gvisor-init/main.c` | `internal/sandbox` | `integration.TestGVisor/identity` | todo T10 |
-| SBX-16 | `gvisor-init` options `--mount-root`, `--exec-file` and `--rm` ([F42](#findings)) | `pallium/gvisor-init/main.c:64` | `pallium/gvisor-init/main.c` | `internal/sandbox` | `integration.TestGVisor` | stub T10 |
+| SBX-11 | With gVisor, system calls are handled by the gVisor kernel | `README.md:8`, `doc/FAQ.md:3` | `pallium/sandbox.py` | `internal/gvisor`, `internal/netns`, `internal/sandbox` | `integration.TestGVisor/kernel` | pass |
+| SBX-12 | With gVisor, `exec` and `shell` join the running container | `pallium/sandbox.py:661` | `pallium/sandbox.py` | `internal/gvisor`, `internal/netns`, `internal/sandbox` | `integration.TestGVisor/exec` | pass |
+| SBX-13 | With gVisor, interactive programs can use the terminal | `pallium/sandbox.py:737` | `pallium/sandbox.py` | `internal/netns` | `integration.TestGVisor/terminal` | pass |
+| SBX-14 | With gVisor, a command given as a string runs through a shell ([F40](#findings)) | `pallium/sandbox.py:696` | `pallium/sandbox.py` | `internal/session` | `integration.TestGVisorSandbox/shell_command` | pass |
+| SBX-15 | With gVisor, programs have the ID of the user in a user namespace of their own, and control the terminal. These are the options `--uid-map`, `--gid-map` and `--controlling-terminal` of `gvisor-init` ([F42](#findings)) | `pallium/gvisor-init/main.c:67` | `pallium/gvisor-init/main.c` | `internal/netns` | `integration.TestGVisor/identity`, `integration.TestGVisor/terminal` | pass |
+| SBX-16 | `gvisor-init` options `--mount-root`, `--exec-file` and `--rm` ([F42](#findings)) | `pallium/gvisor-init/main.c:64` | `pallium/gvisor-init/main.c` | – | – | dropped |
 | SBX-17 | With `gui`, applications use a nested X11 server and cannot reach the one of the host | `README.md:263`, `pallium/xpra.py:33` | `pallium/xpra.py`, `pallium/xlib.py` | `internal/gui` | `integration.TestGUI/host_socket` | todo T11 |
 | SBX-18 | X11 access for programs that run as another user ([F35](#findings)) | `README.md:261`, `pallium/graphics.py:96` | `pallium/graphics.py`, `pallium/xlib.py` | `internal/gui` | `integration.TestGUI/other_user` | stub T11 |
 | SBX-19 | A Unix socket proxy relays audio to the PulseAudio daemon of the calling user ([F34](#findings)) | `README.md:266`, `pallium/audio.py:119` | `pallium/audio.py` | `internal/audio` | `integration.TestAudio/proxy` | stub T11 |
 | SBX-20 | As root, the application can run as another real user, which the property `user` selects ([F36](#findings)) | `README.md:287`, `pallium/profiles.py:113` | `pallium/profiles.py`, `pallium/sandbox.py` | `internal/sandbox` | `integration.TestRealUser` | pass |
-| SBX-21 | With gVisor, a program in any other namespace than the last one, which `--namespace` selects, runs without gVisor | `README.md:225`, `pallium/sandbox.py:635` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestGVisor/namespace` | todo T10 |
+| SBX-21 | With gVisor, a program in any other namespace than the last one, which `--namespace` selects, runs without gVisor | `README.md:225`, `pallium/sandbox.py:635` | `pallium/sandbox.py` | `internal/netns`, `internal/session` | `integration.TestGVisorSandbox/namespace` | pass |
+
+SBX-16 is not necessary: the Python version never uses these options, and in Go, pallium itself takes the place of
+`gvisor-init` ([F42](#findings)).
 
 ## Networking behavior
 
@@ -577,7 +580,7 @@ options `-device` and `-proxy` on with two dashes ([F59](#findings)).
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| PYT-28 | `test_gvisor` | `tests/test_sandbox.py:28` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestGVisor/kernel` | todo T10 |
+| PYT-28 | `test_gvisor` | `tests/test_sandbox.py:28` | `pallium/sandbox.py` | `internal/gvisor`, `internal/netns`, `internal/sandbox` | `integration.TestGVisorSandbox/only_gvisor` | pass |
 | PYT-29 | `test_virtuser` | `tests/test_sandbox.py:43` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/sandbox` | `integration.TestVirtualUser/identity` | pass |
 | PYT-30 | `test_minimal_filesystem` | `tests/test_sandbox.py:56` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/base_mode` | pass |
 | PYT-31 | `test_blacklist` | `tests/test_sandbox.py:75` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/blacklist` | pass |
@@ -627,9 +630,9 @@ Where the code of each file goes, and in which step.
 | `pallium/exceptions.py` | `internal/config` | T03 | Go errors need no common class. Each package defines its own ones |
 | `pallium/filesystem.py` | `internal/netns` | T04 | The overlay on `/etc` |
 | `pallium/graphics.py` | `internal/gui` | T11 |  |
-| `pallium/gvisor-init/main.c` | `internal/sandbox` | T10 |  |
-| `pallium/gvisor-init/Makefile` | – | T10 | Needed only while the C version exists |
-| `pallium/gvisor-init/nolibc/` | – | T10 | Kernel headers for the C version |
+| `pallium/gvisor-init/main.c` | `internal/netns` | T10 | pallium itself runs on gVisor in place of this program |
+| `pallium/gvisor-init/Makefile` | – | T10 | Only for the C program |
+| `pallium/gvisor-init/nolibc/` | – | T10 | Only for the C program |
 | `pallium/hops/__init__.py` | `internal/hops` | T03 | Registry of the hop types |
 | `pallium/hops/dummy.py` | `internal/hops`, `internal/session` | T06 | The session adds the last hop |
 | `pallium/hops/hop.py` | `internal/hops`, `internal/session`, `internal/tunnel` | T03, T08 | Parsing first, then DNS and routes |
@@ -651,7 +654,7 @@ Where the code of each file goes, and in which step.
 | `pallium/profiles.py` | `internal/session`, `internal/config`, `internal/network`, `internal/nft` | T03, T05, T06 | Profile loading, network setup, session lifecycle |
 | `pallium/resolvconf.py` | `internal/dns` | T04 |  |
 | `pallium/runtime.py` | `internal/config`, `internal/network` | T03, T07 | Directories first, then the detection of IPv6 |
-| `pallium/sandbox.py` | `internal/sandbox`, `internal/config` | T03, T10 | Parsing first, then the sandbox itself |
+| `pallium/sandbox.py` | `internal/sandbox`, `internal/netns`, `internal/gvisor`, `internal/config` | T03, T10 | Parsing first, then the sandbox itself |
 | `pallium/security.py` | `internal/security` | T03 |  |
 | `pallium/slirp.py` | `internal/slirp`, `internal/forward` | T07 | By default, `internal/netstack` replaces the external programs |
 | `pallium/sysutil.py` | `internal/sysutil`, `internal/netns`, `internal/ipc`, `internal/network` | T04, T05 | The standard library and `golang.org/x/sys/unix` replace the calls of the C library |
@@ -720,8 +723,8 @@ Python tests that need namespaces have not been run.
 | F38 | The skeleton directory is not copied for the temporary user `$tmp`. | code | Copy it. |
 | F39 | The home of a virtual user is mounted at `/home/<name>`, not over the original home. `/var/cache` is not replaced by a `tmpfs`; like every path that is not whitelisted, it does not exist in the sandbox. | run | Keep the behavior and correct the documentation. |
 | F40 | With gVisor, a command given as a string does not run through a shell. `"chromium"` works, `"chromium --incognito"` does not. | code | Run it through a shell, as without gVisor. |
-| F41 | `unpriv_user_ns: false` cannot be combined with `gvisor: true`. | code | Support it, or report a readable error. |
-| F42 | `gvisor-init` tests for `--controlling-terminal` the wrong way round, so every other argument triggers the action. pallium never uses its options `--mount-root`, `--exec-file` and `--rm`. | code | Fix the check. Drop the unused options. |
+| F41 | `unpriv_user_ns: false` cannot be combined with `gvisor: true`. | code | Support it. |
+| F42 | `gvisor-init` tests for `--controlling-terminal` the wrong way round, so every other argument triggers the action. pallium never uses its options `--mount-root`, `--exec-file` and `--rm`. | code | pallium itself takes the place of `gvisor-init`. Drop the unused options. |
 | F43 | `gui: "expose"` fails if `DISPLAY` contains a screen number, as in `:0.0`, and does nothing if `DISPLAY` is not a local display. | run | Parse `DISPLAY` completely, and report other displays. |
 | F44 | Port forwarding works only with slirpnetstack. With slirp4netns, it ends in a traceback; as root without `force_slirp`, it is silently ignored. The FAQ still calls it a future idea. | code | Support it in every mode, or report an error. Document the property. |
 | F45 | `outbound_interface` has an effect only as root and without slirp. Otherwise, it is silently ignored. | code | Support it in every mode, or report an error. |

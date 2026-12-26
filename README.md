@@ -86,7 +86,7 @@ The following additional software is required depending on the hop chain and nee
 | OpenConnect (script)    | openconnect                                                                                                                                |
 | GUI isolation           | [Xpra](https://xpra.org/)                                                                                                                  |
 | Unprivileged sandboxing | none (or [slirpnetstack](https://github.com/tun2proxy/slirpnetstack) or [slirp4netns](https://github.com/rootless-containers/slirp4netns)) |
-| Kernel isolation        | [gVisor](https://github.com/google/gvisor)                                                                                                 |
+| Kernel isolation        | runsc, with the directory gvisor-bin (see [gVisor](/doc/overview.md#gvisor))                                                               |
 
 Nothing else is necessary. For example, pallium does not use `ip`, `nft`, `iptables` or `mount`, but configures the
 kernel itself.
@@ -233,7 +233,8 @@ privileges, this is either real root or fake root, i.e. a user-mapped UID and GI
 namespace.
 
 For debugging purposes, you can also specify the network namespace index using `--namespace`, which supports
-Python-style indexes. Note that entering namespaces this way may disable sandbox features such as gvisor.
+Python-style indexes. Note that only the last namespace belongs to the sandbox. Programs in the other ones can access all
+of your files, and never run on gVisor.
 
 The options `--quiet` and `--pid-file` work as in `run`.
 

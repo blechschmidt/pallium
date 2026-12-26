@@ -132,6 +132,9 @@ func TestDocumentedProfiles(t *testing.T) {
 				Bind: []BindMount{{"/mnt", "/home/you/Downloads"}},
 			}
 		},
+		"doc/overview.md: gVisor": func(c *Config) {
+			c.Sandbox.GVisor, c.Sandbox.VirtualUser = true, &VirtualUser{Name: "browser", Skeleton: "/etc/skel"}
+		},
 		"doc/overview.md: Real Users": func(c *Config) {
 			c.Sandbox.User, c.Sandbox.VirtualUser = "john", &VirtualUser{Name: "browser", Skeleton: "/etc/skel"}
 		},

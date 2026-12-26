@@ -361,23 +361,24 @@ object `sandbox` changes this:
 | virtuser | A [virtual user](#virtual-users), who has a home directory of their own. |
 | paths | [Restrictions of the file system](#file-system). The name `files` has the same meaning. |
 | user | The name of the [user of the system](#real-users) who runs the programs. This requires root privileges. |
+| gvisor | If set to `true`, the programs run on the kernel of [gVisor](#gvisor) instead of that of the system. |
 | unpriv_user_ns | If set to `false`, the programs cannot create [user namespaces](#user-namespaces). |
 | workdir | The directory in which programs start. (Default: the home directory of the virtual or real user in the sandbox. If there is no such user, the current directory.) |
 | hostname | The name of the computer inside the session. (Default: `pallium`) |
 | gui | Access to the screen, see [GUI Commands and Audio](/README.md#gui-commands-and-audio). |
 | audio | Access to the sound server, see [GUI Commands and Audio](/README.md#gui-commands-and-audio). |
 
-A session with one of the properties `virtuser`, `paths`, `user` or `unpriv_user_ns` is a sandbox. In a sandbox, no
-program can gain privileges. For example, `sudo` and `su` do not work there, not even in a shell that
+A session with one of the properties `virtuser`, `paths`, `user`, `gvisor` or `unpriv_user_ns` is a sandbox. In a
+sandbox, no program can gain privileges. For example, `sudo` and `su` do not work there, not even in a shell that
 `pallium shell --root` has opened.
 
 The programs get the environment variables of the shell in which you start pallium. If one of them contains a secret,
 such as a password or an access token, remove it before you start a program that you do not trust, for example with
 `env -u GITHUB_TOKEN pallium run my_profile`.
 
-A sandbox does not limit how much memory, processor time and disk space the programs use, and it does not protect the
-system from programs that exploit vulnerabilities of the Linux kernel. The programs can also use the network, including
-the [services of the host](#access-to-the-host), unless you restrict it with `routes`.
+A sandbox does not limit how much memory, processor time and disk space the programs use. Without [gVisor](#gvisor), it
+does not protect the system from programs that exploit vulnerabilities of the Linux kernel. The programs can also use the
+network, including the [services of the host](#access-to-the-host), unless you restrict it with `routes`.
 
 ### Virtual Users
 
@@ -528,6 +529,48 @@ a sandbox of their own no longer work, for example Chromium and Flatpak. Do not 
 to use this property, because this would remove more protection than it adds.
 
 The property is available on the architectures amd64, 386, arm64 and arm.
+
+### gVisor
+
+Normally, programs in a sandbox use the kernel of the system directly. If one of them exploits a vulnerability of the
+kernel, it can leave the sandbox. [gVisor](https://gvisor.dev/) is another kernel, which runs as a normal process. It
+handles the system calls of the programs itself, and only needs a small part of the real kernel for this. The largest
+part is for network connections, which gVisor passes on so that they use the network of the session. No root privileges
+are necessary to use gVisor:
+
+```json
+{
+  "sandbox": {
+    "gvisor": true,
+    "virtuser": "browser"
+  }
+}
+```
+
+gVisor does not determine which files the programs can access. Only a [virtual user](#virtual-users) or the property
+[`paths`](#file-system) does. Without them, programs on gVisor can access all of your files.
+
+gVisor consists of the program `runsc` and, in newer releases, the directory `gvisor-bin` next to it. The
+[installation guide of gVisor](https://gvisor.dev/docs/user_guide/install/) explains how to get them. `runsc` has to be a
+statically linked program, as the official releases are, and the version of Linux has to be at least 5.2.
+
+Some things are different on gVisor:
+
+- Not every program works, because gVisor does not have all features of Linux. Programs also start more slowly, and
+  everything that involves many files takes longer.
+- `/dev`, `/proc` and `/sys` always exist, and gVisor determines what is in them. Devices of the system, such as
+  `/dev/video*`, are not available. pallium shows a warning if the property `paths` contains such a path, because these
+  rules have no effect.
+- If root runs the programs, they cannot use raw sockets. For example, `ping` only works for other users.
+- gVisor checks the permissions of files itself, and does not know access control lists (ACLs). If an ACL is the only
+  reason why a [real user](#real-users) cannot access a file, do not make this file available.
+- Programs can start other programs even from file systems that are mounted with the option `noexec`.
+
+Root on gVisor is not root of the system. However, such a program can still change all files that are available in the
+sandbox, for example those in `/usr`. If you run pallium as root, select [another user](#real-users) with gVisor, too.
+
+Only the programs in the last namespace of a session run on gVisor. Those of the hops, such as OpenVPN, and those that you
+start in another namespace with [`--namespace`](/README.md#shell) use the kernel of the system.
 
 ## Bridging
 

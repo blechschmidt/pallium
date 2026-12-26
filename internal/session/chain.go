@@ -161,7 +161,7 @@ func (c *chain) connect(ctx context.Context) error {
 		}
 	}
 	c.warnAboutServers()
-	return nil
+	return c.sandbox.Start(ctx, c.sets[len(c.sets)-1])
 }
 
 // warnAboutServers tells the user if programs cannot look up names, unless the profile requires this.

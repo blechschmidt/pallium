@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -29,6 +30,9 @@ const (
 	defaultPath = "/bin:/usr/bin"
 )
 
+// errMissingFiles means that a client has not followed the protocol.
+var errMissingFiles = errors.New("cannot start the program: standard input, output or error is missing")
+
 // server is the part of the init process that starts programs and collects ended processes.
 //
 // The process must not start other processes in any other way, for example with os/exec, because the server collects
@@ -37,6 +41,11 @@ type server struct {
 	userNamespace bool
 	restrictions  Restrictions
 	reports       sync.WaitGroup // the clients that have to be told that their program has ended
+	// usesGuest says that programs only run on gVisor. As long as guest is nil, they cannot start.
+	usesGuest bool
+	guest     atomic.Pointer[guestKernel]
+	// abandoned is closed if the session has ended, but nobody reads the rest of the output.
+	abandoned chan struct{}
 
 	// mu keeps the server from collecting processes while one is being started. The standard library collects the process
 	// itself if the start fails. It also makes sure that a signal cannot hit a new process with the same ID.
@@ -45,14 +54,38 @@ type server struct {
 	ending   bool // whether no more programs can be started
 }
 
+// runningProgram is a child process.
 type runningProgram struct {
+	server *server
 	pid    int
 	done   chan struct{}
 	status unix.WaitStatus // valid when done is closed
 }
 
+type (
+	// startedProgram is a program that has been started for a client.
+	startedProgram struct {
+		program    programControl
+		pid        int
+		directory  string
+		controller *os.File // of the terminal, if the client has requested one
+	}
+
+	programControl interface {
+		// signal sends a signal to the process group of the program, unless the program has already ended.
+		signal(syscall.Signal)
+		// end ends the process group.
+		end()
+		// wait waits until the program has ended, and returns the last message for the client.
+		wait() programResponse
+	}
+)
+
 func newServer(userNamespace bool, restrictions Restrictions) *server {
-	s := &server{userNamespace: userNamespace, restrictions: restrictions, programs: make(map[int]*runningProgram)}
+	s := &server{
+		userNamespace: userNamespace, restrictions: restrictions, abandoned: make(chan struct{}),
+		programs: make(map[int]*runningProgram),
+	}
 	ended := make(chan os.Signal, 1) // One is enough, because each signal causes all ended processes to be collected.
 	signal.Notify(ended, syscall.SIGCHLD)
 	go func() {
@@ -71,43 +104,47 @@ func (s *server) serve(conn *ipc.Conn) {
 	if err != nil {
 		return // The client has ended.
 	}
-	directory, err := s.workingDirectory(request)
-	var program *runningProgram
-	var controller *os.File
-	if err == nil {
-		program, controller, err = s.start(request, directory, files)
+	start := s.start
+	if s.usesGuest {
+		start = s.startOnGuest
 	}
+	s.serveRequest(conn, request, files, start)
+}
+
+// serveRequest is the part of serve after the first message.
+func (s *server) serveRequest(
+	conn *ipc.Conn, request programRequest, files []*os.File, start func(programRequest, []*os.File) (*startedProgram, error),
+) {
+	started, err := start(request, files)
 	closeAll(files)
 	if err != nil {
 		conn.Send(programResponse{Error: ipc.NewError(err)})
 		return
 	}
 	defer s.reports.Done()
-	response := programResponse{Started: program.pid, Dir: ipc.Bytes(directory)}
-	if controller != nil {
+	response := programResponse{Started: started.pid, Dir: ipc.Bytes(started.directory)}
+	if started.controller != nil {
 		// Without closing it here, the program would not notice that the client has closed the terminal.
-		err = conn.Send(response, controller)
-		controller.Close()
+		err = conn.Send(response, started.controller)
+		started.controller.Close()
 	} else {
 		err = conn.Send(response)
 	}
 	if err != nil {
-		s.end(program)
+		started.program.end()
 		return
 	}
 	go func() {
 		for {
 			var request signalRequest
 			if _, err := conn.Receive(&request, 0); err != nil {
-				s.end(program)
+				started.program.end()
 				return
 			}
-			s.signal(program, request.Signal)
+			started.program.signal(request.Signal)
 		}
 	}()
-	<-program.done
-	status := syscall.WaitStatus(program.status)
-	conn.Send(programResponse{Exited: &status})
+	conn.Send(started.program.wait())
 }
 
 // workingDirectory returns the directory in which a program starts. If the kernel did not find it or denied the access, the
@@ -149,45 +186,47 @@ func (s *server) withAccessOf(user *User, f func() error) error {
 	return <-result
 }
 
-// start starts a program. If the client has requested a terminal, start also returns its controller.
-func (s *server) start(
-	request programRequest, directory string, files []*os.File,
-) (_ *runningProgram, controller *os.File, err error) {
+// start starts a program on the kernel of the host.
+func (s *server) start(request programRequest, files []*os.File) (_ *startedProgram, err error) {
+	directory, err := s.workingDirectory(request)
+	if err != nil {
+		return nil, err
+	}
 	args, env := ipc.Convert[string](request.Args), ipc.Convert[string](request.Env)
 	if len(args) == 0 {
-		return nil, nil, errors.New("cannot start a program without a name")
+		return nil, errors.New("cannot start a program without a name")
 	}
 	if request.Terminal == nil && len(files) < standardFiles {
-		return nil, nil, fmt.Errorf("cannot start %s: standard input, output or error is missing", args[0])
+		return nil, errMissingFiles
 	}
 	path, err := lookPath(args[0], env, directory)
 	if err != nil {
-		return nil, nil, fmt.Errorf("cannot start %s: %w", args[0], err)
+		return nil, fmt.Errorf("cannot start %s: %w", args[0], err)
 	}
 
 	attributes := &syscall.SysProcAttr{Setsid: true}
 	if request.User != nil {
 		s.setUser(attributes, *request.User)
 	}
-	var terminalController *os.File
+	attributes.Setctty = request.Terminal != nil || request.ownTerminal // Ctty is 0, which is standard input.
+	started := &startedProgram{directory: directory}
 	if request.Terminal != nil {
 		var programTerminal *os.File
-		if terminalController, programTerminal, err = terminal.Open(*request.Terminal); err != nil {
-			return nil, nil, err
+		if started.controller, programTerminal, err = terminal.Open(*request.Terminal); err != nil {
+			return nil, err
 		}
 		defer programTerminal.Close()
 		defer func() {
 			if err != nil {
-				terminalController.Close()
+				started.controller.Close()
 			}
 		}()
 		if attributes.Credential != nil {
 			// Some programs open the terminal by its name.
 			if err := programTerminal.Chown(int(attributes.Credential.Uid), -1); err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 		}
-		attributes.Setctty = true // Ctty is 0, which is standard input.
 		files = append([]*os.File{programTerminal, programTerminal, programTerminal}, files...)
 	}
 	program, err := s.launch(path, args, files, &syscall.ProcAttr{Dir: directory, Env: env, Sys: attributes},
@@ -196,9 +235,10 @@ func (s *server) start(
 		if errors.Is(err, unix.ENOENT) { // lookPath has found the program itself.
 			err = fmt.Errorf("its interpreter or dynamic linker is missing: %w", err)
 		}
-		return nil, nil, fmt.Errorf("cannot start %s: %w", path, err)
+		return nil, fmt.Errorf("cannot start %s: %w", path, err)
 	}
-	return program, terminalController, nil
+	started.program, started.pid = program, program.pid
+	return started, nil
 }
 
 // launch starts a program with the given files. If necessary, it starts pallium in its place, which becomes the program.
@@ -267,7 +307,7 @@ func (s *server) prepareThread(request programRequest) error {
 
 // fork starts a program on a thread for which the given function has been called.
 func (s *server) fork(path string, args []string, attributes *syscall.ProcAttr, prepare func() error) (*runningProgram, error) {
-	program := &runningProgram{done: make(chan struct{})}
+	program := &runningProgram{server: s, done: make(chan struct{})}
 	result := make(chan error)
 	go func() {
 		result <- func() error {
@@ -320,24 +360,27 @@ func (s *server) collect() bool {
 	}
 }
 
-// signal sends a signal to the process group of a program, unless the program has already ended.
-func (s *server) signal(program *runningProgram, signal syscall.Signal) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.programs[program.pid] == program {
-		unix.Kill(-program.pid, signal) // Invalid signals have no effect.
+func (p *runningProgram) signal(signal syscall.Signal) {
+	p.server.mu.Lock()
+	defer p.server.mu.Unlock()
+	if p.server.programs[p.pid] == p {
+		unix.Kill(-p.pid, signal) // Invalid signals have no effect.
 	}
 }
 
-// end ends the process group of a program whose client has disappeared.
-func (s *server) end(program *runningProgram) {
-	s.signal(program, unix.SIGTERM)
-	s.signal(program, unix.SIGCONT) // A stopped program would not notice the first signal.
+func (p *runningProgram) end() {
+	p.signal(unix.SIGTERM)
+	p.signal(unix.SIGCONT) // A stopped program would not notice the first signal.
 	select {
-	case <-program.done:
+	case <-p.done:
 	case <-time.After(programGrace):
-		s.signal(program, unix.SIGKILL)
+		p.signal(unix.SIGKILL)
 	}
+}
+
+func (p *runningProgram) wait() programResponse {
+	<-p.done
+	return exited(syscall.WaitStatus(p.status))
 }
 
 // errNotInPath is the reason if no directory contains a program.

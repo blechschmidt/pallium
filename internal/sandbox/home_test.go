@@ -208,7 +208,7 @@ func TestNew(t *testing.T) {
 	create := func(t *testing.T, c config.Sandbox, homes string) netns.Config {
 		t.Helper()
 		c.Hostname = "computer"
-		s, err := New(t.Context(), Settings{Config: c, Account: account, Homes: homes})
+		s, err := New(t.Context(), Settings{Config: c, Account: account, Homes: homes, Programs: map[string]string{"runsc": "/bin/true"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -236,6 +236,9 @@ func TestNew(t *testing.T) {
 			want := netns.Restrictions{NoNewPrivileges: true, DisableUserNamespaces: test.disableUserNamespaces}
 			if got.Mounts != nil || got.Restrictions != want {
 				t.Errorf("got %+v, want no mounts and %+v", got, want)
+			}
+			if (got.GVisor != nil) != test.sandbox.GVisor || got.GVisor != nil && got.GVisor.Runsc != "/bin/true" {
+				t.Errorf("got the installation %+v of gVisor", got.GVisor)
 			}
 		})
 	}
@@ -299,4 +302,27 @@ func TestNew(t *testing.T) {
 			t.Errorf("got (%+v, %v), want the error %q", s, err, want)
 		}
 	})
+}
+
+func TestUnavailable(t *testing.T) {
+	paths := &config.Paths{
+		Blacklist: []string{"/dev/kvm"}, Whitelist: []string{"/dev/video*", "/opt", "/dev/null"},
+		Bind:    []config.BindMount{{Target: "/dev/snd", Source: "/dev/snd"}, {Target: "/camera", Source: "/dev/video0"}},
+		FSMount: []config.FSMount{{Target: "/sys/fs/bpf", Type: "bpf"}, {Target: "/scratch", Type: "tmpfs"}},
+	}
+	for _, test := range []struct {
+		sandbox config.Sandbox
+		want    []string
+	}{
+		{config.Sandbox{Paths: paths, GVisor: true}, []string{"/dev/video*", "/dev/snd", "/sys/fs/bpf"}},
+		{config.Sandbox{Paths: paths}, nil},
+		{config.Sandbox{GVisor: true}, nil},
+	} {
+		if got := Unavailable(test.sandbox); !slices.Equal(got, test.want) {
+			t.Errorf("got %q, want %q", got, test.want)
+		}
+	}
+	if !slices.Contains(paths.Whitelist, "/opt") {
+		t.Error("the rules have changed")
+	}
 }

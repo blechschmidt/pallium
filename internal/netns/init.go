@@ -56,20 +56,31 @@ func runInit() error {
 	if request.Setup == nil {
 		return errors.New("the first message does not contain the configuration")
 	}
-	etc, err := setUp(request.Setup)
+	etc, guest, err := setUp(request.Setup)
 	if err != nil {
 		return conn.Send(controlResponse{Error: ipc.NewError(err)})
 	}
 	server := newServer(request.Setup.UserNamespace, request.Setup.Restrictions)
+	server.usesGuest = guest != nil
 	if err := conn.Send(controlResponse{}); err != nil {
 		return err
+	}
+	failure := make(chan error, 1)
+	fail := func(err error) {
+		failure <- err
+		conn.SetReceiveDeadline(time.Now())
 	}
 	for {
 		var request controlRequest
 		files, err := conn.Receive(&request, 1)
 		if err != nil { // The supervisor has closed the connection or has ended.
 			server.endAll()
-			return nil
+			select {
+			case err := <-failure:
+				return err
+			default:
+				return nil
+			}
 		}
 		var content []byte
 		switch {
@@ -77,6 +88,15 @@ func runInit() error {
 			if client, err := ipc.FromFile(files[0]); err == nil {
 				go server.serve(client)
 			}
+			continue
+		case request.StartGuest && guest != nil:
+			files := guest
+			guest = nil
+			go func() { // It takes a while. The supervisor can end the session meanwhile.
+				err := server.startGuest(files, fail)
+				files.close()
+				conn.Send(controlResponse{Error: ipc.NewError(err)})
+			}()
 			continue
 		case request.Files != nil:
 			err = etc.replace(request.Files)
@@ -113,53 +133,61 @@ func discardSignals() {
 	}()
 }
 
-// setUp prepares the namespaces.
-func setUp(request *setupRequest) (*etc, error) {
+// setUp prepares the namespaces. The second result is nil if the set does not use gVisor.
+func setUp(request *setupRequest) (_ *etc, guest *guestFiles, err error) {
+	defer func() {
+		if err != nil && guest != nil {
+			guest.close()
+		}
+	}()
 	mounts, err := newMounter(decodeMounts(request.Mounts))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer mounts.close()
 	// The host must not see any of the following mounts.
 	if err := unix.Mount("", "/", "", unix.MS_SLAVE|unix.MS_REC, ""); err != nil {
-		return nil, fmt.Errorf("cannot separate the mounts from those of the host: %w", err)
+		return nil, nil, fmt.Errorf("cannot separate the mounts from those of the host: %w", err)
 	}
 	if err := mounts.open(true); err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if guest, err = openGuestFiles(decodeInstallation(request.GVisor)); err != nil {
+		return nil, nil, err
 	}
 	etc, err := newEtc(string(request.EtcDir), request.UserNamespace)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := etc.replace(request.Files); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := mountProc(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := setUpNetwork(request.UserNamespace); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if request.Hostname != "" {
 		if err := unix.Sethostname([]byte(request.Hostname)); err != nil {
-			return nil, fmt.Errorf("cannot set the host name to %q: %w", request.Hostname, err)
+			return nil, nil, fmt.Errorf("cannot set the host name to %q: %w", request.Hostname, err)
 		}
 	}
 	if request.RuntimeDir != "" {
 		// This comes before the sources are opened, because a pattern of the user can include the directory. Only the owner can
 		// use the replacement, so that a pallium in the namespaces can also store its state there.
 		if err := mount("tmpfs", string(request.RuntimeDir), "tmpfs", systemMountFlags, "mode=0700"); err != nil {
-			return nil, fmt.Errorf("cannot hide the state of the sessions: %w", err)
+			return nil, nil, fmt.Errorf("cannot hide the state of the sessions: %w", err)
 		}
 	}
 	if err := mounts.open(false); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := mounts.perform(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	etc.addMounts(mounts.mounts)
-	return etc, nil
+	return etc, guest, nil
 }
 
 // setUpNetwork makes the network namespace usable for programs that only need the loopback interface.
@@ -209,6 +237,24 @@ func (s *server) endAll() {
 	s.mu.Lock()
 	s.ending = true
 	s.mu.Unlock()
+	if guest := s.guest.Load(); guest != nil {
+		guest.end() // Its programs would otherwise end without a chance to finish their work.
+	}
+	endProcesses(s.collect)
+	timer := time.AfterFunc(killTime, func() { close(s.abandoned) })
+	s.reports.Wait()
+	timer.Stop()
+}
+
+func (s *server) isEnding() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ending
+}
+
+// endProcesses ends all processes in the PID namespace, except for the current one, which has to be the init process. The
+// function says whether there are any left.
+func endProcesses(remain func() bool) {
 	for _, step := range []struct {
 		signal unix.Signal
 		wait   time.Duration
@@ -216,8 +262,7 @@ func (s *server) endAll() {
 		unix.Kill(-1, step.signal)
 		unix.Kill(-1, unix.SIGCONT) // A stopped process would not notice SIGTERM.
 		for deadline := time.Now().Add(step.wait); time.Now().Before(deadline); time.Sleep(endInterval) {
-			if !s.collect() {
-				s.reports.Wait()
+			if !remain() {
 				return
 			}
 		}

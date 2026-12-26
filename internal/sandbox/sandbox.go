@@ -13,6 +13,7 @@ import (
 
 	"github.com/blechschmidt/pallium/internal/config"
 	"github.com/blechschmidt/pallium/internal/dns"
+	"github.com/blechschmidt/pallium/internal/gvisor"
 	"github.com/blechschmidt/pallium/internal/netns"
 	"github.com/blechschmidt/pallium/internal/security"
 	"github.com/blechschmidt/pallium/internal/transfer"
@@ -28,6 +29,8 @@ type Settings struct {
 	// ConfigDir is the directory with the whole configuration of pallium. The programs must not see it, because it contains
 	// passwords, and the files of all virtual users.
 	ConfigDir string
+	// Programs replaces external programs. It comes from the global configuration.
+	Programs map[string]string
 }
 
 // Sandbox describes the restrictions for the last namespaces of a session.
@@ -35,6 +38,7 @@ type Sandbox struct {
 	Settings
 	mounts []netns.Mount
 	files  map[string]netns.File
+	gvisor *gvisor.Installation // nil if the programs run on the kernel of the host
 }
 
 // RestrictsFiles says whether programs can only access some of the files.
@@ -45,9 +49,31 @@ func Restricts(c config.Sandbox) bool {
 	return RestrictsFiles(c) || c.User != "" || c.GVisor || c.DisableUserNamespaces
 }
 
+// Unavailable returns the paths and patterns in the rules that should make something available, but do not because of gVisor.
+func Unavailable(c config.Sandbox) []string {
+	if !c.GVisor || c.Paths == nil {
+		return nil
+	}
+	names := slices.Clone(c.Paths.Whitelist)
+	for _, m := range c.Paths.Bind {
+		names = append(names, m.Target)
+	}
+	for _, m := range c.Paths.FSMount {
+		names = append(names, m.Target)
+	}
+	return slices.DeleteFunc(names, func(name string) bool { return !gvisor.Covers(name) })
+}
+
 // New prepares the sandbox of a session. If there is a virtual user without a home directory, it creates one.
 func New(ctx context.Context, settings Settings) (*Sandbox, error) {
 	s := &Sandbox{Settings: settings}
+	if settings.Config.GVisor {
+		installation, err := gvisor.Find(settings.Programs)
+		if err != nil {
+			return nil, err
+		}
+		s.gvisor = &installation
+	}
 	if !RestrictsFiles(settings.Config) {
 		return s, nil
 	}
@@ -150,6 +176,7 @@ func (s *Sandbox) Configure(c *netns.Config) {
 	c.Restrictions = netns.Restrictions{
 		NoNewPrivileges: Restricts(s.Config), DisableUserNamespaces: s.Config.DisableUserNamespaces,
 	}
+	c.GVisor = s.gvisor
 }
 
 // home returns the mount for the home directory of a virtual user.
@@ -188,6 +215,14 @@ func (s *Sandbox) Complete(ctx context.Context, set *netns.Namespace) error {
 	}
 	defer root.Close()
 	return copySkeleton(ctx, *user, transfer.Location{Root: root, Path: s.Account.Home}, s.owner())
+}
+
+// Start finishes the sandbox as soon as the network of the namespaces is complete. No program can start earlier.
+func (s *Sandbox) Start(ctx context.Context, set *netns.Namespace) error {
+	if s.gvisor == nil {
+		return nil
+	}
+	return set.StartGuest(ctx)
 }
 
 // sortedCopy returns the elements of a list without duplicates.

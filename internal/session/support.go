@@ -58,6 +58,5 @@ func checkSupport(c config.Config, root bool) error {
 	}
 	missing(sandbox.Property("gui"), c.Sandbox.GUI != config.GUIUnchanged)
 	missing(sandbox.Property("audio"), c.Sandbox.Audio)
-	missing(sandbox.Property("gvisor"), c.Sandbox.GVisor)
 	return errors.Join(errs...)
 }

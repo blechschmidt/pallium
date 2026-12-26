@@ -26,6 +26,7 @@ the namespaces of a session.
 - [Services of the host](#services-of-the-host)
 - [Mounts](#mounts)
 - [Sandbox](#sandbox)
+- [gVisor](#gvisor)
 - [Terminal and signals](#terminal-and-signals)
 - [Cleanup](#cleanup)
 - [Trust boundaries](#trust-boundaries)
@@ -136,7 +137,8 @@ created.
    can already use the previous ones.
 3. As soon as the last set exists, it opens the [forwarded ports](#port-forwarding), and connects the set with the host
    in the opposite direction if the profile contains a [bridge](#bridge).
-4. It writes the file `state` and answers `ready`. From then on, other processes can use the session.
+4. With the property `gvisor`, it starts [gVisor](#gvisor) in the last set.
+5. It writes the file `state` and answers `ready`. From then on, other processes can use the session.
 
 The programs of the user run in the last set. If they shared it with a hop, they could interfere with it, for example
 with its routes. That is why the session adds a hop of the type `dummy` to the chain, which does nothing. This is not
@@ -916,6 +918,7 @@ supervisor calls it before it creates the first set, so mistakes in a profile ha
 | Another user of the system | The identity of the programs, see [User and group IDs](#user-and-group-ids) |
 | No new privileges | `PR_SET_NO_NEW_PRIVS` for all programs of every sandbox, including those that run as root of the set |
 | No user namespaces | A filter for system calls |
+| Another kernel | The programs run on [gVisor](#gvisor) |
 
 **Rules for the file system.** `rules.go` creates a tree of all paths for which there is a rule. A rule is always at the
 real path of a file, without symbolic links, and the links on the way to it become part of the tree as well. Otherwise, a
@@ -945,6 +948,90 @@ use it. If another user has no access to the executable file of pallium, `reexec
 **The environment** of a program is that of the user, apart from the variables that describe the user, and those that lead
 to their home directory (`Account.Environment`). Another user of the system also gets no `XDG_RUNTIME_DIR` and no address
 of the D-Bus, because they have no access to them.
+
+## gVisor
+
+[gVisor](https://gvisor.dev/) is a kernel that runs as a normal process and handles the system calls of the programs
+itself. With the property `gvisor`, the programs in the last set of a session run on it:
+
+```
+pallium internal init             init process of the set
+├─ runsc run …                    starts the processes of gVisor
+│  └╌ pallium internal guest-init       PID 1 on gVisor
+└─ runsc exec …                   one process for each program
+   └╌ pallium internal guest-program    wrapper of the program
+      └╌ firefox …                      program
+```
+
+The processes behind a dotted line run on gVisor. The kernel of the host does not know them. Everything else is as
+without gVisor: the init process creates the same mounts, and gVisor uses the network namespace of the set
+(`--network=host`). Tunnels, DNS servers, port forwarding and the rules for the file system therefore work in the same
+way, and a program that gets out of gVisor is still in the set.
+
+**Start.** The init process starts gVisor when the network and the mounts are complete, because gVisor reads the
+interfaces and routes only once. Before that, no program can start in the set. If gVisor ends unexpectedly, no program is
+left, so the session ends with the reason as the error.
+
+**Mount namespace.** `runsc` gets a mount namespace of its own (`replaceRootForRunsc`). It only contains `runsc` with its
+directory `gvisor-bin`, `/dev/null`, `/proc`, an empty `/tmp`, the configuration, and the root directory of the set. A
+profile can therefore exclude `runsc` from the sandbox, and programs cannot change it. It is no longer available when the
+set has got its new root directory. That is why the init process creates a mount without a place before (`open_tree`), and
+gives it one later (`move_mount`). Both system calls exist since Linux 5.2. The namespace receives later mounts from the
+set, for example those that [cover new name services](#dns).
+
+**File systems of gVisor.** `/dev`, `/proc` and `/sys` come from gVisor. Root on gVisor can unmount them. Therefore, the
+directories of the set below them are covered in the mount namespace of `runsc`, so that not those of the host appear.
+
+**Programs.** `runsc` can start programs, but it does not behave like the init process. For example, it cannot create a
+user namespace in which the program has the ID of the user, it reports errors only as text, and it does not end a process
+group. That is why it only starts pallium itself again, as a wrapper. The wrapper gets the same request from the init
+process as the init process has got from the client, and starts the program with the same code (`server.start`). The
+executable of pallium does not have to exist in the sandbox, because `runsc` gets it as an open file (`--exec-fd`).
+Orphaned processes become children of `guest-init`. It also ends all processes at the end of the session, because the init
+process of the set cannot see them.
+
+**Standard files.** gVisor can use files of the host, but it treats some of them differently than Linux does. `stdio.go`
+and `guest.go` compensate for this:
+
+| File | Difference on gVisor | Solution |
+|---|---|---|
+| Regular file | The program starts at the beginning instead of the current position, so it would overwrite what is already in the file | The program writes to a pipe, and the init process passes on the data. For the input, the wrapper sets the position and reports it at the end, so that the next program continues there |
+| Pipe, device | gVisor makes the file non-blocking for all processes that use it, which can then fail | The init process opens the file again |
+| Network connection | Not supported | The init process passes on the data |
+| Any output | A program that writes although nobody reads any more does not get `SIGPIPE`, so `yes \| head` would not end | The program writes to a pipe on gVisor, and the wrapper passes on the data |
+
+The exit status arrives only after all output that the program has written.
+
+**Terminal.** The init process creates the terminal, as for all other programs. It is the controlling terminal of
+`runsc exec`, which passes the signals for Ctrl+C or a new size on to gVisor. The wrapper gives it up in favor of the
+program.
+
+**Privileges.** These are the decisions about what gVisor and the programs on it may do:
+
+- The wrapper has only the capabilities that it needs: none for another user of the system, and `CAP_SETFCAP` for the user
+  who has started pallium, because this is necessary for mapping root. The program has none in both cases. Programs that
+  run as root have capabilities, but only on gVisor. All processes have `no_new_privs`.
+- In contrast to Linux, gVisor does not protect PID 1 from signals. `guest-init` therefore has a user ID that nobody else
+  has, and only the capability to end the processes of others. Root on gVisor can still end it, and then the session ends.
+- The init process does not trust the wrapper, which a program that runs as root can control. It checks its messages like
+  those of any other client, and waits for it at the end of the session only for a limited time.
+- Because of `--network=host`, gVisor passes network connections on to the kernel of the host. The network stack of gVisor
+  would protect this part of the kernel, too, but it would need a network interface and routes of its own. It would no
+  longer be certain that programs on gVisor use the network in the same way as all others.
+- `runsc` does not get the option `--net-raw`. Only root could use raw sockets anyway, and gVisor would need access to
+  further parts of the kernel of the host, such as packet sockets.
+- Programs can connect to the Unix sockets of the host that the profile makes available (`--host-uds`), as without gVisor.
+- The programs see changes to files immediately (`--file-access=shared`), and change the files themselves instead of a
+  copy in memory (`--overlay2=none`). Otherwise, `pallium cp` and two sessions of the same virtual user would not work.
+
+### Decision: pallium as the helper program
+
+The Python version has a small helper program in C for gVisor, `gvisor-init`. The Go version uses its own executable. It
+is a statically linked program as well, so it works in every sandbox, and it does not have to be a separate file. There is
+no second implementation of the start of a program, and no C compiler is necessary to build pallium.
+
+pallium starts the released program `runsc` instead of containing gVisor as a Go library. gVisor often has new releases,
+some of which fix vulnerabilities, and users should not have to wait for a new release of pallium.
 
 ## Terminal and signals
 
@@ -1110,6 +1197,11 @@ In a [sandbox](#sandbox), the following applies in addition:
 - The programs can use the terminal of the user only through pallium, which passes on the data, see [Terminal and
   signals](#terminal-and-signals). They cannot simulate input for the shell of the user.
 
+With [gVisor](#gvisor), programs have no contact with the kernel of the host, and do not see any of its processes, not
+even the init process of the set. Root on gVisor has no power over them either. However, gVisor accesses the files of the
+sandbox on behalf of the programs. Programs that run as root can therefore change them, also with root privileges on the
+host. This is why the warning mentioned above does not depend on gVisor.
+
 ## External programs
 
 pallium does itself what the kernel or a Go library offers. It does not need tools such as these:
@@ -1130,11 +1222,12 @@ A session therefore does not depend on what is installed, not even on the versio
 kernel instead of the output of a program, and nothing has to be parsed. `TestWithoutPrograms` runs pallium in a root
 directory that contains no other program.
 
-There are only three reasons to start another program:
+There are only four reasons to start another program:
 
 - The user wants to run it in a session, or their profile contains it as a script.
 - A profile asks for `slirpnetstack` or `slirp4netns` with the property `slirp_backend`, or for `tun2socks` with
   `tun2socks_path`.
+- A profile asks for [gVisor](#gvisor), whose program is `runsc`.
 - It is an application that no Go library can replace, such as OpenVPN. There are Go libraries for SSH, but they know
   neither the configuration of the user, for example for jump hosts, nor all types of keys, nor the options in
   `ssh_args`. The Tor Project offers implementations in C and Rust, but not in Go.
@@ -1174,8 +1267,9 @@ start any.
 | `internal/supervisor` | Both sides of the connection between front end and supervisor, including questions to the user |
 | `internal/netns` | Sets of namespaces, the init process, mounts, starting programs and joining sessions |
 | `internal/sandbox` | Restrictions of the file system, virtual users, and the identity and environment of programs |
+| `internal/gvisor` | What pallium knows about `runsc`: where it is, its arguments and its configuration. `internal/netns` starts it |
 | `internal/network` | Links between namespaces, addresses, routes, forwarding, the bridge, TUN and TAP devices, the state of the host, and waiting until data has been delivered |
-| `internal/netstack` | The network stack in user space. This is the only package that uses gVisor |
+| `internal/netstack` | The network stack in user space. This is the only package that contains a part of gVisor |
 | `internal/tunnel` | The tunnels of the hops: their network interfaces and the programs at their other end |
 | `internal/proxy` | Client for SOCKS and HTTP proxies |
 | `internal/wireguard` | Configuration files of WireGuard, and sending the settings to the kernel |

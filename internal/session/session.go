@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/blechschmidt/pallium/internal/config"
@@ -67,9 +68,13 @@ func Start(ctx context.Context, dirs config.Dirs, profile *config.Profile, optio
 	if err := checkSupport(profile.Config, root); err != nil {
 		return nil, &config.InvalidError{Path: profile.Path(), Err: err}
 	}
-	if s := profile.Config.Sandbox; root && sandbox.RestrictsFiles(s) && s.User == "" && !s.GVisor {
+	if s := profile.Config.Sandbox; root && sandbox.RestrictsFiles(s) && s.User == "" {
 		slog.Warn("The programs run as root, so the sandbox does not protect the system from them. Set the property \"user\" of the " +
 			"sandbox, or start pallium without root privileges.")
+	}
+	if paths := sandbox.Unavailable(profile.Config.Sandbox); len(paths) > 0 {
+		slog.Warn("With gVisor, programs cannot use the devices and the kernel settings of the system. The rules for these paths have no "+
+			"effect.", "paths", strings.Join(paths, ", "))
 	}
 	global, err := config.LoadGlobal()
 	if err != nil {

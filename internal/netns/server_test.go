@@ -31,7 +31,7 @@ func TestMain(m *testing.M) {
 func init() {
 	// This role starts programs like an init process, but without namespaces, which not all systems allow. In contrast to
 	// an init process, it must not signal all other processes. It needs a process of its own, because it collects all ended
-	// processes.
+	// processes. With the argument "guest", it uses the wrapper for programs on gVisor, but on the kernel of the host.
 	reexec.Register("test-server", func(args []string) int {
 		unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
 		conn, err := ipc.Inherited()
@@ -41,6 +41,12 @@ func init() {
 		}
 		discardSignals()
 		s := newServer(false, Restrictions{DisableUserNamespaces: slices.Contains(args, "restricted")})
+		if slices.Contains(args, "guest") {
+			if err := useWrappers(s); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+		}
 		var clients sync.WaitGroup
 		for {
 			files, err := conn.Receive(new(controlRequest), 1)
@@ -99,11 +105,12 @@ func startServer(t *testing.T, args ...string) *Namespace {
 	return &Namespace{control: conn}
 }
 
-// forEachServer runs a test with a server that starts programs directly, and with one that starts pallium in their place, which
-// becomes the program. There must be no difference.
+// forEachServer runs a test with a server that starts programs directly, with one that starts pallium in their place, which
+// becomes the program, and with one that starts them through the wrapper for gVisor. There must be no difference.
 func forEachServer(t *testing.T, test func(t *testing.T, n *Namespace)) {
 	t.Run("direct", func(t *testing.T) { test(t, startServer(t)) })
 	t.Run("restricted", func(t *testing.T) { test(t, startServer(t, "restricted")) })
+	t.Run("guest", func(t *testing.T) { test(t, startServer(t, "guest")) })
 }
 
 // startProgramWithOutput starts a program and returns its standard output.
@@ -231,8 +238,9 @@ func testProgram(t *testing.T, n *Namespace) {
 	}
 }
 
-func TestNoNewPrivileges(t *testing.T) {
-	n := startServer(t)
+func TestNoNewPrivileges(t *testing.T) { forEachServer(t, testNoNewPrivileges) }
+
+func testNoNewPrivileges(t *testing.T, n *Namespace) {
 	const script = `while read -r name value; do [ "$name" = NoNewPrivs: ] && echo $value; done </proc/$$/status`
 	outside, _ := run(t, n, Program{Args: []string{"sh", "-c", script}})
 	inside, _ := run(t, n, Program{Args: []string{"sh", "-c", script}, NoNewPrivileges: true})
@@ -245,8 +253,9 @@ func TestNoNewPrivileges(t *testing.T) {
 	}
 }
 
-func TestProgramDirectory(t *testing.T) {
-	n := startServer(t)
+func TestProgramDirectory(t *testing.T) { forEachServer(t, testProgramDirectory) }
+
+func testProgramDirectory(t *testing.T, n *Namespace) {
 	directory := t.TempDir()
 	for _, test := range []struct{ requested, want string }{{directory, directory}, {directory + "/missing", "/"}, {"", "/"}} {
 		process, err := n.Start(t.Context(), Program{Args: []string{"/bin/true"}, Dir: test.requested, OptionalDir: true})
@@ -299,8 +308,9 @@ func TestProgramDirectory(t *testing.T) {
 	})
 }
 
-func TestProgramUmask(t *testing.T) {
-	n := startServer(t)
+func TestProgramUmask(t *testing.T) { forEachServer(t, testProgramUmask) }
+
+func testProgramUmask(t *testing.T, n *Namespace) {
 	before, _ := run(t, n, Program{Args: []string{"sh", "-c", "umask"}})
 	if got, _ := run(t, n, Program{Args: []string{"sh", "-c", "umask"}, Umask: new(0o135)}); got != "0135\n" {
 		t.Errorf("got the umask %q, want 0135", got)
@@ -407,8 +417,9 @@ func TestLookPath(t *testing.T) {
 	}
 }
 
-func TestSignal(t *testing.T) {
-	n := startServer(t)
+func TestSignal(t *testing.T) { forEachServer(t, testSignal) }
+
+func testSignal(t *testing.T, n *Namespace) {
 	// The signal must reach the whole process group.
 	process, output := startProgramWithOutput(t, n, Program{Args: []string{"sh", "-c",
 		`trap 'wait; echo parent; exit 5' USR1; sh -c 'trap "echo child; exit" USR1; echo ready; while true; do sleep 0.01; done' 2>/dev/null & wait`}})
@@ -431,8 +442,9 @@ func TestSignal(t *testing.T) {
 }
 
 // TestClientEnd checks what happens to a program if its client disappears.
-func TestClientEnd(t *testing.T) {
-	n := startServer(t)
+func TestClientEnd(t *testing.T) { forEachServer(t, testClientEnd) }
+
+func testClientEnd(t *testing.T, n *Namespace) {
 	for name, script := range map[string]string{
 		"SIGTERM":       `echo $$; exec sleep 60`,
 		"SIGKILL":       `trap '' TERM; echo $$; while true; do sleep 1; done`,
@@ -459,8 +471,9 @@ func TestClientEnd(t *testing.T) {
 
 // TestBackgroundProcess checks that a process can survive the program that has started it, and that the server collects
 // it although it is not its child.
-func TestBackgroundProcess(t *testing.T) {
-	n := startServer(t)
+func TestBackgroundProcess(t *testing.T) { forEachServer(t, testBackgroundProcess) }
+
+func testBackgroundProcess(t *testing.T, n *Namespace) {
 	process, output := startProgramWithOutput(t, n, Program{Args: []string{"sh", "-c", `sleep 60 >/dev/null & echo $!`}})
 	child := readPID(t, output)
 	if status, err := process.Wait(); err != nil || status != 0 {
@@ -475,8 +488,9 @@ func TestBackgroundProcess(t *testing.T) {
 	waitForEnd(t, child) // A zombie would still exist.
 }
 
-func TestConcurrentPrograms(t *testing.T) {
-	n := startServer(t)
+func TestConcurrentPrograms(t *testing.T) { forEachServer(t, testConcurrentPrograms) }
+
+func testConcurrentPrograms(t *testing.T, n *Namespace) {
 	var group sync.WaitGroup
 	for i := range 60 {
 		group.Go(func() {
@@ -509,14 +523,15 @@ func TestStartDuringEnd(t *testing.T) {
 	}
 	defer null.Close()
 	s := &server{programs: make(map[int]*runningProgram), ending: true}
-	program, _, err := s.start(programRequest{Args: []ipc.Bytes{"sh"}}, "/", []*os.File{null, null, null})
+	program, err := s.start(programRequest{Args: []ipc.Bytes{"sh"}}, []*os.File{null, null, null})
 	if !errors.Is(err, errInitEnded) {
 		t.Errorf("got the program %v and the error %v, want %v", program, err, errInitEnded)
 	}
 }
 
-func TestTerminal(t *testing.T) {
-	n := startServer(t)
+func TestTerminal(t *testing.T) { forEachServer(t, testTerminal) }
+
+func testTerminal(t *testing.T, n *Namespace) {
 	process, err := n.Start(t.Context(), Program{
 		// Opening /dev/tty works only if the terminal is the controlling one.
 		Args: []string{"sh", "-c", `stty size; echo tty >/dev/tty; read -r line; echo "got $line" >&2; read -r line; echo end`},
@@ -551,8 +566,9 @@ func TestTerminal(t *testing.T) {
 }
 
 // TestTerminalHangup checks that a shell ends if the terminal of the user is closed.
-func TestTerminalHangup(t *testing.T) {
-	n := startServer(t)
+func TestTerminalHangup(t *testing.T) { forEachServer(t, testTerminalHangup) }
+
+func testTerminalHangup(t *testing.T, n *Namespace) {
 	process, err := n.Start(t.Context(), Program{
 		Args: []string{"sh", "-c", `trap '' TERM; echo $$; sleep 60`}, Env: os.Environ(), Terminal: &terminal.Size{},
 	})
@@ -578,8 +594,9 @@ func readPIDFromTerminal(t *testing.T, file *os.File) int {
 }
 
 // TestInvalidClients checks that clients that do not follow the protocol do not disturb others.
-func TestInvalidClients(t *testing.T) {
-	n := startServer(t)
+func TestInvalidClients(t *testing.T) { forEachServer(t, testInvalidClients) }
+
+func testInvalidClients(t *testing.T, n *Namespace) {
 	connect := func() *ipc.Conn {
 		conn, file, err := ipc.Pair()
 		if err != nil {
@@ -601,7 +618,7 @@ func TestInvalidClients(t *testing.T) {
 	}
 	var response programResponse
 	if _, err := incomplete.Receive(&response, 0); err != nil || response.Error == nil ||
-		response.Error.Message != "cannot start true: standard input, output or error is missing" {
+		response.Error.Message != errMissingFiles.Error() {
 		t.Errorf("got %+v (%v)", response, err)
 	}
 	signal := connect()

@@ -32,19 +32,21 @@ func TestHostLoopback(t *testing.T) {
 	}
 	permitLoopback(c.host)
 
-	t.Run("programs", func(t *testing.T) {
-		services := c.recordArrivals(t, "127.0.0.1", "::1")
-		s := c.asTester(t).start(t, "{}")
-		for _, address := range []string{"127.0.0.1", "[::1]", "10.112.108.1", "[fd70:616c:6c69::1]"} {
-			url := fmt.Sprintf("http://%s:%d", address, probePorts[1])
-			if got := s.client.pallium(t, "exec", s.profile, "curl", "-sS", "--max-time", "20", url); got.status != cannotConnect {
-				t.Errorf("%s: got %+v, want the error that nobody accepts the connection", url, got)
+	for name, sandbox := range map[string]string{"programs": "", "programs on gVisor": onGVisor} {
+		t.Run(name, func(t *testing.T) {
+			services := c.recordArrivals(t, "127.0.0.1", "::1")
+			s := c.asTester(t).start(t, "{}"+sandbox)
+			for _, address := range []string{"127.0.0.1", "[::1]", "10.112.108.1", "[fd70:616c:6c69::1]"} {
+				url := fmt.Sprintf("http://%s:%d", address, probePorts[1])
+				if got := s.client.pallium(t, "exec", s.profile, "curl", "-sS", "--max-time", "20", url); got.status != cannotConnect {
+					t.Errorf("%s: got %+v, want the error that nobody accepts the connection", url, got)
+				}
 			}
-		}
-		if got := services.list(); len(got) > 0 {
-			t.Errorf("the session has reached %q", got)
-		}
-	})
+			if got := services.list(); len(got) > 0 {
+				t.Errorf("the session has reached %q", got)
+			}
+		})
+	}
 
 	run := func(name string, client palliumClient, network string, connects bool) {
 		t.Run(name, func(t *testing.T) {
