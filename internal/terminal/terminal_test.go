@@ -66,6 +66,9 @@ func TestOpen(t *testing.T) {
 			t.Errorf("%s is not closed when a program is started: flags %x, %v", file.Name(), flags, err)
 		}
 	}
+	if flags, err := unix.FcntlInt(terminal.Fd(), unix.F_GETFL, 0); err != nil || flags&^unix.O_LARGEFILE != unix.O_RDWR {
+		t.Errorf("the terminal has the flags %#x (%v), which gVisor does not expect", flags, err)
+	}
 	write(t, terminal, "output\n")
 	read(t, controller, "output\r\n")
 	write(t, controller, "input\r")

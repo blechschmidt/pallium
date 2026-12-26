@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -62,7 +63,7 @@ func Open(size Size) (controller, terminal *os.File, err error) {
 			}
 		}
 	}()
-	const flags = unix.O_RDWR | unix.O_NOCTTY | unix.O_CLOEXEC
+	const flags = unix.O_RDWR | unix.O_NOCTTY
 	// O_NONBLOCK lets the Go runtime wait for the controller, so that deadlines work.
 	controller, err = os.OpenFile("/dev/ptmx", flags|unix.O_NONBLOCK, 0)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -75,8 +76,15 @@ func Open(size Size) (controller, terminal *os.File, err error) {
 	if err := unix.IoctlSetPointerInt(fd, unix.TIOCSPTLCK, 0); err != nil {
 		return controller, nil, fmt.Errorf("cannot unlock it: %w", err)
 	}
-	// Opening the terminal by its name could open one with the same name in another file system.
+	// Opening the terminal by its name could open one with the same name in another file system. If O_CLOEXEC were one of the
+	// flags, it would remain a flag of the terminal itself, in contrast to all other ways to open a file. gVisor does not expect
+	// this and would crash.
+	syscall.ForkLock.RLock()
 	peer, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), unix.TIOCGPTPEER, flags)
+	if errno == 0 {
+		unix.CloseOnExec(int(peer))
+	}
+	syscall.ForkLock.RUnlock()
 	if errno != 0 {
 		return controller, nil, fmt.Errorf("cannot open its other end: %w", errno)
 	}
