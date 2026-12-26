@@ -2,9 +2,12 @@ package integration
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -14,6 +17,9 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/blechschmidt/pallium/internal/security"
 	"github.com/blechschmidt/pallium/test/services"
@@ -493,6 +499,26 @@ func testDNS(t *testing.T, c palliumClient) {
 		expect(t, got, queries, "")
 		s.end()
 	})
+	t.Run("host_services", func(t *testing.T) {
+		// The C library asks these services before the DNS servers. They would use the network of the host.
+		requests := c.listenAsNSCD(t)
+		if got := c.shell(t, "getent ahostsv4 "+services.WebName+" | cut -d ' ' -f 1 | sort -u"); got != c.lab.Web.IPv4.String() {
+			t.Errorf("got the address %q on the host", got)
+		}
+		if got := requests(); !slices.Contains(got, services.WebName) {
+			t.Fatalf("nscd has only got the requests %q", got)
+		}
+		s, _ := start(t, chainOf(dummy(public4)))
+		for index := range 2 {
+			got := s.exec(t, index, "ls -A /run/nscd /run/systemd/resolve; "+lookUp, services.WebName)
+			if want := "/run/nscd:\n\n/run/systemd/resolve:\n" + c.lab.Web.IPv4.String(); got != want {
+				t.Errorf("got %q in namespace %d, want %q", got, index, want)
+			}
+		}
+		if got := requests(); slices.Contains(got, services.WebName) {
+			t.Errorf("nscd has got the requests %q from the session", got)
+		}
+	})
 	t.Run("propagation", func(t *testing.T) {
 		socks, http := socksHop(c.lab, c.lab.SOCKS.IPv4), httpHop(c.lab, c.lab.HTTPProxy.IPv4)
 		for name, test := range map[string]struct {
@@ -533,4 +559,84 @@ func testDNS(t *testing.T, c palliumClient) {
 			s.end()
 		}
 	})
+}
+
+// listenAsNSCD plays the service nscd on the client, but has no answers. The result is a function that returns what programs
+// have asked for since the last call, such as the name of a computer. Programs also ask for users and groups.
+func (c palliumClient) listenAsNSCD(t *testing.T) (requests func() []string) {
+	t.Helper()
+	const directory, socket = "/run/nscd", "/run/nscd/socket"
+	var listener *net.UnixListener
+	err := c.lab.Client.Do(func() (err error) {
+		// The empty directory remains on the system, but only the client has the file system.
+		if err := os.MkdirAll(directory, 0o755); err != nil {
+			return err
+		}
+		if err := unix.Mount("tmpfs", directory, "tmpfs", 0, "mode=0755"); err != nil {
+			return err
+		}
+		if listener, err = net.ListenUnix("unix", &net.UnixAddr{Name: socket}); err != nil {
+			return err
+		}
+		listener.SetUnlinkOnClose(false)
+		return os.Chmod(socket, 0o666)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		listener.Close()
+		if err := c.lab.Client.Do(func() error { return unix.Unmount(directory, unix.MNT_DETACH) }); err != nil {
+			t.Error(err)
+		}
+	})
+
+	const marker = "marker"
+	keys := make(chan string, 1000)
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			// A request consists of the version of the protocol, the kind of the request, the length of the key, and the key.
+			var header struct{ Version, Kind, Length int32 }
+			conn.SetDeadline(time.Now().Add(waitTime))
+			if err := binary.Read(conn, binary.NativeEndian, &header); err == nil && header.Length > 0 && header.Length < 1000 {
+				key := make([]byte, header.Length)
+				if _, err := io.ReadFull(conn, key); err == nil {
+					keys <- strings.TrimRight(string(key), "\x00")
+				}
+			}
+			conn.Close()
+		}
+	}()
+	return func() []string {
+		t.Helper()
+		// The connections are accepted in their order, so nothing is missing before this request.
+		request, err := binary.Append(nil, binary.NativeEndian, [3]int32{2, 0, int32(len(marker))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = c.lab.Client.Do(func() error {
+			conn, err := net.Dial("unix", socket)
+			if err != nil {
+				return err
+			}
+			defer conn.Close()
+			_, err = conn.Write(append(request, marker...))
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result []string
+		for key := range keys {
+			if key == marker {
+				break
+			}
+			result = append(result, key)
+		}
+		return result
+	}
 }

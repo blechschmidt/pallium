@@ -576,6 +576,10 @@ user space passes the queries on, and there is a warning in all other cases. If 
 not exist or does not contain any server, programs on the host use the one at `127.0.0.1`. For a session, this is the
 same as if the file contained it.
 
+**Name services of the host:** The C library asks services such as systemd-resolved, nscd and Avahi before it reads
+`resolv.conf`, if they are installed. They use the network of the host, so names that a program looks up would become
+known there. That is why the directories with their sockets are covered in every set. Programs then use `resolv.conf`.
+
 **TCP:** The property can demand that a server is asked over TCP. pallium does the same with all servers if a tunnel in
 the chain does not support UDP. The next set then finds a server of the session in its `resolv.conf`:
 
@@ -792,6 +796,7 @@ pallium does itself what the kernel or a Go library offers. It does not need too
 | Interfaces, addresses, routes, routing rules, kernel parameters | `ip`, `bridge`, `ethtool`, `sysctl` | `internal/network` |
 | Firewall rules, address translation, marks | `nft`, `iptables` | `internal/nft` |
 | Network access without root privileges | `slirp4netns`, `slirpnetstack` | `internal/netstack` |
+| Sending traffic through proxies | `tun2socks` | `internal/netstack`, `internal/proxy` |
 | Configuration of the machines at a bridge | `dnsmasq` | `internal/dhcp`, `internal/dns` |
 | Recording packets | `tcpdump` | `internal/capture` |
 
@@ -802,7 +807,8 @@ directory that contains no other program.
 There are only three reasons to start another program:
 
 - The user wants to run it in a session.
-- A profile asks for `slirpnetstack` or `slirp4netns` with the property `slirp_backend`.
+- A profile asks for `slirpnetstack` or `slirp4netns` with the property `slirp_backend`, or for `tun2socks` with
+  `tun2socks_path`.
 - It is an application that no Go library can replace, such as OpenVPN.
 
 `sysutil.LookupTool` finds such a program. The user can replace it in the global configuration, and `pallium debug`
@@ -831,6 +837,8 @@ start any.
 | `internal/netns` | Sets of namespaces, the init process, mounts, starting programs and joining sessions |
 | `internal/network` | Links between namespaces, addresses, routes, forwarding, the bridge, TUN and TAP devices, the state of the host, and waiting until data has been delivered |
 | `internal/netstack` | The network stack in user space. This is the only package that uses gVisor |
+| `internal/tunnel` | The tunnels of the hops: their network interfaces and the programs at their other end |
+| `internal/proxy` | Client for SOCKS and HTTP proxies |
 | `internal/slirp` | Connecting a set with the host through a network stack in user space: the embedded one or an external program |
 | `internal/forward` | Port forwarding |
 | `internal/relay` | Passing on data between two connections, and sockets for protocols without connections |
@@ -838,7 +846,7 @@ start any.
 | `internal/capture` | Recording the packets of network interfaces |
 | `internal/dhcp` | Configuration of the machines at a bridge: DHCP and router advertisements |
 | `internal/terminal` | Pseudoterminals, raw mode, copying between two terminals |
-| `internal/dns` | Reading and writing `resolv.conf`, and passing DNS queries on |
+| `internal/dns` | Reading and writing `resolv.conf`, and passing DNS queries on, also over TCP |
 
 ## Rules for new code
 

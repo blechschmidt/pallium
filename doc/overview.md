@@ -52,6 +52,9 @@ another port than 53, for example `tcp://192.0.2.7:5353`.
 
 An empty array means that the programs have no DNS server.
 
+Services of the host that look up names, such as systemd-resolved, nscd or Avahi, are not available in a session, because
+they would not use the chain. This also applies to names that only they know, for example `printer.local`.
+
 ### OpenVPN
 
 | Name         | Value                                          |
