@@ -250,7 +250,7 @@ func (n *Namespace) Done() <-chan struct{} { return n.init.Done() }
 func (n *Namespace) Close() error { return n.cleanup.Run() }
 
 // ReplaceFiles replaces files in /etc of the namespaces. The files of the host do not change.
-func (n *Namespace) ReplaceFiles(ctx context.Context, files map[string][]byte) error {
+func (n *Namespace) ReplaceFiles(ctx context.Context, files map[string]File) error {
 	if len(files) == 0 {
 		return nil
 	}

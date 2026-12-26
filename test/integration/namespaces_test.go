@@ -444,7 +444,7 @@ func TestRootMount(t *testing.T) {
 	set := createSet(t, netns.Config{
 		EtcDir:     t.TempDir(),
 		RuntimeDir: runtime,
-		Files:      map[string][]byte{dns.ResolvConfPath: []byte("nameserver 192.0.2.1\n")},
+		Files:      map[string]netns.File{dns.ResolvConfPath: {Content: []byte("nameserver 192.0.2.1\n"), Mode: 0o644}},
 		Mounts: []netns.Mount{
 			{Target: "/", Type: "tmpfs"},
 			{Source: "/usr", Target: "/usr"},
@@ -526,25 +526,28 @@ func TestResolvConfOverlay(t *testing.T) {
 			t.Fatal(err)
 		}
 		if name != "third" {
-			config.Files = map[string][]byte{dns.ResolvConfPath: []byte("# " + name + "\n"), "/etc/new/file": []byte("new")}
+			config.Files = map[string]netns.File{
+				dns.ResolvConfPath: {Content: []byte("# " + name + "\n"), Mode: 0o644}, "/etc/new/file": {Content: []byte("new"), Mode: 0o600},
+			}
 		}
 		sets = append(sets, createSet(t, config))
 	}
 	for i, want := range []string{"# first", "# second", strings.TrimSpace(string(content))} {
 		expectOutput(t, sets[i].Start, "cat /etc/resolv.conf", want)
 	}
-	expectOutput(t, sets[0].Start, "cat /etc/new/file; cat /etc/passwd | wc -l; stat --format '%a %F' /etc /etc/resolv.conf",
-		"new"+shell(t, sets[2].Start, "wc -l < /etc/passwd")+"\n755 directory\n644 regular file")
+	expectOutput(t, sets[0].Start, "cat /etc/new/file; cat /etc/passwd | wc -l; stat --format '%a %F' /etc /etc/resolv.conf /etc/new/file",
+		"new"+shell(t, sets[2].Start, "wc -l < /etc/passwd")+"\n755 directory\n644 regular file\n600 regular file")
 	expectOutput(t, sets[2].Start, "ls -d /etc/new 2> /dev/null || echo missing", "missing")
 
 	t.Run("replace", func(t *testing.T) {
-		if err := sets[0].ReplaceFiles(t.Context(), map[string][]byte{dns.ResolvConfPath: []byte("# replaced\n")}); err != nil {
+		files := map[string]netns.File{dns.ResolvConfPath: {Content: []byte("# replaced\n"), Mode: 0o644}}
+		if err := sets[0].ReplaceFiles(t.Context(), files); err != nil {
 			t.Fatal(err)
 		}
 		for i, want := range []string{"# replaced", "# second"} {
 			expectOutput(t, sets[i].Start, "cat /etc/resolv.conf", want)
 		}
-		if err := sets[0].ReplaceFiles(t.Context(), map[string][]byte{"/usr/file": nil}); err == nil {
+		if err := sets[0].ReplaceFiles(t.Context(), map[string]netns.File{"/usr/file": {}}); err == nil {
 			t.Error("a file outside of /etc could be replaced")
 		}
 		expectOutput(t, sets[0].Start, "ls -A /etc | grep '^\\.pallium' || echo none", "none") // no temporary files

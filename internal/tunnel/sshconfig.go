@@ -18,6 +18,8 @@ import (
 const (
 	// copiesDirectory contains the copies of files in the namespaces of a hop.
 	copiesDirectory = "/etc/pallium-files"
+	// secretMode is the mode of a file that can contain a secret, so only its owner can read it.
+	secretMode = 0o600
 	// maxConfigSize limits the size of a configuration file.
 	maxConfigSize = 1 << 20
 	// maxIncludeDepth is the limit of ssh for configuration files that include others.
@@ -51,12 +53,13 @@ func TrustedFiles(chain []hops.Hop) []File {
 	return search.files
 }
 
-// replaceFiles makes the programs in the namespaces of the hop see copies of the files that belong to the user.
+// replaceFiles makes the programs in the namespaces of the hop see copies of the files that belong to the user. Only this user
+// can read them, because the files can contain secrets.
 func (c Config) replaceFiles(ctx context.Context, files []File) error {
-	copies, mounts := make(map[string][]byte), []netns.Mount{}
+	copies, mounts := make(map[string]netns.File), []netns.Mount{}
 	for i, file := range files {
 		path := filepath.Join(copiesDirectory, strconv.Itoa(i))
-		copies[path] = file.Content
+		copies[path] = netns.File{Content: file.Content, Mode: secretMode}
 		mounts = append(mounts, netns.Mount{Source: path, Target: string(file.Path)})
 	}
 	if err := c.Set.ReplaceFiles(ctx, copies); err != nil {

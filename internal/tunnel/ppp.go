@@ -98,7 +98,7 @@ func (c Config) startPPP(ctx context.Context, hop *hops.PPP, cleanup *sysutil.Cl
 // preparePPP prepares the network and the files in the namespaces for pppd.
 func (c Config) preparePPP(ctx context.Context, hop *hops.PPP) error {
 	// The file of the host can contain the servers of another connection.
-	files := map[string][]byte{pppResolvConf: {}}
+	files := map[string]netns.File{pppResolvConf: {Mode: 0o644}}
 	provider := filepath.Join(pppProviders, hop.Provider)
 	var device string
 	for _, path := range []string{pppOptions, provider} {
@@ -111,7 +111,7 @@ func (c Config) preparePPP(ctx context.Context, hop *hops.PPP) error {
 		}
 		options := parsePPPOptions(string(content))
 		if adapted, changed := options.adapt(); changed {
-			files[path] = []byte(adapted)
+			files[path] = netns.File{Content: []byte(adapted), Mode: secretMode} // It can contain a password.
 		}
 		if path == provider {
 			device = options.device(isEthernet)

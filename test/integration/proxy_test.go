@@ -475,6 +475,29 @@ func (c palliumClient) delay(t *testing.T, delay time.Duration) {
 	t.Cleanup(func() { queue(context.WithoutCancel(t.Context()), "delete", "dev", "eth0", "root") })
 }
 
+// expectProtected checks that a directory has files with a secret, and that only their owner can read them.
+func expectProtected(t *testing.T, secret, directory string) {
+	t.Helper()
+	found := false
+	err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return nil // Files can disappear.
+		}
+		content, err := os.ReadFile(path)
+		if err != nil || !bytes.Contains(content, []byte(secret)) {
+			return nil
+		}
+		found = true
+		if info, err := entry.Info(); err != nil || info.Mode().Perm()&0o077 != 0 {
+			t.Errorf("the file %s contains a secret and has the mode %v (%v)", path, info.Mode(), err)
+		}
+		return nil
+	})
+	if err != nil || !found {
+		t.Errorf("there is no file with the secret in %s (%v)", directory, err)
+	}
+}
+
 // expectSecret checks that no process has a secret in its arguments or environment, and that no file in the directories
 // contains it.
 func expectSecret(t *testing.T, secret string, directories ...string) {

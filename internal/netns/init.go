@@ -174,7 +174,7 @@ func setUpNetwork(userNamespace bool) error {
 	return nil
 }
 
-func replaceFiles(files map[string][]byte) error {
+func replaceFiles(files map[string]File) error {
 	if err := validateFiles(files); err != nil {
 		return err
 	}

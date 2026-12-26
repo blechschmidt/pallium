@@ -166,8 +166,9 @@ func (c palliumClient) testPPPProviders(t *testing.T) {
 	// The administrator can protect the default route of the host with an option that applies to all connections.
 	c.shell(t, "cp -p /etc/ppp/options /etc/ppp/options.saved; echo nodefaultroute >> /etc/ppp/options")
 	defer c.shell(t, "mv /etc/ppp/options.saved /etc/ppp/options")
+	password := fmt.Sprintf("password %q\n", server.Password)
 	for name, hop := range map[string]object{
-		"prefix":         c.writeProvider(t, "prefix", "nodefaultroute\nplugin pppoe.so\nnic-"+server.Interface+user),
+		"prefix":         c.writeProvider(t, "prefix", "nodefaultroute\nplugin pppoe.so\nnic-"+server.Interface+user+password),
 		"own line":       c.writeProvider(t, "own-line", "plugin rp-pppoe.so\n"+server.Interface+user+"unit 7"),
 		"device":         c.writeProvider(t, "device", "plugin rp-pppoe.so"+user+server.Interface).with("device", server.Interface),
 		"another device": c.writeProvider(t, "another", "plugin rp-pppoe.so nic-dsl7"+user).with("device", server.Interface),
@@ -175,6 +176,9 @@ func (c palliumClient) testPPPProviders(t *testing.T) {
 		s := c.start(t, chainOf(hop).String())
 		if got, err := s.last(t).seenAs(public4, connectTimeout); err != nil || !server.Network.Contains(netip.MustParseAddr(got)) {
 			t.Errorf("%s: a server sees the address %q (%v), want one in %s", name, got, err, server.Network)
+		}
+		if name == "prefix" { // pppd sees a copy of this file.
+			expectProtected(t, server.Password, c.sessions(t))
 		}
 		s.end()
 	}

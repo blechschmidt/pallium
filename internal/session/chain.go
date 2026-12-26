@@ -376,7 +376,7 @@ func (c *chain) createNamespaces(ctx context.Context, index int) (*netns.Namespa
 		UserNamespace: !c.Root, EtcDir: etcDir, RuntimeDir: c.runtimeDir, Hostname: c.Config.Sandbox.Hostname,
 	}
 	if c.resolvConf != nil {
-		settings.Files = map[string][]byte{dns.ResolvConfPath: c.resolvConf}
+		settings.Files = resolvConfFile(c.resolvConf)
 	}
 	set, err := netns.Create(ctx, settings)
 	if err != nil {
@@ -459,7 +459,7 @@ func (c *chain) connectSlirp(ctx context.Context, set network.End) (network.Link
 	if connection.DNS.IsValid() {
 		c.localServer, c.ownServer = netip.Addr{}, []netip.Addr{connection.DNS}
 		c.resolvConf = dns.ReplaceServers(c.resolvConf, connection.DNS)
-		if err := c.sets[0].ReplaceFiles(ctx, map[string][]byte{dns.ResolvConfPath: c.resolvConf}); err != nil {
+		if err := c.sets[0].ReplaceFiles(ctx, resolvConfFile(c.resolvConf)); err != nil {
 			return network.Link{}, err
 		}
 	}

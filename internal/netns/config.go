@@ -2,6 +2,7 @@ package netns
 
 import (
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"strings"
 
@@ -15,9 +16,9 @@ type Config struct {
 	UserNamespace bool
 	// EtcDir is an existing directory for the changes to /etc. It has to be on a file system that supports overlays.
 	EtcDir string
-	// Files contains the new content of files in /etc by their absolute paths. This requires EtcDir, so that the files of
+	// Files contains the new versions of files in /etc by their absolute paths. This requires EtcDir, so that the files of
 	// the host do not change.
-	Files map[string][]byte
+	Files map[string]File
 	// RuntimeDir is the directory with the state of all sessions, which is hidden from the programs.
 	RuntimeDir string
 	// Hostname is the name of the computer in the namespaces. If it is empty, they have that of the host.
@@ -26,13 +27,21 @@ type Config struct {
 	Mounts []Mount
 }
 
+// File is the new version of a file. It belongs to root.
+type File struct {
+	Content []byte
+	// Mode contains the permissions. They also apply to other users of the host, because these can have access to EtcDir. A
+	// file with a secret must therefore be readable only for root.
+	Mode fs.FileMode
+}
+
 // The following types are messages from the supervisor to the init process.
 type (
 	// controlRequest contains exactly one of its fields. If it contains none, a connection is attached to it, through
 	// which a client starts a program. In this case, there is no response.
 	controlRequest struct {
 		Setup    *setupRequest      `json:",omitempty"`
-		Files    map[string][]byte  `json:",omitempty"`
+		Files    map[string]File    `json:",omitempty"`
 		Mounts   []mountInstruction `json:",omitempty"`
 		Separate *separation        `json:",omitempty"`
 		Read     ipc.Bytes          `json:",omitempty"` // the path of a file whose content is the answer
@@ -41,7 +50,7 @@ type (
 	setupRequest struct {
 		UserNamespace bool
 		EtcDir        ipc.Bytes
-		Files         map[string][]byte
+		Files         map[string]File
 		RuntimeDir    ipc.Bytes
 		Hostname      string
 		Mounts        []mountInstruction
@@ -107,7 +116,7 @@ func convertValues[To, From ~string](from map[string]From) map[string]To {
 }
 
 // validateFiles makes sure that all files are covered by the overlay. Others could belong to the host.
-func validateFiles(files map[string][]byte) error {
+func validateFiles(files map[string]File) error {
 	for path := range files {
 		if path != filepath.Clean(path) || !strings.HasPrefix(path, etcDirectory+"/") {
 			return fmt.Errorf("cannot replace %s, because it is not in %s", path, etcDirectory)

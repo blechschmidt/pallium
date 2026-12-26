@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/blechschmidt/pallium/internal/dns"
+	"github.com/blechschmidt/pallium/internal/netns"
 )
 
 // resolvedPath is the path of a file in which systemd-resolved lists the DNS servers that it uses itself.
@@ -47,3 +48,8 @@ func findResolvConf(path, alternative string) (content []byte, local netip.Addr,
 }
 
 func isReachable(server netip.Addr) bool { return !dns.IsLocal(server) }
+
+// resolvConfFile returns the file /etc/resolv.conf for namespaces. All users have to be able to read it.
+func resolvConfFile(content []byte) map[string]netns.File {
+	return map[string]netns.File{dns.ResolvConfPath: {Content: content, Mode: 0o644}}
+}

@@ -315,7 +315,7 @@ func escapeOverlayPath(path string) string {
 
 // replaceFile replaces a file or a symbolic link. Programs see either the old or the new content. A symbolic link is not
 // followed, because it could lead to a file of the host.
-func replaceFile(path string, content []byte) (err error) {
+func replaceFile(path string, version File) (err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("cannot replace %s: %w", path, err)
@@ -333,8 +333,8 @@ func replaceFile(path string, content []byte) (err error) {
 			os.Remove(file.Name())
 		}
 	}()
-	_, err = file.Write(content)
-	err = errors.Join(err, file.Chmod(0o644), file.Close())
+	_, err = file.Write(version.Content) // Until now, only the owner has access.
+	err = errors.Join(err, file.Chmod(version.Mode), file.Close())
 	if err != nil {
 		return err
 	}

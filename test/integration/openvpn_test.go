@@ -386,6 +386,7 @@ route-up "/usr/bin/touch `+marker+`"`)
 			t.Errorf("resolv.conf of the host contains %q, want %q", now, dns)
 		}
 		s := c.start(t, chainOf(hop).String())
+		expectProtected(t, "PRIVATE KEY", c.sessions(t)) // openvpn sees a copy of the file.
 		user := "nobody"
 		if c.account != nil {
 			user = c.account.Username

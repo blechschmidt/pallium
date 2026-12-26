@@ -91,16 +91,17 @@ func TestReplaceFile(t *testing.T) {
 	if err := os.Symlink(host, link); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{host + "2", link, link, filepath.Join(directory, "new/directory/file")} {
-		if err := replaceFile(path, []byte("new")); err != nil {
+	for i, path := range []string{host + "2", link, link, filepath.Join(directory, "new/directory/file")} {
+		mode := []fs.FileMode{0o644, 0o600}[i%2]
+		if err := replaceFile(path, File{Content: []byte("new"), Mode: mode}); err != nil {
 			t.Fatal(err)
 		}
 		info, err := os.Lstat(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info.Mode() != 0o644 {
-			t.Errorf("%s has the mode %v", path, info.Mode())
+		if info.Mode() != mode {
+			t.Errorf("%s has the mode %v, want %v", path, info.Mode(), mode)
 		}
 		if content, err := os.ReadFile(path); err != nil || string(content) != "new" {
 			t.Errorf("%s contains %q (%v)", path, content, err)
@@ -115,7 +116,7 @@ func TestReplaceFile(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(busy, "x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := replaceFile(busy, nil); err == nil || !strings.HasPrefix(err.Error(), "cannot replace "+busy+": ") {
+	if err := replaceFile(busy, File{}); err == nil || !strings.HasPrefix(err.Error(), "cannot replace "+busy+": ") {
 		t.Errorf("got the error %v when replacing a directory", err)
 	}
 	if files, err := filepath.Glob(filepath.Join(directory, ".*")); err != nil || files != nil {
@@ -128,7 +129,7 @@ func TestValidateFiles(t *testing.T) {
 		"/etc/resolv.conf": true, "/etc/ssl/openssl.cnf": true, "/etc": false, "/etc/": false, "/etcetera": false,
 		"/etc/../root/.bashrc": false, "etc/passwd": false, "/home/user/file": false, "": false,
 	} {
-		if err := validateFiles(map[string][]byte{path: nil}); (err == nil) != valid {
+		if err := validateFiles(map[string]File{path: {}}); (err == nil) != valid {
 			t.Errorf("%q: got the error %v, want valid = %v", path, err, valid)
 		}
 	}
