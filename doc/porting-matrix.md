@@ -75,7 +75,7 @@ of the row:
 | INS-12 | Install manually without root: `pip install .`, in Go `go install` | `README.md:66` | `setup.py` | `cmd/pallium` | ci | todo T14 |
 | INS-13 | An installation as root adds the Bash completion and `/etc/pallium/profiles` | `setup.py:14` | `setup.py` | – | `integration.TestInstallScript/completion` | todo T14 |
 | INS-14 | A feature needs only its own external programs, and a missing program causes a clear error | `README.md:75` | `pallium/util.py`, `pallium/slirp.py`, `pallium/sandbox.py`, `pallium/hops/hop.py` | `internal/sysutil` | `TestLookupTool/missing`, `integration.TestSlirp/missing_program` | pass |
-| INS-15 | Programs from the bundle take precedence over `PATH`, and Tor uses its bundled libraries | `pallium/util.py:534` | `pallium/util.py` | `internal/sysutil` | `TestLookupTool/bundled` | todo T14 |
+| INS-15 | Programs from the bundle take precedence over `PATH`, and Tor uses its bundled libraries | `pallium/util.py:534` | `pallium/util.py` | `internal/sysutil` | `TestLookupBundledTool` | todo T14 |
 | INS-16 | `dist/build.sh` without options builds a standalone binary | `dist/build.sh:11` | `dist/build.sh` | `cmd/pallium` | ci | todo T14 |
 | INS-17 | `dist/build.sh --bundle` adds the external programs and their licenses ([F54](#findings)) | `dist/build.sh:9` | `dist/build.sh` | `cmd/pallium` | ci | todo T14 |
 | INS-18 | `dist/build.sh --dist` builds in a container with an old glibc | `dist/build.sh:5` | `dist/build.sh`, `dist/Dockerfile` | `cmd/pallium` | ci | todo T14 |

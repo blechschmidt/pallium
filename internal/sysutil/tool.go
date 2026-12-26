@@ -3,17 +3,23 @@ package sysutil
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 )
 
-// systemDirectories contain programs for the administrator, such as nft. On some systems, they are not in the PATH of
-// other users.
-var systemDirectories = []string{"/usr/local/sbin", "/usr/sbin", "/sbin"}
+var (
+	// systemDirectories contain programs for the administrator, such as nft. On some systems, they are not in the PATH of
+	// other users.
+	systemDirectories = []string{"/usr/local/sbin", "/usr/sbin", "/sbin"}
+	// ownExecutable returns the path of pallium itself.
+	ownExecutable = os.Executable
+)
 
 // LookupTool returns the absolute path of an external program that pallium needs. The replacements come from the global
-// configuration. They map the names of programs to other names or paths.
+// configuration. They map the names of programs to other names or paths. Programs that come with pallium, see [bundle], take
+// precedence over those of the system, because pallium has been tested with them.
 //
 // If the program does not exist, the error satisfies errors.Is(err, exec.ErrNotFound) or errors.Is(err,
 // fs.ErrNotExist).
@@ -21,6 +27,11 @@ func LookupTool(name string, replacements map[string]string) (string, error) {
 	program, replaced := replacements[name]
 	if !replaced {
 		program = name
+		if directory := bundle(); directory != "" && !strings.Contains(name, "/") {
+			if path, err := exec.LookPath(filepath.Join(directory, name)); err == nil {
+				return path, nil
+			}
+		}
 	}
 	path, err := exec.LookPath(program)
 	if errors.Is(err, exec.ErrNotFound) && !strings.Contains(program, "/") {
@@ -39,4 +50,26 @@ func LookupTool(name string, replacements map[string]string) (string, error) {
 	default:
 		return "", fmt.Errorf("the program %q is needed, but it is not installed: %w", name, errors.Unwrap(err))
 	}
+}
+
+// bundle returns the directory with the programs that come with pallium, or an empty string if there is none. If pallium is
+// /usr/bin/pallium, this is /usr/lib/pallium.
+//
+// Nobody can use this to make pallium start another program. The owner of the parent directory, here /usr, could just as well
+// replace pallium itself. No other user must be able to create or change the directories, which would be possible if pallium
+// were in a subdirectory of /tmp, for example.
+func bundle() string {
+	executable, err := ownExecutable()
+	if err != nil {
+		return ""
+	}
+	directory := filepath.Dir(filepath.Dir(executable))
+	for _, next := range []string{"", "lib", "pallium"} {
+		directory = filepath.Join(directory, next)
+		const byOthers = 0o022
+		if info, err := os.Stat(directory); err != nil || !info.IsDir() || info.Mode()&byOthers != 0 {
+			return ""
+		}
+	}
+	return directory
 }

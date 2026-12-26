@@ -77,3 +77,55 @@ func TestLookupTool(t *testing.T) {
 		})
 	}
 }
+
+// TestLookupBundledTool checks the search for programs that come with pallium.
+func TestLookupBundledTool(t *testing.T) {
+	directory := t.TempDir()
+	for name, mode := range map[string]fs.FileMode{
+		"usr/bin/pallium": 0o755, "usr/lib/pallium/runsc": 0o755, "usr/lib/pallium/plain": 0o644, "usr/lib/pallium/tor": 0o755,
+		"path/runsc": 0o755, "path/plain": 0o755, "path/tor": 0o755, "path/nft": 0o755,
+	} {
+		file := filepath.Join(directory, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o755), os.WriteFile(file, nil, mode)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", filepath.Join(directory, "path"))
+	defer func(original func() (string, error)) { ownExecutable = original }(ownExecutable)
+	executable := filepath.Join(directory, "usr/bin/pallium")
+	ownExecutable = func() (string, error) { return executable, nil }
+	expect := func(t *testing.T, tool, want string) {
+		t.Helper()
+		got, err := LookupTool(tool, map[string]string{"tor": "tor"})
+		if err != nil || got != filepath.Join(directory, want) {
+			t.Errorf("%s: got %s (%v), want %s", tool, got, err, want)
+		}
+	}
+	expect(t, "runsc", "usr/lib/pallium/runsc")
+	expect(t, "nft", "path/nft")
+	expect(t, "plain", "path/plain") // The other one is not executable.
+	expect(t, "tor", "path/tor")     // The user prefers the program of the system.
+	t.Chdir(filepath.Join(directory, "path"))
+	expect(t, "./runsc", "path/runsc")
+
+	t.Run("permissions", func(t *testing.T) {
+		for _, name := range []string{"usr", "usr/lib", "usr/lib/pallium"} {
+			for _, mode := range []fs.FileMode{0o775, 0o757, 0o777 | fs.ModeSticky} {
+				if err := os.Chmod(filepath.Join(directory, name), mode); err != nil {
+					t.Fatal(err)
+				}
+				expect(t, "runsc", "path/runsc") // Another user could have created the directory.
+			}
+			if err := os.Chmod(filepath.Join(directory, name), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			expect(t, "runsc", "usr/lib/pallium/runsc")
+		}
+	})
+	t.Run("without a bundle", func(t *testing.T) {
+		executable = filepath.Join(directory, "path/pallium")
+		expect(t, "runsc", "path/runsc")
+		ownExecutable = func() (string, error) { return "", errors.New("unknown") }
+		expect(t, "runsc", "path/runsc")
+	})
+}

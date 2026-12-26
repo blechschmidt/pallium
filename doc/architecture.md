@@ -1139,8 +1139,18 @@ There are only three reasons to start another program:
   neither the configuration of the user, for example for jump hosts, nor all types of keys, nor the options in
   `ssh_args`. The Tor Project offers implementations in C and Rust, but not in Go.
 
-`sysutil.LookupTool` finds such a program. The user can replace it in the global configuration, and `pallium debug`
-shows whether it is installed. `TestExternalPrograms` in `cmd/pallium` knows all places in the source code that may look
+`sysutil.LookupTool` finds such a program, and `pallium debug` shows whether it is installed. It looks at the following
+places one after another:
+
+1. The global configuration can name another program or its path. In this case, the next step does not apply.
+2. Programs that come with pallium are in the directory `../lib/pallium`, starting from the directory of the executable.
+   For `/usr/bin/pallium`, this is `/usr/lib/pallium`. The directory only counts if nobody but its owner can write to it
+   and to its parent directories `lib` and `/usr`. Otherwise, another user could make pallium start their program, for
+   example if the executable is in a subdirectory of `/tmp`.
+3. The directories in `PATH`.
+4. `/usr/local/sbin`, `/usr/sbin` and `/sbin`, which are not in the `PATH` of every user.
+
+`TestExternalPrograms` in `cmd/pallium` knows all places in the source code that may look
 for programs or start them, and fails if there is a new one. `TestDependencies` makes sure that other modules do not
 start any.
 
