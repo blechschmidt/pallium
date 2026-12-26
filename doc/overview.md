@@ -81,8 +81,8 @@ in a file that the option `auth-user-pass` names.
 
 Whether programs can use IPv4, IPv6 or both depends on the server, and also whether there is a DNS server. If the VPN does
 not lead to the internet, see [Kill switch](#kill-switch). Programs cannot reach the address of the VPN server itself,
-because the way there does not lead through the VPN. If this is necessary, use a second address or name of the server that
-is different from the one in the configuration file.
+because the way there does not lead through the VPN. If this is necessary, use another address of the server, such as the
+one that it has within the VPN.
 
 Behind a hop that does not support UDP, such as Tor, the server has to accept connections over TCP. The configuration file
 then contains `proto tcp`.
