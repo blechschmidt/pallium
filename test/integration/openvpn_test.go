@@ -176,6 +176,7 @@ func testOpenVPN(t *testing.T, c palliumClient) {
 					t.Errorf("a query has not used the tunnel: %v", query)
 				}
 			}
+			s.host(t, 0).expectSeenAs(t, public4, server.IPv4) // For all other servers, they use the tunnel, too.
 			message := "bypasses it."
 			if killSwitch {
 				message = "is blocked."
@@ -296,9 +297,13 @@ func testOpenVPN(t *testing.T, c palliumClient) {
 			return strings.Count(readFile(t, directory+"/openvpn-udp.log"), "client-instance exiting")
 		}
 		before := notifications()
-		s := c.start(t, chainOf(c.changedOpenVPNHop(t, server.UDP, "nobind", "nobind\nexplicit-exit-notify 1")).String())
+		s := c.start(t, chainOf(c.changedOpenVPNHop(t, server.UDP, "nobind", "nobind\nexplicit-exit-notify 2")).String())
 		s.last(t).expectSeenAs(t, public4, server.IPv4)
+		start := time.Now()
 		s.end()
+		if elapsed := time.Since(start); elapsed < time.Second { // openvpn only knows full seconds.
+			t.Errorf("openvpn could not have repeated its message, because the session has ended after %v", elapsed)
+		}
 		eventually(t, func() error {
 			if notifications() == before {
 				return errors.New("the server does not know that the client has ended")
