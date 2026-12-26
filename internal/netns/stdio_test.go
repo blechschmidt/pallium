@@ -195,15 +195,33 @@ func testStandardFiles(t *testing.T, n *Namespace) {
 		t.Run(name, func(t *testing.T) {
 			own, file := newConnection(t, name, address)
 			own.Write([]byte("input\n"))
-			process := start(t, "read -r line; echo got $line; echo error >&2; read -r line; echo then $line", file, file, file)
+			process := start(t, "read -r line; echo got $line; echo error >&2; read -r line; echo then $line; cat; echo end", file, file, file)
 			file.Close()
-			own.Write([]byte("more\n"))
-			if output, err := io.ReadAll(own); err != nil || string(output) != "got input\nerror\nthen more\n" {
+			own.Write([]byte("more\nrest\n"))
+			own.(interface{ CloseWrite() error }).CloseWrite()
+			if output, err := io.ReadAll(own); err != nil || string(output) != "got input\nerror\nthen more\nrest\nend\n" {
 				t.Errorf("got %q (%v)", output, err)
 			}
 			finish(t, process, 0)
 		})
 	}
+	t.Run("closed by the program", func(t *testing.T) {
+		// Nobody else keeps the files open, so the processes at the other ends notice this.
+		input, inputWrite := newPipe(t)
+		read, write := newPipe(t)
+		process := start(t, "echo output; exec sleep 60 <&- >&- 2>&-", input, write, write)
+		input.Close()
+		write.Close()
+		read.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if output, err := io.ReadAll(read); err != nil || string(output) != "output\n" {
+			t.Errorf("got %q (%v)", output, err)
+		}
+		if _, err := inputWrite.WriteString("lost"); !errors.Is(err, unix.EPIPE) {
+			t.Errorf("got the error %v from writing to the input", err)
+		}
+		process.Signal(unix.SIGTERM)
+		finish(t, process, syscall.WaitStatus(unix.SIGTERM))
+	})
 	t.Run("rest of a script", func(t *testing.T) {
 		// Like "ssh host sh" with a script as the input: the program must not take away what follows.
 		own, file := newConnection(t, "unix", filepath.Join(t.TempDir(), "socket"))
@@ -250,6 +268,41 @@ func testStandardFiles(t *testing.T, n *Namespace) {
 		finish(t, start(t, "cat; echo end >&2", in, out, out), 0)
 		expectContent(t, out.Name(), content+"end\n")
 	})
+}
+
+// endedProgram is a program that has already ended.
+type endedProgram struct{ programControl }
+
+func (endedProgram) wait() programResponse { return exited(0) }
+
+// TestFinishOutput checks what happens if a program ends before the relay has noticed its last output.
+func TestFinishOutput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "file")
+	for name, target := range map[string]func(write *os.File) *os.File{
+		"rest": func(*os.File) *os.File { return openFile(t, path, os.O_CREATE|os.O_WRONLY) },
+		// Everything that has been read is in the pipe again, as if another process went on writing.
+		"never empty": func(write *os.File) *os.File { return write },
+	} {
+		t.Run(name, func(t *testing.T) {
+			read, write := newPipe(t)
+			write.WriteString("output")
+			result := make(chan error, 1)
+			relays := []*outputRelay{{pipe: read, file: target(write)}}
+			go func() {
+				response := wrappedProgram{endedProgram{}, &wrapper{out: relays}}.wait()
+				result <- response.Error.Err()
+			}()
+			select {
+			case err := <-result:
+				if err != nil {
+					t.Error(err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("it does not end")
+			}
+		})
+	}
+	expectContent(t, path, "output")
 }
 
 // TestUnwritableOutput checks the message if only pallium notices that the output is lost.

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -61,6 +62,7 @@ func becomeWrapper(args []string) error {
 		if err := unix.Dup3(source, first+target, unix.O_CLOEXEC); err != nil {
 			return err
 		}
+		unix.Seek(source, 0, io.SeekStart) // gVisor ignores the position. This fails for pipes, for example.
 	}
 	executable, _ := strconv.Atoi(values["exec-fd"][0])
 	if err := unix.Dup3(executable, first-1, unix.O_CLOEXEC); err != nil {

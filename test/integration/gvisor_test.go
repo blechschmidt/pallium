@@ -146,7 +146,23 @@ func TestGVisor(t *testing.T) {
 		program.waitForText("ready")
 		ignorant := startPallium(t, "exec", "guest", "sh", "-c", "trap '' TERM HUP; echo ready; while true; do sleep 1; done")
 		ignorant.waitForText("ready")
+		// Nobody reads what this one writes, so pallium cannot pass it on.
+		read, write, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		busy := startProcess(t, palliumCommand("exec", "guest", "sh", "-c", "echo ready >&2; exec yes"), func(cmd *exec.Cmd) { cmd.Stdout = write })
+		write.Close()
+		busy.waitForText("ready")
+		start := time.Now()
 		f.end()
+		if waited := time.Since(start); waited > 12*time.Second {
+			t.Errorf("the session has ended only after %v", waited)
+		}
+		if status := busy.wait(); status == 0 {
+			t.Errorf("got the status %d of the program that still writes", status)
+		}
 		if status := program.wait(); status != 7 {
 			t.Errorf("got the status %d", status)
 		}
@@ -306,6 +322,9 @@ func testGuestIdentity(t *testing.T, home string) {
 	if uid != 0 {
 		expectText(t, execIn(t, "guest", "tr -s ' ' < /proc/self/uid_map; tr -s ' ' < /proc/self/gid_map; grep -E 'Cap(Inh|Prm|Eff|Amb)' /proc/self/status | tr -s '\\t' ' '"),
 			fmt.Sprintf(" %d 0 1\n %d 0 1\nCapInh: 0000000000000000\nCapPrm: 0000000000000000\nCapEff: 0000000000000000\nCapAmb: 0000000000000000\n", uid, gid))
+		// The wrapper of the program has a single capability, with which it can give the program the ID of the user.
+		expectText(t, execIn(t, "guest", "grep -E 'Cap(Prm|Eff|Bnd)|NoNewPrivs' /proc/$PPID/status | tr -s '\\t' ' '"),
+			fmt.Sprintf("CapPrm: %016x\nCapEff: %016[1]x\nCapBnd: %016[1]x\nNoNewPrivs: 1\n", uint64(1)<<unix.CAP_SETFCAP))
 	}
 	// New files belong to the user, on both sides.
 	expectText(t, execIn(t, "guest", "echo x > created; stat --format '%U %G %a' created . /tmp; ls -A"),
@@ -467,6 +486,8 @@ func TestGVisorUser(t *testing.T) {
 	}
 	expectText(t, execIn(t, "real", "id; pwd; grep -E 'NoNewPrivs|Cap(Inh|Prm|Eff|Bnd|Amb)' /proc/self/status | tr -s '\\t' ' '; ps -o user= -C sleep"), string(identity)+"/home/tester\n"+
 		"CapInh: 0000000000000000\nCapPrm: 0000000000000000\nCapEff: 0000000000000000\nCapBnd: 0000000000000000\nCapAmb: 0000000000000000\nNoNewPrivs: 1\ntester\n")
+	expectText(t, execIn(t, "real", "grep -E 'Uid|CapEff' /proc/$PPID/status | tr -s '\\t' ' '"), // the wrapper of the program
+		fmt.Sprintf("Uid: %d %[1]d %[1]d %[1]d\nCapEff: 0000000000000000\n", user.UID))
 	expectText(t, execIn(t, "real", "cd "+directory+"/own; cat file; echo new > new"), "own")
 	if owner := ownerOfFile(t, directory+"/own/new"); owner != user.UID {
 		t.Errorf("a new file belongs to the user %d", owner)
@@ -543,6 +564,18 @@ func TestGVisorFailure(t *testing.T) {
 		}
 		if waited := time.Since(start); waited > 5*time.Second {
 			t.Errorf("the start has ended only after %v", waited)
+		}
+	})
+	t.Run("killed wrapper", func(t *testing.T) {
+		// The program ends its own wrapper as well, so nobody knows its status.
+		f := startPallium(t, "exec", profile, "sh", "-c", "echo ready; sleep 0.1; kill -KILL -1; exec sleep 1209")
+		f.waitForText("ready")
+		start := time.Now()
+		if status := f.wait(); status != 137 || f.text() != "ready\n" {
+			t.Errorf("got the status %d and the output %q", status, f.text())
+		}
+		if waited := time.Since(start); waited > 10*time.Second {
+			t.Errorf("the session has ended only after %v", waited)
 		}
 	})
 	t.Run("unexpected end", func(t *testing.T) {
