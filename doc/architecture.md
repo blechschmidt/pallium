@@ -2,7 +2,7 @@
 
 This document describes the processes, namespaces, mounts and network links of the Go version of pallium: who creates
 them, who may use them, and who removes them. Read it before you change `internal/session`, `internal/netns`,
-`internal/network`, `internal/netstack`, `internal/slirp`, `internal/forward`, `internal/transfer`,
+`internal/network`, `internal/tunnel`, `internal/netstack`, `internal/slirp`, `internal/forward`, `internal/transfer`,
 `internal/supervisor`, `internal/terminal` or `internal/sysutil`, or if you want to run something in the namespaces of a
 session.
 
@@ -20,6 +20,8 @@ session.
 - [Network of the host](#network-of-the-host)
 - [Bridge](#bridge)
 - [Network stack in user space](#network-stack-in-user-space)
+- [Tunnels](#tunnels)
+- [DNS](#dns)
 - [Port forwarding](#port-forwarding)
 - [Services of the host](#services-of-the-host)
 - [Mounts](#mounts)
@@ -38,6 +40,7 @@ pallium run …                    front end      identity and terminal of the u
    ├─ pallium internal netstack  network stack  uses the network of the host, only without root privileges
    ├─ pallium internal init      init           PID 1 in the namespaces of the first hop
    │  └─ openvpn …               program
+   ├─ pallium internal netstack  network stack  sends the traffic of the next hop to a proxy
    └─ pallium internal init      init           PID 1 in the namespaces of the next hop
       └─ firefox …               program        the command of the user
 ```
@@ -46,7 +49,7 @@ pallium run …                    front end      identity and terminal of the u
 |---|---|---|
 | Front end | those of the host | Reads the configuration, starts the supervisor, passes on input, output and signals, returns the exit status |
 | Supervisor | those of the host. Without root privileges, it has a user namespace of its own | Creates the namespaces, connects them, starts the helpers, answers requests to join the session, forwards ports, cleans up |
-| Network stack | those of the supervisor | [Connects the first hop with the host](#network-stack-in-user-space) if the kernel cannot do so |
+| Network stack | those of the supervisor. For a proxy, the network namespace of the hop | [Connects the first hop with the host](#network-stack-in-user-space) if the kernel cannot do so, or [a hop with its proxy](#tunnels) |
 | Init process | a set of its own: network, mount, PID, IPC and UTS. Without root privileges, also user | Sets up the mounts, starts programs, collects ended processes. Its end is the end of its namespaces |
 | Program | those of its init process. Without root privileges, usually one more user namespace | |
 
@@ -127,21 +130,16 @@ created.
 
 1. It creates the [directory of the session](#files-of-a-session) and the socket `control`.
 2. For each hop of the chain, it creates a set of namespaces and connects it with the previous one. The first one is
-   connected with the host: with root privileges [by the kernel](#network-of-the-host), and otherwise by a
-   [network stack in user space](#network-stack-in-user-space).
-3. It opens the [forwarded ports](#port-forwarding).
-4. It connects the last set with the host in the opposite direction if the profile contains a [bridge](#bridge).
-5. It writes the file `state` and answers `ready`. From then on, other processes can use the session.
+   connected with the host: with root privileges [by the kernel](#network-of-the-host), and otherwise by a [network
+   stack in user space](#network-stack-in-user-space). After that, it starts the [tunnel](#tunnels) of the hop, which
+   can already use the previous ones.
+3. As soon as the last set exists, it opens the [forwarded ports](#port-forwarding), and connects the set with the host
+   in the opposite direction if the profile contains a [bridge](#bridge).
+4. It writes the file `state` and answers `ready`. From then on, other processes can use the session.
 
 The programs of the user run in the last set. If they shared it with a hop, they could interfere with it, for example
 with its routes. That is why the session adds a hop of the type `dummy` to the chain, which does nothing. This is not
 necessary if the chain already ends with one, unless that one has the property `dns`.
-
-The property `dns` of a hop is for whoever uses the hop, that is, for the next set. The first set gets the servers of
-the host. If they can only be reached on the host, as is the case with systemd-resolved, it gets those that
-systemd-resolved uses itself. If those are not known, a network stack in user space passes the queries on, and there is
-a warning in all other cases. If the file `resolv.conf` of the host does not exist or does not contain any server,
-programs on the host use the one at `127.0.0.1`. For a session, this is the same as if the file contained it.
 
 The function `checkSupport` rejects every property that the session cannot fulfill. Ignoring one with only a warning
 would be dangerous, because the user relies on it.
@@ -294,9 +292,9 @@ host ─────────────────── first set ──�
   VPN, have to be passed to `NewPool`.
 - **Forwarding:** The outer namespace forwards the packets of the inner one and replaces the sender by its own address.
   Connections in the opposite direction are not possible.
-- **Kill switch:** The packets of the next set may leave a set only through the interface that its hop provides. While
-  the hop does not work, they are dropped instead of leaving through the previous link. A `network.Filter` can contain
-  exceptions.
+- **Kill switch:** The packets of the next set may leave a set only through the interface that its hop provides, see
+  [Tunnels](#tunnels). While the hop does not work, they are dropped instead of leaving through the previous link. A
+  `network.Filter` can contain exceptions.
 - **Loopback:** The outer namespace drops all packets to 127.0.0.0/8 on their arrival, see
   [Services of the host](#services-of-the-host).
 - **Order:** The firewall rules exist before the interface, so there is never any traffic without them.
@@ -509,6 +507,93 @@ between the values are meaningful):
   faster for some applications.
 
 Port forwarding does not depend on this decision, because no stack is involved in it.
+
+## Tunnels
+
+A hop has a set of namespaces, and usually also a tunnel that leads from there to a server. Everything that arrives from
+the next set leaves through this tunnel. `internal/tunnel` contains the types of hops. It creates the network interface
+of the tunnel and starts the program at its other end. For a proxy, this is another [network
+stack](#network-stack-in-user-space):
+
+```
+  next set   │                         set of the hop                          │  previous set
+             │                                                                 │
+program ─────┼── next ── tun0 ═══ network stack ── socket ── previous ─────────┼── next ── tun0 ── … ── proxy
+             │        kernel      with a client for the proxy     kernel       │
+```
+
+- **Routing:** The set has two routing tables. A routing rule for the interface `next` sends the traffic of the next set
+  to the table of the tunnel. The programs of the hop itself use the usual table, so that they can connect to its
+  server. Both work at the same time for the same address, for example if a program connects to the proxy itself.
+- **Kill switch:** If a hop fails, its interface disappears. Two things make sure that nothing bypasses it: the table of
+  the tunnel has an additional route that rejects everything, and the firewall does not let the traffic of the next set
+  leave through `previous`. If the profile contains the address of the server, as is the case with a proxy, this is also
+  the only destination in the usual table. The hop itself can then reach nothing else. With `"kill_switch": false`, none
+  of this exists. As soon as the interface has disappeared, the kernel uses the usual table for the next set, too.
+- **IP versions:** If a tunnel supports only one, the other one is rejected, even with `"kill_switch": false`. A program
+  then uses the other address of the server.
+
+The network stack for a proxy has some differences to that for the host:
+
+- It runs in the network namespace of the hop, but in none of the other namespaces, so programs in the set cannot see
+  it. With root privileges, it is the user `nobody`.
+- `internal/proxy` connects to the servers. The program gets the same error as without a proxy, as far as the proxy
+  tells the reason.
+- With SOCKS 5, every UDP socket of a program has an association with the proxy. If the proxy does not support UDP, the
+  program gets the message that nobody uses the port, so that it does not wait for an answer.
+- If a problem concerns all connections, such as a wrong password, the user gets a message. The next one follows only
+  after the proxy has worked again in the meantime.
+- The username and the password are part of the configuration, which goes through a socket. They never appear in a
+  message.
+
+A profile can select the program tun2socks for the same purpose. It gets its configuration as a file in memory, because
+other users could read its arguments. Everything that it writes goes through pallium, which removes the username and the
+password. With root privileges, the program runs as `nobody` as well, and may open its network interface, but not create
+others. At the end, pallium waits until it has nothing left to do.
+
+### Decision: an own client for proxies
+
+The Python version requires tun2socks for SOCKS, HTTP, SSH and Tor. The Go version uses the network stack that it
+already contains:
+
+- tun2socks is a Go program, too, and offers its functions as a package. This package has a single stack for the whole
+  process, whose settings are global variables. It would also add several other modules, among them clients for
+  protocols that pallium does not support.
+- tun2socks accepts every connection of a program before it asks the proxy. Programs would not notice that a server
+  cannot be reached. For example, a browser would not try its other address.
+- An own client needs about 550 lines of code in `internal/proxy` and 250 in `internal/netstack`.
+- The external program is still supported, for the same reasons as those for unprivileged sessions.
+
+## DNS
+
+The property `dns` of a hop is for whoever uses the hop, that is, for the next set. Without it, the next set gets the
+servers that the tunnel provides, or none if there are none. A hop of the type `dummy` has no tunnel, so the next set
+gets the same servers as the hop itself. The file `/etc/resolv.conf` of every set contains the result.
+
+**Servers of the host:** The first set gets the servers of the host. If they can only be reached on the host, as is the
+case with systemd-resolved, it gets those that systemd-resolved uses itself. If those are not known, a network stack in
+user space passes the queries on, and there is a warning in all other cases. If the file `resolv.conf` of the host does
+not exist or does not contain any server, programs on the host use the one at `127.0.0.1`. For a session, this is the
+same as if the file contained it.
+
+**TCP:** The property can demand that a server is asked over TCP. pallium does the same with all servers if a tunnel in
+the chain does not support UDP. The next set then finds a server of the session in its `resolv.conf`:
+
+```
+  next set   │      set of the hop
+             │
+program ─────┼── next ── supervisor        receives the query over UDP or TCP
+             │                  │
+   kernel ◄──┼──────────────────┘          asks the server over TCP, from within the next set
+      │      │
+      └──────┼── next ── tun0 ═══ …        like all other traffic
+```
+
+The supervisor has sockets in both sets. It receives the queries only at the interface `next`, but with the address of
+`previous`, because the file `resolv.conf` of the next set has to contain the address before there is a link to this
+set. It sends the queries from the next set, because the hop itself cannot use its own tunnel. An unused connection to a
+server remains open for a few seconds, since every new one would take a multiple of the time of a query. If an answer is
+too long for UDP, the program is told to ask again over TCP.
 
 ## Port forwarding
 

@@ -74,16 +74,16 @@ This installation method does not require root, but you will need to manually in
 
 The following additional software is required depending on the hop chain and needs to be installed separately.
 
-| Feature                 | Binaries                                                                                                                                     |
-|-------------------------|----------------------------------------------------------------------------------------------------------------------------------------------|
-| OpenVPN                 | openvpn                                                                                                                                      |
-| SOCKS                   | [tun2socks](https://github.com/xjasonlyu/tun2socks)                                                                                          |
-| Tor (SOCKS)             | tor                                                                                                                                          |
-| SSH (SOCKS)             | ssh                                                                                                                                          |
-| HTTP                    | [tun2socks](https://github.com/xjasonlyu/tun2socks)                                                                                          |
-| GUI isolation           | [Xpra](https://xpra.org/)                                                                                                                    |
-| Unprivileged sandboxing | none (or [slirpnetstack](https://github.com/tun2proxy/slirpnetstack) or [slirp4netns](https://github.com/rootless-containers/slirp4netns))   |
-| Kernel isolation        | [gVisor](https://github.com/google/gvisor)                                                                                                   |
+| Feature                 | Binaries                                                                                                                                   |
+|-------------------------|--------------------------------------------------------------------------------------------------------------------------------------------|
+| OpenVPN                 | openvpn                                                                                                                                    |
+| SOCKS                   | none (or [tun2socks](https://github.com/xjasonlyu/tun2socks))                                                                              |
+| Tor (SOCKS)             | tor                                                                                                                                        |
+| SSH (SOCKS)             | ssh                                                                                                                                        |
+| HTTP                    | none (or [tun2socks](https://github.com/xjasonlyu/tun2socks))                                                                              |
+| GUI isolation           | [Xpra](https://xpra.org/)                                                                                                                  |
+| Unprivileged sandboxing | none (or [slirpnetstack](https://github.com/tun2proxy/slirpnetstack) or [slirp4netns](https://github.com/rootless-containers/slirp4netns)) |
+| Kernel isolation        | [gVisor](https://github.com/google/gvisor)                                                                                                 |
 
 Nothing else is necessary. For example, pallium does not use `ip`, `nft`, `iptables` or `mount`, but configures the
 kernel itself.
@@ -142,7 +142,6 @@ Each box represents a network namespace. Traffic from an application within the 
 to the OpenVPN namespace, then to the Tor namespace and finally to the SOCKS namespace, from where it is passed to the
 default namespace. In each network namespace, the traffic is encapsulated accordingly. Thus, pallium acts as a
 router chaining tool.
-(This example just illustrates the principle. In practice, pallium may set up additional helper namespaces.)
 
 The configuration file of the above example could look like this:
 
@@ -178,11 +177,11 @@ The configuration file of the above example could look like this:
 
 Behind the scenes, pallium first creates a network namespace for the SOCKS proxy. A tunnel from this namespace to the
 default namespace is then created through a [Virtual Ethernet (veth)](https://man7.org/linux/man-pages/man4/veth.4.html)
-device and all traffic inside the namespace is routed through the default namespace. A TUN device for SOCKS is then
-created by tun2socks. \
-Next, a second namespace (and a third helper namespace for routing reasons, which is not depicted here) is created,
-whose traffic is routed through the previous namespace. This namespace connects to Tor and the helper namespace
-provides a tun2socks interface for the traffic of the next namespace to be routed through. \
+device and all traffic inside the namespace is routed through the default namespace. In addition, the namespace gets a
+TUN device. Everything that is sent to this device is passed on to the SOCKS proxy by a part of pallium. \
+Next, a second namespace is created. Its traffic is routed through the TUN device of the previous one. Tor runs in this
+namespace and thus uses the SOCKS proxy without knowing about it. As Tor is a SOCKS proxy itself, the traffic of the
+next namespace is passed on to it in the same way. \
 Following the pattern, a namespace for OpenVPN is created before creating the application namespace. \
 As a result, when initiating a connection, outgoing traffic first goes to the OpenVPN interface, where it is encrypted
 and forwarded to the OpenVPN server. The traffic to the VPN server is then routed through the Tor namespace, thus Tor

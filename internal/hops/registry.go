@@ -2,6 +2,7 @@ package hops
 
 import (
 	"maps"
+	"net/netip"
 	"slices"
 	"strings"
 
@@ -16,6 +17,8 @@ type Hop interface {
 	Type() string
 	// CommonOptions returns the options that all hops have in common.
 	CommonOptions() *Options
+	// Servers returns the addresses of the servers to which the hop itself connects. The result is nil if they are unknown.
+	Servers() []netip.Addr
 
 	// read reads the properties of the hop from a profile.
 	read(v jsonconf.Value) error

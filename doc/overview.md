@@ -1,7 +1,7 @@
 # Profiles
 
-Pallium profiles are defined by JSON objects in files with `.json` file extension located in `~/.config/pallium/profiles/`.
-When run as root, the profile folder is `/etc/pallium/profiles/` instead.
+Pallium profiles are defined by JSON objects in files with `.json` file extension located in
+`~/.config/pallium/profiles/`. When run as root, the profile folder is `/etc/pallium/profiles/` instead.
 The name of a profile is its file name without its file extension.
 
 Profiles support the `run` operation, which launches a session. When a session is launched,
@@ -24,9 +24,33 @@ property that specifies the type of hop as a string. Currently, the following ty
 
 All hops support the following properties:
 
-| Name | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-|------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| dns  | IP addresses of DNS servers as an array of strings.<br/>If an IP is prefixed with `tcp://`, a UDP to TCP proxy is set up and used for resolving. This is particularly useful in case UDP is not supported and DNS is not provided out of the box, which is often the case for SOCKS proxies.<br/>The IP addresses derived from this property are used to populate the `/etc/resolv.conf` file mounted inside the next namespace. The property overrides the default DNS servers provided by a hop. |
+| Name  | Value                                                                                                                                                                                          |
+|-------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| dns   | Array of the [DNS servers](#dns-servers) behind this hop, such as `["9.9.9.9"]`. It replaces the servers that the hop provides itself.                                                         |
+| quiet | If set to `true`, there are no messages about this hop, neither the output of its programs nor problems with its server. By default, the option `--quiet` of the command line has this effect. |
+
+### DNS servers
+
+The programs in a session use the DNS servers of the last hop. OpenVPN, WireGuard and Tor provide servers, whereas
+SOCKS, HTTP and SSH do not. For these, set the property `dns`, because the programs cannot look up any names otherwise:
+
+```json
+{
+  "network": {
+    "chain": [{"type": "socks", "address": "192.0.2.1:1080", "dns": ["9.9.9.9", "2620:fe::fe"]}]
+  }
+}
+```
+
+The queries pass through the chain like all other traffic. HTTP, SSH and version 4 of SOCKS only support TCP. If the
+chain contains one of them, pallium asks the servers behind it over TCP. Programs do not notice this: they find a server
+in `/etc/resolv.conf` that belongs to the session and passes their queries on.
+
+With the prefix `tcp://`, pallium always does this, for example `"dns": ["tcp://9.9.9.9"]`. This is necessary if a
+server for SOCKS 5 does not support UDP, as is the case with many of them. Only with the prefix, a DNS server can have
+another port than 53, for example `tcp://192.0.2.7:5353`.
+
+An empty array means that the programs have no DNS server.
 
 ### OpenVPN
 
@@ -40,34 +64,35 @@ All hops support the following properties:
 
 ### SOCKS
 
-Currently, remote DNS is not supported for SOCKS proxies. Therefore, the `dns` property of the hop has to be
-specified manually for full DNS functionality.
+| Name           | Value                                                                                                                                      |
+|----------------|--------------------------------------------------------------------------------------------------------------------------------------------|
+| **type**       | `socks`                                                                                                                                    |
+| **address**    | IP address and port of the server, such as `192.0.2.1:1080`. Without a port, it is 1080.                                                   |
+| version        | Version of the protocol: `5` (default) or `4`. With version 4, there is neither IPv6 nor UDP nor a password.                               |
+| username       | Username for server authentication.                                                                                                        |
+| password       | Password for server authentication.                                                                                                        |
+| tun2socks_path | Path of the program [tun2socks](https://github.com/xjasonlyu/tun2socks). It then connects to the server in place of the client in pallium. |
 
-| Name           | Value                                |
-|----------------|--------------------------------------|
-| **type**       | `socks`                              |
-| **address**    | Server address in IP:port format.    |
-| username       | Username for server authentication.  |
-| password       | Password for server authentication.  |
-| tun2socks_path | Custom path to the tun2socks binary. |
+pallium contains a client for SOCKS and HTTP proxies, so no other program is necessary. Version 5 of SOCKS supports TCP
+and UDP. If the server does not support UDP, programs get an error, just as if nobody received their packets.
+
+A server on the same computer can only be used if it does not listen at a loopback address such as `127.0.0.1`, see
+[Access to the host](#access-to-the-host).
 
 ### HTTP
 
-As for SOCKS, remote DNS is not supported for HTTP proxies. Therefore, the `dns` property of the hop has to be
-specified manually for full DNS functionality.
+| Name           | Value                                                                                       |
+|----------------|---------------------------------------------------------------------------------------------|
+| **type**       | `http`                                                                                      |
+| **address**    | IP address and port of the server, such as `192.0.2.1:3128`. Without a port, it is 3128.    |
+| username       | Username for server authentication.                                                         |
+| password       | Password for server authentication.                                                         |
+| tun2socks_path | See [SOCKS](#socks).                                                                        |
 
-| Name           | Value                                |
-|----------------|--------------------------------------|
-| **type**       | `http`                               |
-| **address**    | Server address in IP:port format.    |
-| username       | Username for server authentication.  |
-| password       | Password for server authentication.  |
-| tun2socks_path | Custom path to the tun2socks binary. |
+The server must permit the method `CONNECT` for all ports that the programs use. Many servers do so only for port 443.
+UDP is not possible.
 
 ### Tor
-
-As pallium uses Tor through its SOCKS5 interface, the Tor hop relies on the external binary dependencies also required
-for SOCKS5.
 
 | Name     | Value                                         |
 |----------|-----------------------------------------------|
@@ -92,13 +117,14 @@ WireGuard will make use of the Linux kernel implementation. Therefore, it does n
 
 The object `network` of a profile can contain the chain, a [bridge](#bridging) and the following properties:
 
-| Name               | Value                                                                                                                                                                                                 |
-|--------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| routes             | Array of networks in CIDR notation, such as `10.0.0.0/8`. Programs can only reach these networks through the chain. They have to contain the DNS servers. By default, programs can reach everything.  |
-| outbound_interface | Name of a network interface of the host. The first hop uses this interface, even if other programs of the host use another one. If the interface does not work, the session has no network.           |
+| Name               | Value                                                                                                                                                                                                |
+|--------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| routes             | Array of networks in CIDR notation, such as `10.0.0.0/8`. Programs can only reach these networks through the chain. They have to contain the DNS servers. By default, programs can reach everything. |
+| kill_switch        | If a hop does not work, the traffic of the programs and hops behind it is blocked. With `false`, it bypasses the hop.                                                                                |
+| outbound_interface | Name of a network interface of the host. The first hop uses this interface, even if other programs of the host use another one. If the interface does not work, the session has no network.          |
 | force_slirp        | If set to `true`, sessions with root privileges are connected with the host in the same way as [those without](#network-without-root-privileges).                                                    |
 | slirp_backend      | The [network stack](#network-without-root-privileges) for sessions without root privileges: `embedded` (default), `slirpnetstack`, `slirp4netns`, or `external` for one of the last two.             |
-| port_forwarding    | Makes servers in the session available on the host, see [Port forwarding](#port-forwarding).                                                                                                          |
+| port_forwarding    | Makes servers in the session available on the host, see [Port forwarding](#port-forwarding).                                                                                                         |
 
 ### Network without root privileges
 

@@ -26,10 +26,11 @@ import (
 	"github.com/blechschmidt/pallium/internal/slirp"
 	"github.com/blechschmidt/pallium/internal/sysutil"
 	"github.com/blechschmidt/pallium/internal/terminal"
+	"github.com/blechschmidt/pallium/internal/tunnel"
 )
 
 // externalPrograms contains the programs that pallium needs for some of its features.
-var externalPrograms = slirp.Tools()
+var externalPrograms = append(slirp.Tools(), tunnel.Programs()...)
 
 // namespaceSettings are files that limit the use of user namespaces. Most systems have only some of them.
 var namespaceSettings = []string{

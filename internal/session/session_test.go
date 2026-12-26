@@ -6,10 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/blechschmidt/pallium/internal/config"
+	"github.com/blechschmidt/pallium/internal/dns"
 	"github.com/blechschmidt/pallium/internal/hops"
 	"github.com/blechschmidt/pallium/internal/ipc"
 	"github.com/blechschmidt/pallium/internal/netns"
@@ -60,9 +62,11 @@ func TestCheckSupport(t *testing.T) {
 		"unused external network stack": {
 			document: `{"network": {"bridge": {}, "outbound_interface": "eth0", "slirp_backend": "external"}}`, root: true,
 		},
-		"chain": {document: `{"chain": [{"type": "dummy", "dns": ["1.1.1.1", "tcp://1.1.1.1"]}, {"type": "tor"}]}`, root: true, want: []string{
-			"network.chain[0].dns[1]: is not supported yet", `network.chain[1]: the hop type "tor" is not supported yet`,
-		}},
+		"chain": {
+			document: `{"chain": [{"type": "dummy", "dns": ["1.1.1.1", "tcp://1.1.1.1"]}, {"type": "socks", "address": "192.0.2.1"},
+				{"type": "http", "address": "192.0.2.1"}, {"type": "wireguard", "config": "/a"}]}`,
+			want: []string{`network.chain[3]: the hop type "wireguard" is not supported yet`},
+		},
 		"port forwarding": {document: `{"network": {"port_forwarding": {"local": ["tcp://127.0.0.1:1:127.0.0.1:2"]}}}`},
 		"sandbox": {
 			document: `{"sandbox": {"virtuser": "a", "paths": {}, "gui": true, "audio": true, "gvisor": true, "unpriv_user_ns": false}}`,
@@ -144,29 +148,128 @@ func TestCompleteChain(t *testing.T) {
 }
 
 func TestRoutes(t *testing.T) {
-	prefix := netip.MustParsePrefix
-	both := []network.Version{network.IPv4, network.IPv6}
-	c := &chain{hops: []hops.Hop{&hops.Dummy{}, &hops.Dummy{}}, versions: both, available: both}
-	defaults := []netip.Prefix{prefix("0.0.0.0/0"), prefix("::/0")}
-	expect := func(hop int, want ...netip.Prefix) {
-		t.Helper()
-		if got := c.routes(hop); len(got) != len(want) || len(want) > 0 && !reflect.DeepEqual(got, want) {
-			t.Errorf("got the routes %v for hop %d, want %v", got, hop, want)
+	both, onlyIPv4 := []network.Version{network.IPv4, network.IPv6}, []network.Version{network.IPv4}
+	networks := func(texts ...string) []netip.Prefix {
+		result := []netip.Prefix{}
+		for _, text := range texts {
+			result = append(result, netip.MustParsePrefix(text))
 		}
+		return result
 	}
-	expect(0, defaults...)
-	expect(1, defaults...)
-	c.Config.Network.Routes = []netip.Prefix{prefix("10.0.0.0/8"), prefix("2001:db8::/32")}
-	expect(0, defaults...) // Only the programs of the user are restricted.
-	expect(1, c.Config.Network.Routes...)
-	c.available = both[:1] // The host has no access to the internet with IPv6, but maybe to other networks.
-	expect(0, prefix("0.0.0.0/0"))
-	expect(1, c.Config.Network.Routes...)
-	c.versions = both[:1]
-	expect(0, prefix("0.0.0.0/0"))
-	expect(1, prefix("10.0.0.0/8"))
-	c.Config.Network.Routes = []netip.Prefix{}
-	expect(1)
+	proxyWith := func(address string) hops.Hop {
+		return &hops.SOCKS{Proxy: hops.Proxy{Address: netip.MustParseAddrPort(address)}}
+	}
+	dummy, ipv4Proxy, ipv6Proxy := &hops.Dummy{}, proxyWith("192.0.2.1:1080"), proxyWith("[2001:db8::1]:1080")
+	for name, test := range map[string]struct {
+		hops         []hops.Hop
+		index        int
+		provided     []network.Version // both if it is nil
+		available    []network.Version // the same as provided if it is nil
+		restricted   []netip.Prefix
+		noKillSwitch bool
+		want         []netip.Prefix
+		wantErr      string
+	}{
+		"dummy":     {hops: []hops.Hop{dummy}, want: networks("0.0.0.0/0", "::/0")},
+		"only IPv4": {hops: []hops.Hop{dummy}, provided: onlyIPv4, want: networks("0.0.0.0/0")},
+		// The host has no access to the internet with IPv6, but maybe to other networks.
+		"no route to the internet": {hops: []hops.Hop{dummy}, available: onlyIPv4, want: networks("0.0.0.0/0")},
+		"restricted": {
+			hops: []hops.Hop{dummy}, restricted: networks("10.0.0.0/8", "2001:db8::/32"), want: networks("10.0.0.0/8", "2001:db8::/32"),
+		},
+		"restricted, no route to the internet": {
+			hops: []hops.Hop{dummy}, available: onlyIPv4, restricted: networks("2001:db8::/32"), want: networks("2001:db8::/32"),
+		},
+		"restricted, only IPv4": {
+			hops: []hops.Hop{dummy}, provided: onlyIPv4, restricted: networks("10.0.0.0/8", "2001:db8::/32"), want: networks("10.0.0.0/8"),
+		},
+		"no route":                        {hops: []hops.Hop{dummy}, restricted: networks(), want: networks()},
+		"only the programs of the user":   {hops: []hops.Hop{dummy, dummy}, restricted: networks(), want: networks("0.0.0.0/0", "::/0")},
+		"proxy":                           {hops: []hops.Hop{ipv4Proxy, dummy}, want: networks("192.0.2.1/32")},
+		"proxy, IPv6":                     {hops: []hops.Hop{ipv6Proxy, dummy}, want: networks("2001:db8::1/128")},
+		"proxy, no route to the internet": {hops: []hops.Hop{ipv6Proxy, dummy}, available: onlyIPv4, want: networks("2001:db8::1/128")},
+		"second proxy":                    {hops: []hops.Hop{ipv4Proxy, ipv6Proxy, dummy}, index: 1, want: networks("2001:db8::1/128")},
+		"no kill switch":                  {hops: []hops.Hop{ipv4Proxy, dummy}, noKillSwitch: true, want: networks("0.0.0.0/0", "::/0")},
+		"no kill switch, no route to the internet": {
+			hops: []hops.Hop{ipv6Proxy, dummy}, available: onlyIPv4, noKillSwitch: true, want: networks("0.0.0.0/0", "2001:db8::1/128"),
+		},
+		"proxy with another IP version": {
+			hops: []hops.Hop{dummy, ipv6Proxy, dummy}, index: 1, provided: onlyIPv4,
+			wantErr: "cannot connect to 2001:db8::1, because the previous hop does not support IPv6",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &chain{hops: test.hops, provided: test.provided, available: test.available}
+			if c.provided == nil {
+				c.provided = both
+			}
+			if c.available == nil {
+				c.available = c.provided
+			}
+			c.Config.Network.Routes, c.Config.Network.DisableKillSwitch = test.restricted, test.noKillSwitch
+			got, err := c.routes(test.index)
+			gotErr := ""
+			if err != nil {
+				gotErr = err.Error()
+			}
+			if gotErr != test.wantErr || !slices.Equal(got, test.want) {
+				t.Errorf("got %v and the error %q, want %v and the error %q", got, gotErr, test.want, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestChooseServers(t *testing.T) {
+	const own = "10.0.0.2" // at the end of the link
+	link := network.Link{Networks: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/30")}}
+	if got := link.InnerAddresses()[0].Addr().String(); got != own {
+		t.Fatalf("the inner end of the link has the address %s, want %s", got, own)
+	}
+	server := func(address string, tcp bool) hops.DNSServer {
+		return hops.DNSServer{Address: netip.MustParseAddrPort(address), TCP: tcp}
+	}
+	for name, test := range map[string]struct {
+		servers []hops.DNSServer
+		noUDP   bool
+		content string // of resolv.conf
+		overTCP string
+	}{
+		"none": {},
+		"UDP":  {servers: []hops.DNSServer{server("192.0.2.1:53", false), server("[2001:db8::1]:53", false)}, content: "192.0.2.1 2001:db8::1"},
+		"TCP": {
+			servers: []hops.DNSServer{server("192.0.2.1:53", true), server("192.0.2.2:5353", true)},
+			content: own, overTCP: "192.0.2.1:53 192.0.2.2:5353",
+		},
+		"both": {
+			servers: []hops.DNSServer{server("192.0.2.1:53", false), server("192.0.2.2:53", true)},
+			content: own + " 192.0.2.1", overTCP: "192.0.2.2:53",
+		},
+		"hop without UDP": {servers: []hops.DNSServer{server("192.0.2.1:53", false)}, noUDP: true, content: own, overTCP: "192.0.2.1:53"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &chain{noUDP: test.noUDP, localServer: loopbackIPv4, ownServer: loopbackIPv4, withoutServers: 1}
+			c.chooseServers(test.servers, link)
+			var content, overTCP []string
+			for _, server := range dns.ParseResolvConf(c.resolvConf) {
+				content = append(content, server.String())
+			}
+			for _, server := range c.tcpServers {
+				overTCP = append(overTCP, server.String())
+			}
+			if got := strings.Join(content, " "); got != test.content || c.resolvConf == nil {
+				t.Errorf("got the servers %q in resolv.conf (%#v), want %q", got, c.resolvConf, test.content)
+			}
+			if got := strings.Join(overTCP, " "); got != test.overTCP {
+				t.Errorf("got the servers %q for TCP, want %q", got, test.overTCP)
+			}
+			if want := len(test.overTCP) > 0; c.ownServer.IsValid() != want || want && c.ownServer.String() != own {
+				t.Errorf("got the own server %v", c.ownServer)
+			}
+			if c.localServer.IsValid() || c.withoutServers != -1 {
+				t.Errorf("got the local server %v and hop %d without servers", c.localServer, c.withoutServers)
+			}
+		})
+	}
 }
 
 func TestNamespaceList(t *testing.T) {

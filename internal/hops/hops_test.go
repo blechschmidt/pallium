@@ -193,13 +193,34 @@ func TestParseHop(t *testing.T) {
 		"socks": {
 			"all properties": {
 				document: `{"type": "socks", "address": "192.0.2.1:1", "username": "jane.doe", "password": "pass:/@",
-					"tun2socks_path": "/opt/tun2socks", "version": 4, "dns": ["tcp://192.0.2.53"], "quiet": true}`,
+					"tun2socks_path": "/opt/tun2socks", "version": 5, "dns": ["tcp://192.0.2.53"], "quiet": true}`,
 				want: &SOCKS{
 					DNS: []DNSServer{tcp("192.0.2.53:53")}, Quiet: new(true),
 					Address:  netip.MustParseAddrPort("192.0.2.1:1"),
 					Username: "jane.doe", Password: "pass:/@", Tun2socks: "/opt/tun2socks",
-					Version: 4,
+					Version: 5,
 				},
+			},
+			"version 4": {
+				document: `{"type": "socks", "address": "192.0.2.1", "username": "jane", "version": 4}`,
+				want:     &SOCKS{Address: netip.MustParseAddrPort("192.0.2.1:1080"), Username: "jane", Version: 4},
+			},
+			"password with version 4": {
+				document: `{"type": "socks", "address": "192.0.2.1", "username": "jane", "password": "secret", "version": 4}`,
+				wantErr:  "password: requires version 5 of the protocol",
+			},
+			"longest credentials": {
+				document: `{"type": "socks", "address": "192.0.2.1", "username": "` + strings.Repeat("a", 255) + `", "password": "` +
+					strings.Repeat("ä", 127) + `"}`,
+				want: &SOCKS{
+					Address: netip.MustParseAddrPort("192.0.2.1:1080"), Username: strings.Repeat("a", 255),
+					Password: strings.Repeat("ä", 127), Version: 5,
+				},
+			},
+			"too long credentials": {
+				document: `{"type": "socks", "address": "192.0.2.1", "username": "` + strings.Repeat("a", 256) + `", "password": "` +
+					strings.Repeat("ä", 128) + `"}`,
+				wantErr: "username: must not be longer than 255 bytes\npassword: must not be longer than 255 bytes",
 			},
 			"no credentials": {
 				document: `{"type": "socks", "address": "192.0.2.1", "username": null, "password": null}`,
@@ -234,6 +255,16 @@ func TestParseHop(t *testing.T) {
 				want: &HTTP{
 					Address:  netip.MustParseAddrPort("192.0.2.1:8080"),
 					Username: "jane", Password: "secret", Tun2socks: "tun2socks-custom"},
+			},
+			"colon in username": {
+				document: `{"type": "http", "address": "192.0.2.1", "username": "ja:ne", "password": "a:b"}`,
+				wantErr:  "username: must not contain a colon, which separates the username from the password",
+			},
+			"long credentials": { // They are only limited by the server.
+				document: `{"type": "http", "address": "192.0.2.1", "username": "` + strings.Repeat("a", 256) + `", "password": "a:b"}`,
+				want: &HTTP{
+					Address: netip.MustParseAddrPort("192.0.2.1:3128"), Username: strings.Repeat("a", 256), Password: "a:b",
+				},
 			},
 			"version": {
 				document: `{"type": "http", "address": "192.0.2.1:8080", "version": 5}`,
@@ -398,10 +429,13 @@ func TestComplete(t *testing.T) {
 				Version: 5,
 			},
 		},
-		"no hop":                {hop: nil, wantErr: "chain[1]: must not be empty"},
-		"no address":            {hop: &HTTP{}, wantErr: `chain[1]: the property "address" is required`},
-		"no DNS server":         {hop: &Dummy{Options{DNS: make([]DNSServer, 1)}}, wantErr: "chain[1].dns[0]: the DNS server has no address"},
-		"wrong SOCKS version":   {hop: &SOCKS{Address: netip.AddrPortFrom(address, 1), Version: 3}, wantErr: "chain[1].version: must be 4 or 5"},
+		"no hop":              {hop: nil, wantErr: "chain[1]: must not be empty"},
+		"no address":          {hop: &HTTP{}, wantErr: `chain[1]: the property "address" is required`},
+		"no DNS server":       {hop: &Dummy{Options{DNS: make([]DNSServer, 1)}}, wantErr: "chain[1].dns[0]: the DNS server has no address"},
+		"wrong SOCKS version": {hop: &SOCKS{Address: netip.AddrPortFrom(address, 1), Version: 3}, wantErr: "chain[1].version: must be 4 or 5"},
+		"username for SOCKS 4": {
+			hop: &SOCKS{Address: netip.AddrPortFrom(address, 1), Version: 4, Username: "a\x00"}, wantErr: "chain[1].username: must not contain null characters",
+		},
 		"negative timeout":      {hop: &Tor{Timeout: -1}, wantErr: "chain[1].timeout: must be greater than 0"},
 		"negative Tor timeout":  {hop: &Tor{CircuitBuildTimeout: -1}, wantErr: "chain[1].circuit_build_timeout: must be greater than 0"},
 		"script with interface": {hop: &Script{Command: []string{"a"}, Variables: map[string]string{"interface": "b"}}, wantErr: `chain[1].interface: differs from the property "interface" only in case`},

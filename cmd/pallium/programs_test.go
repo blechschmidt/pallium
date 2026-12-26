@@ -19,12 +19,14 @@ import (
 // sysctl. A new place is only fine for an application that has no such replacement, for example OpenVPN. See "External
 // programs" in doc/architecture.md.
 var programUses = map[string]string{
-	"internal/cli/debug.go: sysutil.LookupTool":      "shows whether the optional programs exist",
-	"internal/netns/server.go: syscall.ForkExec":     "starts what the user wants to run in a session",
-	"internal/reexec/reexec.go: exec.CommandContext": "starts pallium itself in another role",
-	"internal/slirp/tool.go: exec.Command":           "starts slirpnetstack or slirp4netns, only if a profile asks for it",
-	"internal/slirp/tool.go: sysutil.LookupTool":     "looks for slirpnetstack or slirp4netns, only if a profile asks for it",
-	"internal/sysutil/tool.go: exec.LookPath":        "implements LookupTool",
+	"internal/cli/debug.go: sysutil.LookupTool":        "shows whether the optional programs exist",
+	"internal/netns/server.go: syscall.ForkExec":       "starts what the user wants to run in a session",
+	"internal/reexec/reexec.go: exec.CommandContext":   "starts pallium itself in another role",
+	"internal/slirp/tool.go: exec.Command":             "starts slirpnetstack or slirp4netns, only if a profile asks for it",
+	"internal/slirp/tool.go: sysutil.LookupTool":       "looks for slirpnetstack or slirp4netns, only if a profile asks for it",
+	"internal/sysutil/tool.go: exec.LookPath":          "implements LookupTool",
+	"internal/tunnel/tun2socks.go: exec.Command":       "starts tun2socks, only if a profile or the global configuration asks for it",
+	"internal/tunnel/tun2socks.go: sysutil.LookupTool": "looks for tun2socks, only if a profile or the global configuration asks for it",
 }
 
 // programFunctions contains everything that starts other programs or looks for them, by package.

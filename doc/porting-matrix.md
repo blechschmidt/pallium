@@ -240,7 +240,7 @@ of the row:
 | CFG-15 | `network.chain` | `README.md:155`, `pallium/config.py:215` | `pallium/config.py` | `internal/config` | `TestParseNetwork/chain` | pass |
 | CFG-16 | `network.bridge` | `doc/examples.md:145`, `pallium/config.py:216` | `pallium/config.py` | `internal/config` | `TestParseNetwork/bridge` | pass |
 | CFG-17 | `network.routes`: networks that the application can reach through the chain (default: all) | `pallium/config.py:217` | `pallium/config.py`, `pallium/profiles.py` | `internal/session` | `integration.TestRoutes` | pass |
-| CFG-18 | `network.kill_switch` (default `true`): if a hop fails, traffic is blocked instead of bypassing it | `pallium/config.py:218`, `pallium/hops/hop.py:269` | `pallium/config.py`, `pallium/profiles.py` | `internal/network` | `integration.TestNetworkSetup/kill_switch`, `integration.TestKillSwitch/enabled`, `integration.TestKillSwitch/disabled` | ported T08 |
+| CFG-18 | `network.kill_switch` (default `true`): if a hop fails, traffic is blocked instead of bypassing it | `pallium/config.py:218`, `pallium/hops/hop.py:269` | `pallium/config.py`, `pallium/profiles.py` | `internal/network`, `internal/session`, `internal/tunnel` | `integration.TestNetworkSetup/kill_switch`, `integration.TestKillSwitch/root/enabled`, `integration.TestKillSwitch/tester/enabled`, `integration.TestKillSwitch/root/disabled`, `integration.TestKillSwitch/tester/disabled` | pass |
 | CFG-19 | `network.outbound_interface`: use the routes of this interface ([F45](#findings)) | `pallium/config.py:219` | `pallium/config.py`, `pallium/profiles.py` | `internal/network`, `internal/netstack` | `integration.TestHostConfigurations/outbound_interface`, `integration.TestSlirp/outbound_interface`, `integration.TestProfileBridge/errors` | pass |
 | CFG-20 | `network.force_slirp` (default `false`): use slirp as root, too | `pallium/config.py:220` | `pallium/config.py`, `pallium/profiles.py` | `internal/slirp` | `integration.TestSlirp/forced_as_root` | pass |
 | CFG-21 | `network.port_forwarding.local` with `tcp://<host_ip>:<host_port>:<guest_ip>:<guest_port>` | `pallium/config.py:185`, `tests/test_cli.py:161` | `pallium/config.py`, `pallium/profiles.py`, `pallium/slirp.py` | `internal/forward` | `integration.TestPortForwarding/tcp`, `integration.TestPortForwarding/last_answer` | pass |
@@ -298,13 +298,13 @@ of the row:
 | HOP-01 | `type` selects the hop, regardless of case | `doc/overview.md:13`, `pallium/hops/hop.py:140` | `pallium/hops/hop.py` | `internal/hops` | `TestParseHop/type` | pass |
 | HOP-02 | An unknown or missing `type` is an error ([F05](#findings)) | `pallium/hops/hop.py:141` | `pallium/hops/hop.py` | `internal/hops` | `TestParseHop/unknown_type` | pass |
 | HOP-03 | Internal hop classes cannot be selected ([F06](#findings)) | `pallium/hops/hop.py:133` | `pallium/hops/hop.py`, `pallium/hops/socks.py`, `pallium/hops/socksapp.py` | `internal/hops` | `TestParseHop/internal_type` | pass |
-| HOP-04 | `dns` with IP addresses, which override the servers of the hop ([F55](#findings)) | `doc/overview.md:29` | `pallium/hops/hop.py`, `pallium/resolvconf.py` | `internal/dns` | `integration.TestDNS/udp` | todo T08 |
-| HOP-05 | `dns` with `tcp://<ip>`, optionally with a port: queries are forwarded over TCP ([F32](#findings)) | `doc/overview.md:29` | `pallium/hops/hop.py`, `pallium/dnsproxy.py` | `internal/dns` | `TestTCPProxy`, `integration.TestDNS/tcp` | todo T08 |
-| HOP-06 | `dns` with both kinds of servers | `pallium/hops/hop.py:119` | `pallium/hops/hop.py`, `pallium/dnsproxy.py` | `internal/dns` | `integration.TestDNS/mixed` | todo T08 |
+| HOP-04 | `dns` with IP addresses, which override the servers of the hop ([F55](#findings)) | `doc/overview.md:29` | `pallium/hops/hop.py`, `pallium/resolvconf.py` | `internal/session`, `internal/dns` | `TestChooseServers`, `integration.TestDNS/root/udp`, `integration.TestDNS/tester/udp` | pass |
+| HOP-05 | `dns` with `tcp://<ip>`, optionally with a port: queries are forwarded over TCP ([F32](#findings)) | `doc/overview.md:29` | `pallium/hops/hop.py`, `pallium/dnsproxy.py` | `internal/session`, `internal/dns` | `TestTCPProxy`, `integration.TestDNS/root/tcp`, `integration.TestDNS/tester/tcp` | pass |
+| HOP-06 | `dns` with both kinds of servers | `pallium/hops/hop.py:119` | `pallium/hops/hop.py`, `pallium/dnsproxy.py` | `internal/session`, `internal/dns` | `integration.TestDNS/root/mixed`, `integration.TestDNS/tester/mixed` | pass |
 | HOP-07 | Without `dns`, the servers provided by a hop are used in the next namespace | `doc/overview.md:29`, `pallium/hops/hop.py:312` | `pallium/hops/hop.py`, `pallium/resolvconf.py` | `internal/dns` | `integration.TestDNS/propagation` | todo T08 |
-| HOP-08 | `quiet` for a single hop | `pallium/hops/hop.py:95` | `pallium/hops/hop.py` | `internal/hops` | `TestParseHop/quiet`, `integration.TestSOCKS/quiet` | todo T08 |
+| HOP-08 | `quiet` for a single hop | `pallium/hops/hop.py:95` | `pallium/hops/hop.py` | `internal/hops`, `internal/tunnel` | `TestParseHop/quiet`, `integration.TestSOCKS/root/quiet`, `integration.TestSOCKS/tester/quiet` | pass |
 | HOP-09 | `providing_routes` ([F07](#findings)) | `pallium/hops/hop.py:104` | `pallium/hops/hop.py` | `internal/hops` | `TestParseHop/providing_routes` | pass |
-| HOP-10 | Several hops form a chain: the last hop is reached through all previous ones | `README.md:139` | `pallium/profiles.py`, `pallium/hops/hop.py` | `internal/session` | `integration.TestChain/order` | todo T08 |
+| HOP-10 | Several hops form a chain: the last hop is reached through all previous ones | `README.md:139` | `pallium/profiles.py`, `pallium/hops/hop.py` | `internal/session` | `integration.TestChain/root/order`, `integration.TestChain/tester/order` | pass |
 | HOP-11 | A dummy hop is added to every chain and becomes the namespace of the application. This is not necessary if the last hop is already a dummy. In Go, it must not have the property `dns` either, whose servers are for the next namespace | `pallium/profiles.py:101` | `pallium/profiles.py`, `pallium/hops/dummy.py` | `internal/session` | `TestCompleteChain`, `integration.TestNoChain` | pass |
 | HOP-12 | `dummy`: a namespace that only forwards traffic | `pallium/hops/dummy.py:7` | `pallium/hops/dummy.py` | `internal/hops` | `integration.TestChain/root/dummy`, `integration.TestChain/tester/dummy` | pass |
 
@@ -327,23 +327,23 @@ of the row:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| HOP-23 | `socks` ([F59](#findings)) | `doc/overview.md:48` | `pallium/hops/socks.py` | `internal/hops` | `integration.TestSOCKS/egress` | todo T08 |
-| HOP-24 | `address` (default port 1080) ([F09](#findings)) | `doc/overview.md:49`, `pallium/hops/socks.py:77` | `pallium/hops/socks.py`, `pallium/util.py` | `internal/hops` | `TestParseHop/address` | todo T08 |
-| HOP-25 | `username` | `doc/overview.md:50` | `pallium/hops/socks.py` | `internal/hops` | `integration.TestSOCKS/authentication` | todo T08 |
-| HOP-26 | `password` ([F31](#findings)) | `doc/overview.md:51` | `pallium/hops/socks.py` | `internal/hops` | `TestProxyURL`, `integration.TestSOCKS/authentication` | todo T08 |
-| HOP-27 | `tun2socks_path` | `doc/overview.md:52` | `pallium/hops/socks.py` | `internal/hops` | `TestTun2socksCommand/path` | todo T08 |
-| HOP-28 | `version` (default 5) | `pallium/hops/socks.py:79` | `pallium/hops/socks.py` | `internal/hops` | `TestProxyURL/socks_version` | todo T08 |
-| HOP-29 | UDP through the proxy, for DNS servers without `tcp://` | `doc/overview.md:43`, `tests/test_api.py:302` | `pallium/hops/socks.py` | `internal/hops` | `integration.TestSOCKS/udp_dns` | todo T08 |
+| HOP-23 | `socks` ([F59](#findings)) | `doc/overview.md:48` | `pallium/hops/socks.py` | `internal/hops`, `internal/tunnel`, `internal/proxy`, `internal/netstack` | `integration.TestSOCKS/root/egress`, `integration.TestSOCKS/tester/egress` | pass |
+| HOP-24 | `address` (default port 1080) ([F09](#findings)) | `doc/overview.md:49`, `pallium/hops/socks.py:77` | `pallium/hops/socks.py`, `pallium/util.py` | `internal/hops` | `TestParseHop/address` | pass |
+| HOP-25 | `username` | `doc/overview.md:50` | `pallium/hops/socks.py` | `internal/hops`, `internal/proxy` | `integration.TestSOCKS/root/authentication`, `integration.TestSOCKS/tester/authentication` | pass |
+| HOP-26 | `password` ([F31](#findings)) | `doc/overview.md:51` | `pallium/hops/socks.py` | `internal/hops`, `internal/proxy` | `TestProxyURL`, `integration.TestSOCKS/root/authentication`, `integration.TestSOCKS/tester/authentication` | pass |
+| HOP-27 | `tun2socks_path`. In Go, the program is only used if the profile or the global configuration contains its path | `doc/overview.md:52` | `pallium/hops/socks.py` | `internal/tunnel` | `TestTun2socksCommand`, `integration.TestSOCKS/root/tun2socks_path`, `integration.TestSOCKS/tester/tun2socks_path` | pass |
+| HOP-28 | `version` (default 5) | `pallium/hops/socks.py:79` | `pallium/hops/socks.py` | `internal/hops`, `internal/proxy`, `internal/tunnel` | `TestConnect`, `TestProxyURL/socks_version`, `TestProxyServer` | pass |
+| HOP-29 | UDP through the proxy, for DNS servers without `tcp://` | `doc/overview.md:43`, `tests/test_api.py:302` | `pallium/hops/socks.py` | `internal/netstack`, `internal/proxy` | `TestProxyUDP`, `integration.TestSOCKS/root/udp_dns`, `integration.TestSOCKS/tester/udp_dns` | pass |
 
 ### HTTP
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| HOP-30 | `http`, with the `CONNECT` method ([F59](#findings)) | `README.md:23`, `doc/overview.md:61` | `pallium/hops/socks.py` | `internal/hops` | `integration.TestHTTPProxy/egress` | todo T08 |
-| HOP-31 | `address` (default port 3128) ([F09](#findings)) | `doc/overview.md:62`, `pallium/hops/socks.py:84` | `pallium/hops/socks.py`, `pallium/util.py` | `internal/hops` | `TestParseHop/address` | todo T08 |
-| HOP-32 | `username` | `doc/overview.md:63` | `pallium/hops/socks.py` | `internal/hops` | `integration.TestHTTPProxy/authentication` | todo T08 |
-| HOP-33 | `password` ([F31](#findings)) | `doc/overview.md:64` | `pallium/hops/socks.py` | `internal/hops` | `TestProxyURL`, `integration.TestHTTPProxy/authentication` | todo T08 |
-| HOP-34 | `tun2socks_path` | `doc/overview.md:65` | `pallium/hops/socks.py` | `internal/hops` | `TestTun2socksCommand/path` | todo T08 |
+| HOP-30 | `http`, with the `CONNECT` method ([F59](#findings)) | `README.md:23`, `doc/overview.md:61` | `pallium/hops/socks.py` | `internal/hops`, `internal/tunnel`, `internal/proxy`, `internal/netstack` | `integration.TestHTTPProxy/root/egress`, `integration.TestHTTPProxy/tester/egress` | pass |
+| HOP-31 | `address` (default port 3128) ([F09](#findings)) | `doc/overview.md:62`, `pallium/hops/socks.py:84` | `pallium/hops/socks.py`, `pallium/util.py` | `internal/hops` | `TestParseHop/address` | pass |
+| HOP-32 | `username` | `doc/overview.md:63` | `pallium/hops/socks.py` | `internal/hops`, `internal/proxy` | `integration.TestHTTPProxy/root/authentication`, `integration.TestHTTPProxy/tester/authentication` | pass |
+| HOP-33 | `password` ([F31](#findings)) | `doc/overview.md:64` | `pallium/hops/socks.py` | `internal/hops`, `internal/proxy` | `TestProxyURL`, `integration.TestHTTPProxy/root/authentication`, `integration.TestHTTPProxy/tester/authentication` | pass |
+| HOP-34 | `tun2socks_path`, see HOP-27 | `doc/overview.md:65` | `pallium/hops/socks.py` | `internal/tunnel` | `TestTun2socksCommand`, `integration.TestHTTPProxy/root/tun2socks_path`, `integration.TestHTTPProxy/tester/tun2socks_path` | pass |
 
 ### Tor
 
@@ -448,14 +448,14 @@ of the row:
 | NET-07 | Checksum offloading is disabled for the bridge, because it breaks DHCP. The other links do not need this | `pallium/profiles.py:477` | `pallium/profiles.py` | `internal/network` | `integration.TestBridge/dhcp`, `integration.TestProfileBridge/dhcp` | pass |
 | NET-08 | Applications without root can use `ping` | `pallium/sysutil.py:252`, `pallium/profiles.py:1215` | `pallium/sysutil.py`, `pallium/profiles.py` | `internal/netns`, `internal/netstack` | `integration.TestUnprivileged/ping`, `integration.TestSlirp/ping` | pass |
 | NET-09 | IPv6 is offered only if the host has a default route for it | `pallium/runtime.py:26`, `pallium/util.py:259` | `pallium/runtime.py`, `pallium/util.py` | `internal/network`, `internal/session` | `integration.TestHasDefaultRoute`, `integration.TestSlirp/without_ipv6` | pass |
-| NET-10 | A namespace gets only those routes that the previous hop provides | `pallium/hops/hop.py:365`, `pallium/util.py:127` | `pallium/hops/hop.py`, `pallium/util.py` | `internal/netns` | `TestIntersectNetworks` | todo T08 |
+| NET-10 | A namespace gets only those routes that the previous hop provides | `pallium/hops/hop.py:365`, `pallium/util.py:127` | `pallium/hops/hop.py`, `pallium/util.py` | `internal/netaddr`, `internal/session` | `TestIntersectNetworks`, `TestRoutes` | pass |
 | NET-11 | IPv6 addresses are usable immediately, without duplicate address detection | `pallium/profiles.py:985`, `pallium/sysutil.py:273` | `pallium/profiles.py`, `pallium/sysutil.py` | `internal/network` | `integration.TestNetworkSetup/ipv6_addresses` | pass |
 | NET-12 | nftables rules are managed over netlink, without the `nft` program ([F58](#findings)) | `pallium/nftables.py:27` | `pallium/nftables.py`, `pallium/nft/constants.py`, `pallium/nft/datatypes.py` | `internal/nft` | `integration.TestNftRules` | pass |
 | NET-13 | Without root, slirpnetstack is preferred over slirp4netns. In Go, this is the case with `"slirp_backend": "external"`. By default, a network stack that is part of pallium replaces both | `README.md:86`, `pallium/slirp.py:34` | `pallium/slirp.py` | `internal/slirp`, `internal/netstack` | `TestSelectBackend`, `integration.TestSlirp/embedded` | pass |
 | NET-14 | slirpnetstack as the backend ([F47](#findings)) | `pallium/slirp.py:80` | `pallium/slirp.py` | `internal/slirp` | `TestStartTool`, `integration.TestSlirp/slirpnetstack` | pass |
 | NET-15 | slirp4netns as the backend | `pallium/slirp.py:47` | `pallium/slirp.py` | `internal/slirp` | `TestStartTool`, `integration.TestSlirp/slirp4netns` | pass |
 | NET-16 | Applications cannot reach services on the loopback interface of the host | `pallium/slirp.py:63` | `pallium/slirp.py` | `internal/netstack`, `internal/slirp`, `internal/network` | `integration.TestHostLoopback` | pass |
-| NET-17 | A separate routing table sends the traffic of the next namespace into the tunnel of a proxy hop | `pallium/hops/socks.py:52`, `pallium/hops/hop.py:18` | `pallium/hops/socks.py`, `pallium/hops/hop.py` | `internal/hops` | `integration.TestSOCKS/policy_routing` | todo T08 |
+| NET-17 | A separate routing table sends the traffic of the next namespace into the tunnel of a proxy hop | `pallium/hops/socks.py:52`, `pallium/hops/hop.py:18` | `pallium/hops/socks.py`, `pallium/hops/hop.py` | `internal/network`, `internal/tunnel` | `integration.TestSOCKS/root/policy_routing`, `integration.TestSOCKS/tester/policy_routing` | pass |
 | NET-18 | The first namespace uses the DNS servers of the host. In Go, this works without root even if they only answer the host itself | `pallium/profiles.py:1270` | `pallium/profiles.py` | `internal/session`, `internal/netstack`, `internal/slirp` | `integration.TestSlirp/local_dns` | pass |
 | NET-19 | A session ends together with its command. In Go, everything that the programs have sent before still arrives | `pallium/profiles.py:1277` | `pallium/profiles.py`, `pallium/slirp.py` | `internal/session`, `internal/network`, `internal/netstack`, `internal/slirp` | `integration.TestSessionEnd` | pass |
 
@@ -542,8 +542,8 @@ options `-device` and `-proxy` on with two dashes ([F59](#findings)).
 | PYT-08 | `test_openvpn` | `tests/test_api.py:282` | `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestOpenVPN/tcp` | todo T13 |
 | PYT-09 | `test_openvpn_ipv6` | `tests/test_api.py:288` | `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestOpenVPN/ipv6` | todo T13 |
 | PYT-10 | `test_tor_openvpn_ipv4` | `tests/test_api.py:295` | `pallium/hops/tor.py`, `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestChain/tor_openvpn` | todo T13 |
-| PYT-11 | `test_socks5_dns_udp` | `tests/test_api.py:302` | `pallium/hops/socks.py` | `internal/hops` | `integration.TestSOCKS/udp_dns` | todo T13 |
-| PYT-12 | `test_http_no_dns` | `tests/test_api.py:310` | `pallium/hops/socks.py` | `internal/hops` | `integration.TestHTTPProxy/without_dns` | todo T13 |
+| PYT-11 | `test_socks5_dns_udp` | `tests/test_api.py:302` | `pallium/hops/socks.py` | `internal/tunnel`, `internal/netstack` | `integration.TestSOCKS/root/udp_dns`, `integration.TestSOCKS/tester/udp_dns` | pass |
+| PYT-12 | `test_http_no_dns` | `tests/test_api.py:310` | `pallium/hops/socks.py` | `internal/tunnel`, `internal/netstack` | `integration.TestHTTPProxy/root/egress`, `integration.TestHTTPProxy/tester/egress` | pass |
 | PYT-13 | `test_exception` | `tests/test_api.py:321` | `pallium/netns.py`, `pallium/profiles.py` | `pkg/pallium` | `integration.TestAPI/error` | pass |
 | PYT-14 | `test_openvpn_custom_dns_resolv_conf` | `tests/test_api.py:333` | `pallium/hops/openvpn.py` | `internal/hops` | `integration.TestOpenVPN/custom_dns` | todo T13 |
 | PYT-15 | `test_bridge_ipv4` | `tests/test_api.py:343` | `pallium/profiles.py` | `internal/session`, `internal/network` | `integration.TestBridge/route_all_ipv4` | ported T13 |
@@ -620,7 +620,7 @@ Where the code of each file goes, and in which step.
 | `pallium/config.py` | `internal/config`, `internal/jsonconf` | T03 | `internal/jsonconf` replaces the decorator `json_deserializable` |
 | `pallium/debugging.py` | `internal/session`, `internal/capture` | T06, T16 | The recordings of `tcpdump` |
 | `pallium/dhcp.py` | `internal/dhcp` | T05, T16 | pallium assigns the addresses itself, without `dnsmasq` |
-| `pallium/dnsproxy.py` | `internal/dns` | T08 |  |
+| `pallium/dnsproxy.py` | `internal/dns` | T08 | The server that asks others over TCP |
 | `pallium/exceptions.py` | `internal/config` | T03 | Go errors need no common class. Each package defines its own ones |
 | `pallium/filesystem.py` | `internal/netns` | T04 | The overlay on `/etc` |
 | `pallium/graphics.py` | `internal/gui` | T11 |  |
@@ -629,12 +629,12 @@ Where the code of each file goes, and in which step.
 | `pallium/gvisor-init/nolibc/` | – | T10 | Kernel headers for the C version |
 | `pallium/hops/__init__.py` | `internal/hops` | T03 | Registry of the hop types |
 | `pallium/hops/dummy.py` | `internal/hops`, `internal/session` | T06 | The session adds the last hop |
-| `pallium/hops/hop.py` | `internal/hops` | T03, T08 | Parsing first, then DNS and routes |
+| `pallium/hops/hop.py` | `internal/hops`, `internal/session`, `internal/tunnel` | T03, T08 | Parsing first, then DNS and routes |
 | `pallium/hops/openconnect.py` | `internal/hops` | T03 | Replaced by an error that points to the type `script` |
 | `pallium/hops/openvpn.py` | `internal/hops` | T09 |  |
 | `pallium/hops/ppp.py` | `internal/hops` | T09 |  |
 | `pallium/hops/script.py` | `internal/hops` | T09 |  |
-| `pallium/hops/socks.py` | `internal/hops` | T08 |  |
+| `pallium/hops/socks.py` | `internal/hops`, `internal/tunnel`, `internal/proxy`, `internal/netstack` | T08 | pallium contains the client for proxies. `tun2socks` is optional |
 | `pallium/hops/socksapp.py` | `internal/hops` | T08 |  |
 | `pallium/hops/ssh.py` | `internal/hops` | T08 |  |
 | `pallium/hops/tor.py` | `internal/hops` | T08 |  |

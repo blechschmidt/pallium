@@ -3,6 +3,7 @@ package hops
 import (
 	"errors"
 	"net/netip"
+	"strings"
 
 	"github.com/blechschmidt/pallium/internal/jsonconf"
 	"github.com/blechschmidt/pallium/internal/netaddr"
@@ -12,6 +13,9 @@ const (
 	defaultSOCKSPort    = 1080
 	defaultHTTPPort     = 3128
 	defaultSOCKSVersion = 5
+
+	// maximumCredential is the length in bytes that SOCKS 5 permits for a username and for a password.
+	maximumCredential = 255
 )
 
 // Proxy contains the options that SOCKS and HTTP proxies have in common.
@@ -71,6 +75,9 @@ type SOCKS struct {
 // Type implements [Hop].
 func (*SOCKS) Type() string { return "socks" }
 
+// Servers implements [Hop].
+func (h *SOCKS) Servers() []netip.Addr { return []netip.Addr{h.Address.Addr()} }
+
 func (h *SOCKS) read(v jsonconf.Value) error {
 	properties := h.properties()
 	properties["version"] = jsonconf.Set(&h.Version, func(v jsonconf.Value) (int, error) {
@@ -91,7 +98,29 @@ func (h *SOCKS) complete(at jsonconf.Location) (Hop, error) {
 	var optionsErr, proxyErr error
 	hop.Options, optionsErr = h.completeOptions(at)
 	hop.Proxy, proxyErr = h.completeProxy(at, defaultSOCKSPort)
-	return &hop, errors.Join(optionsErr, proxyErr, checkSOCKSVersion(at.Property("version"), hop.Version))
+	return &hop, errors.Join(optionsErr, proxyErr, checkSOCKSVersion(at.Property("version"), hop.Version), hop.checkCredentials(at))
+}
+
+// checkCredentials returns an error if the protocol cannot transmit the username or the password.
+func (h *SOCKS) checkCredentials(at jsonconf.Location) error {
+	username, password := at.Property("username"), at.Property("password")
+	var errs []error
+	if h.Version == 4 {
+		if strings.Contains(h.Username, "\x00") {
+			errs = append(errs, username.Errorf("must not contain null characters"))
+		}
+		if h.Password != "" {
+			errs = append(errs, password.Errorf("requires version 5 of the protocol"))
+		}
+		return errors.Join(errs...)
+	}
+	if len(h.Username) > maximumCredential {
+		errs = append(errs, username.Errorf("must not be longer than %d bytes", maximumCredential))
+	}
+	if len(h.Password) > maximumCredential {
+		errs = append(errs, password.Errorf("must not be longer than %d bytes", maximumCredential))
+	}
+	return errors.Join(errs...)
 }
 
 func checkSOCKSVersion(at jsonconf.Location, version int) error {
@@ -111,6 +140,9 @@ type HTTP struct {
 // Type implements [Hop].
 func (*HTTP) Type() string { return "http" }
 
+// Servers implements [Hop].
+func (h *HTTP) Servers() []netip.Addr { return []netip.Addr{h.Address.Addr()} }
+
 func (h *HTTP) read(v jsonconf.Value) error {
 	return h.readProperties(v, h.properties())
 }
@@ -120,5 +152,9 @@ func (h *HTTP) complete(at jsonconf.Location) (Hop, error) {
 	var optionsErr, proxyErr error
 	hop.Options, optionsErr = h.completeOptions(at)
 	hop.Proxy, proxyErr = h.completeProxy(at, defaultHTTPPort)
-	return &hop, errors.Join(optionsErr, proxyErr)
+	var usernameErr error
+	if strings.Contains(h.Username, ":") {
+		usernameErr = at.Property("username").Errorf("must not contain a colon, which separates the username from the password")
+	}
+	return &hop, errors.Join(optionsErr, proxyErr, usernameErr)
 }

@@ -1,0 +1,151 @@
+// Package tunnel runs the hops of a chain. Each of them has a set of namespaces, which is connected with the previous hop.
+// A tunnel leads from there to the server of the hop, and the traffic of the next hop leaves through it.
+package tunnel
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/netip"
+	"os"
+	"time"
+
+	"github.com/blechschmidt/pallium/internal/hops"
+	"github.com/blechschmidt/pallium/internal/netns"
+	"github.com/blechschmidt/pallium/internal/network"
+	"github.com/blechschmidt/pallium/internal/sysutil"
+)
+
+// Config describes the place of a hop in the chain.
+type Config struct {
+	// Index is the number of the hop. It identifies the hop in messages.
+	Index int
+	// Set contains the namespaces of the hop, which are connected with the previous hop.
+	Set *netns.Namespace
+	// Next is the name of the network interface that will lead to the next hop.
+	Next string
+	// Versions contains the IP versions that the system supports.
+	Versions []network.Version
+	// KillSwitch says that traffic is blocked instead of bypassing the hop if the hop does not work.
+	KillSwitch bool
+	// Root says whether the current process has root privileges on the host.
+	Root bool
+	// Quiet hides the output of programs and messages about problems.
+	Quiet bool
+	// Programs contains the paths of external programs from the global configuration.
+	Programs map[string]string
+}
+
+// Tunnel is a running hop.
+type Tunnel struct {
+	// Device is the name of the network interface in the namespaces of the hop that leads into the tunnel.
+	Device string
+	// MTU is the size of the largest packet that the interface accepts. If it is zero, the usual one applies.
+	MTU int
+	// Versions contains the IP versions with which the next hop can reach servers.
+	Versions []network.Version
+	// NoUDP says that the next hop can only use TCP.
+	NoUDP bool
+	// DNS contains the servers that the next hop uses by default.
+	DNS []netip.Addr
+	// Relay passes on the data of the next hop.
+	Relay network.Relay
+}
+
+// Supports says whether Start can run a hop.
+func Supports(hop hops.Hop) bool {
+	switch hop.(type) {
+	case *hops.Dummy, *hops.SOCKS, *hops.HTTP:
+		return true
+	}
+	return false
+}
+
+// Programs returns the names of the external programs that hops use. Which ones are necessary depends on the profile.
+func Programs() []string { return []string{tun2socks} }
+
+// Start starts a hop. If the result is nil, there is no tunnel, because the hop only forwards traffic to the previous
+// one. The pool provides the networks. The context applies only to the start.
+func Start(ctx context.Context, hop hops.Hop, config Config, pool *network.Pool, cleanup *sysutil.Cleanup) (*Tunnel, error) {
+	switch hop := hop.(type) {
+	case *hops.Dummy:
+		return nil, nil
+	case *hops.SOCKS:
+		config.warnAboutLoopback(hop.Address.Addr())
+		return config.startProxy(ctx, socksServer(hop), hop.Tun2socks, pool, cleanup)
+	case *hops.HTTP:
+		config.warnAboutLoopback(hop.Address.Addr())
+		return config.startProxy(ctx, httpServer(hop), hop.Tun2socks, pool, cleanup)
+	}
+	return nil, fmt.Errorf("the hop type %q is not supported yet", hop.Type())
+}
+
+// warnAboutLoopback tells the user if the address of a proxy does not mean the host, but the namespaces of the hop.
+func (c Config) warnAboutLoopback(address netip.Addr) {
+	if address.IsLoopback() {
+		slog.Warn("The proxy has a loopback address. A session cannot reach services that only listen at such an address of the "+
+			"host.", "hop", c.Index, "address", address)
+	}
+}
+
+// background is something that must not end before the session.
+type background interface {
+	PID() int
+	Done() <-chan struct{}
+	// Wait returns the reason for the end.
+	Wait() error
+}
+
+// awaitReady waits until the function returns true, which it calls at regular intervals. The program must not end before.
+func awaitReady(ctx context.Context, program background, interval time.Duration, isReady func() (bool, error)) error {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		ready, err := isReady()
+		select {
+		case <-program.Done(): // This can also be the reason for an error of the function.
+			return program.Wait()
+		default:
+		}
+		if ready || err != nil {
+			return err
+		}
+		select {
+		case <-program.Done():
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-ticker.C:
+		}
+	}
+}
+
+// output returns the writer for the output of programs. It is nil if the user does not want to see it.
+func (c Config) output() io.Writer {
+	if c.Quiet {
+		return nil
+	}
+	return os.Stderr
+}
+
+// watch tells the user if something ends before the cleanup.
+func (c Config) watch(b background, cleanup *sysutil.Cleanup) {
+	ending := make(chan struct{})
+	cleanup.Add(func() error {
+		close(ending)
+		return nil
+	})
+	go func() {
+		<-b.Done()
+		select {
+		case <-ending:
+			return
+		default:
+		}
+		consequence := "The hop does not work any more, so its traffic is blocked."
+		if !c.KillSwitch {
+			consequence = "The hop does not work any more, so its traffic bypasses it."
+		}
+		slog.Error(consequence, "hop", c.Index, "reason", b.Wait())
+	}()
+}

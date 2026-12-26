@@ -84,6 +84,12 @@
     "user": "root"
   },
   {
+    "name": "proxies",
+    "description": "Hops with a SOCKS or HTTP proxy, DNS servers of hops, and what happens if a hop fails, for root and other users",
+    "tests": "^(TestSOCKS|TestHTTPProxy|TestDNS|TestKillSwitch)$",
+    "user": "root"
+  },
+  {
     "name": "bridge",
     "description": "Bridge, policy routing and DHCP. Some tests route all traffic of the virtual machine",
     "tests": "^TestBridge$",

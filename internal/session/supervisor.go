@@ -48,6 +48,8 @@ type (
 		// Programs comes from the global configuration.
 		Programs map[string]string
 		LogLevel slog.Level
+		// Quiet hides the output of the programs that hops use, unless a hop has a setting of its own.
+		Quiet bool
 		// CaptureDir is a directory for recordings of all packets. If it is empty, there are none.
 		CaptureDir ipc.Bytes
 	}

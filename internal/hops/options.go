@@ -2,6 +2,7 @@ package hops
 
 import (
 	"errors"
+	"net/netip"
 	"slices"
 	"time"
 
@@ -19,6 +20,9 @@ type Options struct {
 
 // CommonOptions implements [Hop].
 func (o *Options) CommonOptions() *Options { return o }
+
+// Servers implements [Hop] for hops whose servers are unknown.
+func (o *Options) Servers() []netip.Addr { return nil }
 
 // readProperties reads the properties of a hop: the given ones and those that all hops have in common.
 func (o *Options) readProperties(v jsonconf.Value, properties jsonconf.Properties) error {

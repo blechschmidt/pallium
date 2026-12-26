@@ -16,10 +16,12 @@ import (
 	"github.com/blechschmidt/pallium/internal/dns"
 	"github.com/blechschmidt/pallium/internal/forward"
 	"github.com/blechschmidt/pallium/internal/hops"
+	"github.com/blechschmidt/pallium/internal/netaddr"
 	"github.com/blechschmidt/pallium/internal/netns"
 	"github.com/blechschmidt/pallium/internal/network"
 	"github.com/blechschmidt/pallium/internal/slirp"
 	"github.com/blechschmidt/pallium/internal/sysutil"
+	"github.com/blechschmidt/pallium/internal/tunnel"
 )
 
 // The names of the network interfaces in the namespaces of a session. Those on the host are generated.
@@ -46,20 +48,34 @@ type chain struct {
 	pool *network.Pool
 	// versions contains the IP versions that the system supports. Every link has a network of each.
 	versions []network.Version
-	// available contains those with which the last set of namespaces reaches the internet.
-	available []network.Version
-	// mtu is the MTU of further links. If it is zero, the default applies.
-	mtu int
 	// sets contains the namespaces of the hops that have been connected so far.
 	sets []*netns.Namespace
-	// relays contains the IDs of other processes that pass data on between the session and the network of the host.
+	// relays contains other processes that pass on data of the session.
 	relays []network.Relay
-	// resolvConf is the content of /etc/resolv.conf for the next hop. If it is nil, there is no such file.
+
+	// The following fields describe what the last hop provides for the next one. In the beginning, this is the host.
+
+	// provided contains the IP versions of the servers that can be reached.
+	provided []network.Version
+	// available contains those of them that programs should use. The host may only reach its own network with the others.
+	available []network.Version
+	// filter says which traffic the last hop forwards.
+	filter network.Filter
+	// mtu is the MTU of the link. If it is zero, the default applies.
+	mtu int
+	// resolvConf is the content of /etc/resolv.conf. If it is nil, there is no such file.
 	resolvConf []byte
 	// localServer is the DNS server in resolvConf if it only answers the host itself, and there is no other one.
 	localServer netip.Addr
-	// forwarder is the DNS server in resolvConf if it is a network stack in user space that asks the one of the host.
-	forwarder netip.Addr
+	// ownServer is the DNS server in resolvConf that belongs to the session. The user cannot know its address.
+	ownServer netip.Addr
+	// tcpServers contains the DNS servers that ownServer asks over TCP. It starts together with the next hop.
+	tcpServers []netip.AddrPort
+	// withoutServers is the number of the hop because of which there is no DNS server, although the profile does not say so.
+	// If there is none, it is -1.
+	withoutServers int
+	// noUDP says that the next hop can only use TCP.
+	noUDP bool
 }
 
 // completeChain makes sure that there is a namespace for the programs of the user behind the last hop.
@@ -83,8 +99,9 @@ func usesSlirp(c config.Config, root bool) bool { return !root || c.Network.Forc
 
 // connect builds the whole chain.
 func (c *chain) connect(ctx context.Context) error {
-	c.pool = network.NewPool()
+	c.pool = network.NewPool(c.reservedAddresses()...)
 	c.versions = network.Versions()
+	c.provided, c.withoutServers = c.versions, -1
 	var err error
 	if c.resolvConf, c.localServer, err = hostResolvConf(); err != nil {
 		return err
@@ -97,15 +114,18 @@ func (c *chain) connect(ctx context.Context) error {
 	}
 	deliveryDeadline := sync.OnceValue(func() time.Time { return time.Now().Add(deliveryTimeout) })
 	for i, hop := range c.hops {
-		if err := c.addHop(ctx, i, hop); err != nil {
-			return fmt.Errorf("cannot set up hop %d (%s): %w", i, hop.Type(), err)
+		explain := func(err error) error { return fmt.Errorf("cannot set up hop %d (%s): %w", i, hop.Type(), err) }
+		link, err := c.addSet(ctx, i)
+		if err != nil {
+			return explain(err)
 		}
 		if i == len(c.hops)-1 {
 			if err := c.connectHost(ctx); err != nil {
 				return err
 			}
 		}
-		// The programs can use the network up to their end, and what they have sent arrives before it disappears.
+		// The programs can use the network up to their end, and what they have sent arrives before it disappears. This includes
+		// what a tunnel has passed on, which has already ended then.
 		c.cleanup.Add(func() error {
 			err := c.sets[i].EndPrograms()
 			ctx, cancel := context.WithDeadline(context.Background(), deliveryDeadline())
@@ -113,12 +133,24 @@ func (c *chain) connect(ctx context.Context) error {
 			network.AwaitDelivery(ctx, c.sets[i], c.relays...)
 			return err
 		})
+		if err := c.startHop(ctx, i, hop, link); err != nil {
+			return explain(err)
+		}
 	}
-	if c.localServer.IsValid() {
+	c.warnAboutServers()
+	return nil
+}
+
+// warnAboutServers tells the user if programs cannot look up names, unless the profile requires this.
+func (c *chain) warnAboutServers() {
+	switch {
+	case c.localServer.IsValid():
 		slog.Warn("Programs may be unable to look up names, because the DNS server of the system only answers the system "+
 			"itself. Set another one with the property \"dns\" of a hop.", "server", c.localServer)
+	case c.withoutServers >= 0:
+		slog.Warn("Programs are unable to look up names, because the last hop with a tunnel does not provide a DNS server. Set "+
+			"one with the property \"dns\" of this hop.", "hop", c.withoutServers)
 	}
-	return nil
 }
 
 // connectHost gives the host access to the last hop: to some ports, and to the network behind it.
@@ -129,27 +161,111 @@ func (c *chain) connectHost(ctx context.Context) error {
 	return c.addBridge(ctx)
 }
 
-// addHop creates the namespaces of a hop and connects them with the previous ones.
-func (c *chain) addHop(ctx context.Context, index int, hop hops.Hop) error {
+// reservedAddresses returns the addresses that the hops need, so no link of the session must use them.
+func (c *chain) reservedAddresses() []netip.Prefix {
+	var addresses []netip.Prefix
+	for _, hop := range c.hops {
+		for _, server := range hop.Servers() {
+			addresses = append(addresses, prefixOf(server))
+		}
+		for _, server := range hop.CommonOptions().DNS {
+			addresses = append(addresses, prefixOf(server.Address.Addr()))
+		}
+	}
+	return addresses
+}
+
+// prefixOf returns the network that contains only the given address.
+func prefixOf(address netip.Addr) netip.Prefix { return netip.PrefixFrom(address, address.BitLen()) }
+
+// addSet creates the namespaces of a hop and connects them with the previous ones.
+func (c *chain) addSet(ctx context.Context, index int) (network.Link, error) {
 	set, err := c.createNamespaces(ctx, index)
+	if err != nil {
+		return network.Link{}, err
+	}
+	slog.Debug("the namespaces exist", "hop", index, "init", set.PID())
+	c.sets = append(c.sets, set)
+	link, err := c.link(ctx, index)
+	if err != nil {
+		return network.Link{}, err
+	}
+	if len(c.tcpServers) > 0 {
+		end := network.End{Space: c.sets[index-1], Name: nextName}
+		err := dns.StartTCPRelay(end, c.ownServer, set, c.tcpServers, c.cleanup)
+		if err != nil {
+			return network.Link{}, err
+		}
+		c.tcpServers = nil
+	}
+	return link, nil
+}
+
+// startHop starts what belongs to a hop, and determines what the next hop can use.
+func (c *chain) startHop(ctx context.Context, index int, hop hops.Hop, link network.Link) error {
+	options, killSwitch := hop.CommonOptions(), !c.Config.Network.DisableKillSwitch
+	quiet := c.Quiet
+	if options.Quiet != nil {
+		quiet = *options.Quiet
+	}
+	t, err := tunnel.Start(ctx, hop, tunnel.Config{
+		Index: index, Set: c.sets[index], Next: nextName, Versions: c.versions, KillSwitch: killSwitch, Root: c.Root, Quiet: quiet,
+		Programs: c.Programs,
+	}, c.pool, c.cleanup)
 	if err != nil {
 		return err
 	}
-	slog.Debug("the namespaces exist", "hop", index, "type", hop.Type(), "init", set.PID())
-	c.sets = append(c.sets, set)
-	if err := c.link(ctx, index); err != nil {
-		return err
-	}
-	// A dummy has no servers of its own, so the next hop uses the same ones if the profile does not contain any.
-	if servers := hop.CommonOptions().DNS; servers != nil {
-		addresses := make([]netip.Addr, len(servers))
-		for i, server := range servers {
-			addresses[i] = server.Address.Addr()
+	c.filter = network.Filter{}
+	if t != nil {
+		slog.Debug("the tunnel exists", "hop", index, "interface", t.Device, "process", t.Relay.PID)
+		c.relays = append(c.relays, t.Relay)
+		if c.CaptureDir != "" {
+			if err := c.capture(index, network.End{Space: c.sets[index], Name: t.Device}); err != nil {
+				return err
+			}
 		}
-		c.resolvConf = dns.FormatResolvConf(addresses)
-		c.localServer, c.forwarder = netip.Addr{}, netip.Addr{}
+		if killSwitch {
+			c.filter.KillSwitch = previousName
+		}
+		c.provided, c.available, c.mtu = t.Versions, t.Versions, t.MTU
+		c.noUDP = c.noUDP || t.NoUDP
+	}
+	switch {
+	case options.DNS != nil:
+		c.chooseServers(options.DNS, link)
+	case t != nil:
+		c.setServers(t.DNS, netip.Addr{})
+		if len(t.DNS) == 0 {
+			c.withoutServers = index
+		}
+	default: // A dummy has no servers of its own, so the next hop uses the same ones.
 	}
 	return nil
+}
+
+// setServers makes the next hop use the given DNS servers. One of them can belong to the session.
+func (c *chain) setServers(servers []netip.Addr, own netip.Addr) {
+	c.resolvConf = dns.FormatResolvConf(servers)
+	c.localServer, c.ownServer, c.withoutServers = netip.Addr{}, own, -1
+}
+
+// chooseServers makes the next hop use the DNS servers from the profile. If the profile requires TCP for some of them, or
+// if only TCP works, there is an additional server at the inner end of the link of the current hop, which asks these ones.
+func (c *chain) chooseServers(servers []hops.DNSServer, link network.Link) {
+	var addresses []netip.Addr
+	for _, server := range servers {
+		if server.TCP || c.noUDP {
+			c.tcpServers = append(c.tcpServers, server.Address)
+		} else {
+			addresses = append(addresses, server.Address.Addr())
+		}
+	}
+	var own netip.Addr
+	if len(c.tcpServers) > 0 {
+		own = link.InnerAddresses()[0].Addr()
+		addresses = append([]netip.Addr{own}, addresses...)
+	}
+	c.setServers(addresses, own)
 }
 
 func (c *chain) createNamespaces(ctx context.Context, index int) (*netns.Namespace, error) {
@@ -172,27 +288,30 @@ func (c *chain) createNamespaces(ctx context.Context, index int) (*netns.Namespa
 }
 
 // link connects the last set of namespaces with the one before it, or with the host.
-func (c *chain) link(ctx context.Context, index int) error {
+func (c *chain) link(ctx context.Context, index int) (network.Link, error) {
 	link, err := c.createLink(ctx, index)
 	if err != nil {
-		return err
+		return link, err
 	}
 	slog.Debug("the link exists", "hop", index, "outer", link.Outer.Name, "networks", link.Networks)
 	if err := c.captureLink(link, index-1, index); err != nil {
-		return err
+		return link, err
 	}
 	if index == 0 {
 		if err := c.findAvailable(); err != nil {
-			return err
+			return link, err
 		}
 	}
-	routes := c.routes(index)
-	if server := c.forwarder; server.IsValid() {
+	routes, err := c.routes(index)
+	if err != nil {
+		return link, err
+	}
+	if server := c.ownServer; server.IsValid() {
 		if own, _ := link.Network(network.VersionOf(server)); !own.Contains(server) {
-			routes = append(routes, netip.PrefixFrom(server, server.BitLen())) // The user cannot know this address.
+			routes = append(routes, prefixOf(server)) // The user cannot know this address.
 		}
 	}
-	return link.AddRoutes(routes...)
+	return link, link.AddRoutes(routes...)
 }
 
 func (c *chain) createLink(ctx context.Context, index int) (network.Link, error) {
@@ -205,7 +324,7 @@ func (c *chain) createLink(ctx context.Context, index int) (network.Link, error)
 		}
 		outer := network.End{Space: c.sets[index-1], Name: nextName}
 		link := network.Link{Outer: outer, Inner: inner, Networks: networks, MTU: c.mtu}
-		return link, network.Connect(link, network.Filter{})
+		return link, network.Connect(link, c.filter)
 	case usesSlirp(c.Config, c.Root):
 		return c.connectSlirp(ctx, inner)
 	default:
@@ -238,8 +357,8 @@ func (c *chain) connectSlirp(ctx context.Context, set network.End) (network.Link
 	}()
 	c.relays = append(c.relays, network.Relay{Space: network.Current, PID: connection.PID()})
 	if connection.DNS.IsValid() {
-		c.localServer, c.forwarder = netip.Addr{}, connection.DNS
-		c.resolvConf = dns.ReplaceServers(c.resolvConf, c.forwarder)
+		c.localServer, c.ownServer = netip.Addr{}, connection.DNS
+		c.resolvConf = dns.ReplaceServers(c.resolvConf, c.ownServer)
 		if err := c.sets[0].ReplaceFiles(ctx, map[string][]byte{dns.ResolvConfPath: c.resolvConf}); err != nil {
 			return network.Link{}, err
 		}
@@ -263,27 +382,28 @@ func (c *chain) findAvailable() error {
 }
 
 // routes returns the networks that a hop can reach. The profile can restrict them for the programs of the user.
-func (c *chain) routes(index int) []netip.Prefix {
-	isSupported := func(route netip.Prefix) bool {
-		version := network.IPv6
-		if route.Addr().Is4() {
-			version = network.IPv4
-		}
-		return slices.Contains(c.versions, version)
-	}
+func (c *chain) routes(index int) ([]netip.Prefix, error) {
+	provided, available := defaultRoutes(c.provided), defaultRoutes(c.available)
 	if restricted := c.Config.Network.Routes; restricted != nil && index == len(c.hops)-1 {
-		var routes []netip.Prefix
-		for _, route := range restricted {
-			if isSupported(route) {
-				routes = append(routes, route)
-			} else {
-				slog.Debug("the system does not support the IP version of a network", "network", route)
-			}
-		}
-		return routes
+		return netaddr.Intersect(provided, restricted), nil
 	}
-	routes := make([]netip.Prefix, len(c.available))
-	for i, version := range c.available {
+	var required []netip.Prefix
+	for _, server := range c.hops[index].Servers() {
+		if !slices.Contains(c.provided, network.VersionOf(server)) {
+			return nil, fmt.Errorf("cannot connect to %s, because the previous hop does not support %v", server, network.VersionOf(server))
+		}
+		required = append(required, prefixOf(server))
+	}
+	if len(required) > 0 && !c.Config.Network.DisableKillSwitch {
+		return netaddr.Intersect(provided, required), nil // Nothing can bypass the tunnel of the hop.
+	}
+	return netaddr.Minimize(append(available, required...)), nil
+}
+
+// defaultRoutes returns the networks that contain all addresses of the given IP versions.
+func defaultRoutes(versions []network.Version) []netip.Prefix {
+	routes := make([]netip.Prefix, len(versions))
+	for i, version := range versions {
 		routes[i] = network.DefaultRoute(version)
 	}
 	return routes

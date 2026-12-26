@@ -98,6 +98,14 @@ func hardenedBrowser(c *Config) {
 // TestDocumentedProfiles makes sure that every profile in the documentation works and has the described meaning.
 func TestDocumentedProfiles(t *testing.T) {
 	expected := map[string]func(*Config){
+		"doc/overview.md: DNS servers": func(c *Config) {
+			servers := []hops.DNSServer{
+				{Address: netip.MustParseAddrPort("9.9.9.9:53")}, {Address: netip.MustParseAddrPort("[2620:fe::fe]:53")},
+			}
+			c.Network.Chain = []hops.Hop{&hops.SOCKS{
+				Options: hops.Options{DNS: servers}, Address: netip.MustParseAddrPort("192.0.2.1:1080"), Version: 5,
+			}}
+		},
 		"doc/overview.md: Port forwarding": func(c *Config) {
 			c.Network.PortForwarding.Local = []LocalForward{{
 				Protocol: "tcp",

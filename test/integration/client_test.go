@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -249,7 +250,9 @@ func testNoChain(t *testing.T, c palliumClient) {
 	})
 }
 
-func TestChain(t *testing.T) { newPalliumClient(t).forEachUser(t, testChain) }
+func TestChain(t *testing.T) {
+	newPalliumClient(t, services.SOCKS, services.HTTPProxy).forEachUser(t, testChain)
+}
 
 func testChain(t *testing.T, c palliumClient) {
 	t.Run("dummy", func(t *testing.T) {
@@ -309,6 +312,44 @@ func testChain(t *testing.T, c palliumClient) {
 		}
 		if queries := c.lab.DNS.Queries(); len(queries) == 0 || queries[len(queries)-1].Server.String() != public4 {
 			t.Errorf("the DNS server has not been asked: %+v", queries)
+		}
+	})
+
+	t.Run("order", func(t *testing.T) {
+		// Each proxy only sees the one before it, and the web server only the last one.
+		socks, http := c.lab.SOCKS, c.lab.HTTPProxy
+		for name, test := range map[string]struct {
+			hops                      []object
+			exit                      services.Addresses
+			first                     netip.Addr
+			socksClients, httpClients []netip.Addr
+		}{
+			"SOCKS, HTTP": {
+				[]object{socksHop(c.lab, socks.IPv4), httpHop(c.lab, http.IPv6)}, http.Addresses, socks.IPv4,
+				[]netip.Addr{c.lab.Client.IPv4}, []netip.Addr{socks.IPv6},
+			},
+			"HTTP, SOCKS": {
+				[]object{httpHop(c.lab, http.IPv6), socksHop(c.lab, socks.IPv4)}, socks.Addresses, http.IPv6,
+				[]netip.Addr{http.IPv4}, []netip.Addr{c.lab.Client.IPv6},
+			},
+			"SOCKS, dummy, HTTP, SOCKS": {
+				[]object{socksHop(c.lab, socks.IPv6), {"type": "dummy"}, httpHop(c.lab, http.IPv4), socksHop(c.lab, socks.IPv6)},
+				socks.Addresses, socks.IPv6, []netip.Addr{c.lab.Client.IPv6, http.IPv6}, []netip.Addr{socks.IPv4},
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				atSOCKS, atHTTP := c.lab.CaptureServer(t, services.SOCKS), c.lab.CaptureServer(t, services.HTTPProxy)
+				last := len(test.hops) - 1
+				test.hops[last] = test.hops[last].with("dns", []string{public4})
+				c.testNames(t, chainOf(test.hops...), "tcp", test.exit, test.first)
+				for server, clients := range map[string][2][]netip.Addr{
+					"SOCKS": {atSOCKS.Clients(t, socks.Port), test.socksClients}, "HTTP": {atHTTP.Clients(t, http.Port), test.httpClients},
+				} {
+					if !slices.Equal(clients[0], clients[1]) {
+						t.Errorf("the %s proxy has got packets from %v, want %v", server, clients[0], clients[1])
+					}
+				}
+			})
 		}
 	})
 }
@@ -487,17 +528,31 @@ func (c palliumClient) expectNoSession(t *testing.T) {
 }
 
 // TestDebugCapture records the packets of a session.
-func TestDebugCapture(t *testing.T) { newPalliumClient(t).forEachUser(t, testDebugCapture) }
+func TestDebugCapture(t *testing.T) {
+	newPalliumClient(t, services.SOCKS).forEachUser(t, testDebugCapture)
+}
 
 func testDebugCapture(t *testing.T, c palliumClient) {
 	c.expectRestored(t)
-	network := `{"chain": [{"type": "dummy"}, {"type": "dummy"}], "bridge": {"name": "vpn"}}`
-	want := []string{"0-next.pcap", "0-previous.pcap", "1-bridge.pcap", "1-previous.pcap", "host-pallium0.pcap", "host-vpn.pcap"}
-	if c.account != nil {
-		// Nothing changes on the host, so there are no further interfaces.
-		network = `{"chain": [{"type": "dummy"}, {"type": "dummy"}]}`
-		want = []string{"0-next.pcap", "0-previous.pcap", "1-previous.pcap"}
+	// The files say whether they contain the request to the web server.
+	network, files := `{"chain": [{"type": "dummy"}, {"type": "dummy"}]}`, map[string]bool{
+		"0-previous.pcap": true, "0-next.pcap": true, "1-previous.pcap": true,
 	}
+	tunnel, tunnelFiles := chainOf(socksHop(c.lab, c.lab.SOCKS.IPv4)).String(), map[string]bool{
+		"0-previous.pcap": false, "0-tun0.pcap": true, "0-next.pcap": true, "1-previous.pcap": true,
+	}
+	if c.account == nil { // Without root privileges, nothing changes on the host, so there are no further interfaces.
+		network = `{"chain": [{"type": "dummy"}, {"type": "dummy"}], "bridge": {"name": "vpn"}}`
+		files["1-bridge.pcap"], files["host-vpn.pcap"], files["host-pallium0.pcap"] = false, false, true
+		tunnelFiles["host-pallium0.pcap"] = false
+	}
+	c.testCapture(t, network, c.lab.Client.IPv4, files)
+	c.testCapture(t, tunnel, c.lab.SOCKS.IPv4, tunnelFiles)
+}
+
+// testCapture records a request to a web server, which sees the given address. The files say whether they contain it.
+func (c palliumClient) testCapture(t *testing.T, network string, visitor netip.Addr, files map[string]bool) {
+	t.Helper()
 	const directory = "packets" // in the working directory of the user
 	profile, workdir := filepath.Join(sharedDir(t), "profile.json"), c.ownDir(t)
 	command, err := json.Marshal([]string{"curl", "-sS", "--max-time", "20", "-w", "\n", "http://" + public4})
@@ -508,7 +563,7 @@ func testDebugCapture(t *testing.T, c palliumClient) {
 	console := c.command("debug", "--pyshell")
 	console.Dir = workdir
 	got := runCommand(t, console, "capture "+profile+" "+directory+"\n")
-	got.expect(t, 0, c.lab.Client.IPv4.String()+"\nThe command has ended with the exit status 0. The packets are in "+directory+".\n", "")
+	got.expect(t, 0, visitor.String()+"\nThe command has ended with the exit status 0. The packets are in "+directory+".\n", "")
 
 	entries, err := os.ReadDir(filepath.Join(workdir, directory))
 	if err != nil {
@@ -518,17 +573,17 @@ func testDebugCapture(t *testing.T, c palliumClient) {
 	for _, entry := range entries {
 		names = append(names, entry.Name())
 	}
-	if !slices.Equal(names, want) {
+	if want := slices.Sorted(maps.Keys(files)); !slices.Equal(names, want) {
 		t.Errorf("got the files %q, want %q", names, want)
 	}
-	for _, name := range want {
+	for _, name := range names {
 		packets, err := exec.Command("tcpdump", "-n", "-r", filepath.Join(workdir, directory, name), "tcp port 80 and host "+public4).Output()
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		// The last packets end the connection.
 		complete := strings.Contains(string(packets), "Flags [S]") && strings.Contains(string(packets), "HTTP/1.1 200 OK") && strings.Contains(string(packets), "Flags [F.]")
-		if link := strings.Contains(name, "previous") || strings.Contains(name, "next") || strings.Contains(name, "pallium0"); complete != link {
+		if complete != files[name] || !complete && len(packets) > 0 {
 			t.Errorf("%s contains these packets of the connection:\n%s", name, packets)
 		}
 		info, err := os.Stat(filepath.Join(workdir, directory, name))

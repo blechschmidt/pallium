@@ -31,9 +31,9 @@ const (
 	captureDelay = 100 * time.Millisecond
 )
 
-// A Capture records all packets that the client exchanges with its provider. It takes place at the provider's end of
-// the lines, so it shows what really leaves the client, whatever pallium does with namespaces, routes and firewall
-// rules.
+// A Capture records all packets that a machine exchanges with others, usually those of the client. It takes place at the
+// provider's end of the lines, so it shows what really leaves the client, whatever pallium does with namespaces, routes and
+// firewall rules.
 type Capture struct {
 	path    string
 	output  *os.File
@@ -53,9 +53,25 @@ type captureLink struct {
 	err    error
 }
 
-// Capture starts to record packets. If the test fails, the recording is saved with its artifacts as a file for tcpdump
-// or Wireshark.
+// Capture starts to record the packets of the client. If the test fails, the recording is saved with its artifacts as a
+// file for tcpdump or Wireshark.
 func (l *Lab) Capture(t testing.TB) *Capture {
+	t.Helper()
+	links := map[string]string{"eth0": l.Client.Name}
+	if l.PPPoE != nil {
+		links[pppoeInterface] = dslName(l.Client)
+	}
+	return l.capture(t, l.Client.Name, links)
+}
+
+// CaptureServer starts to record the packets of the server that provides a service. This shows how others use it.
+func (l *Lab) CaptureServer(t testing.TB, service Service) *Capture {
+	t.Helper()
+	return l.capture(t, string(service), map[string]string{"eth0": string(service)})
+}
+
+// capture starts to record the packets of a machine.
+func (l *Lab) capture(t testing.TB, machine string, links map[string]string) *Capture {
 	t.Helper()
 	directory, keep := artifactDirectory(t)
 	if !keep {
@@ -63,13 +79,9 @@ func (l *Lab) Capture(t testing.TB) *Capture {
 	} else if err := os.MkdirAll(directory, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	links := map[string]string{"eth0": l.Client.Name}
-	if l.PPPoE != nil {
-		links[pppoeInterface] = dslName(l.Client)
-	}
-	c, err := newCapture(l.router, links, directory)
+	c, err := newCapture(l.router, links, directory, machine)
 	if err != nil {
-		t.Fatalf("cannot record the packets of the client: %v", err)
+		t.Fatalf("cannot record the packets of the machine %s: %v", machine, err)
 	}
 	t.Cleanup(func() {
 		c.stop()
@@ -81,9 +93,9 @@ func (l *Lab) Capture(t testing.TB) *Capture {
 }
 
 // newCapture starts to record packets on network interfaces of the router. The keys of the map are the names of the
-// interfaces at the other end.
-func newCapture(router *Machine, links map[string]string, directory string) (_ *Capture, err error) {
-	output, err := os.CreateTemp(directory, "client-*.pcap")
+// interfaces at the other end, which belong to the given machine.
+func newCapture(router *Machine, links map[string]string, directory, machine string) (_ *Capture, err error) {
+	output, err := os.CreateTemp(directory, machine+"-*.pcap")
 	if err != nil {
 		return nil, err
 	}
@@ -221,6 +233,18 @@ func (c *Capture) CheckLeaks(t testing.TB, allowed ...netip.Addr) {
 	if err := findLeaks(c.Packets(t), allowed); err != nil {
 		t.Errorf("%v\nThe recording is in %s.", err, filepath.Base(c.path))
 	}
+}
+
+// Clients ends the recording and returns the addresses from which packets have arrived at a port of the machine.
+func (c *Capture) Clients(t testing.TB, port uint16) []netip.Addr {
+	t.Helper()
+	var clients []netip.Addr
+	for _, packet := range c.Packets(t) {
+		if source := packet.Source.Addr(); !packet.Sent && packet.Destination.Port() == port && !slices.Contains(clients, source) {
+			clients = append(clients, source)
+		}
+	}
+	return clients
 }
 
 func findLeaks(packets []Packet, allowed []netip.Addr) error {

@@ -37,7 +37,8 @@ type Session struct {
 type Options struct {
 	// Another permits a session in addition to those that the profile already has.
 	Another bool
-	// Quiet hides messages about the setup, like the property run.quiet of the profile.
+	// Quiet hides messages about the setup and the output of the programs that hops use, like the property run.quiet of the
+	// profile.
 	Quiet bool
 	// CaptureDir is an existing directory in which the packets of all links are recorded. If it is empty, there are no
 	// recordings.
@@ -72,7 +73,7 @@ func Start(ctx context.Context, dirs config.Dirs, profile *config.Profile, optio
 	p.RuntimeDir, p.Location = ipc.Bytes(runtimeDir), ipc.Bytes(profile.Location())
 	p.CaptureDir = ipc.Bytes(options.CaptureDir)
 	p.Another, p.Root, p.Programs, p.LogLevel = options.Another, root, global.Programs, logging.CurrentLevel()
-	if options.Quiet || profile.Config.Run.Quiet {
+	if p.Quiet = options.Quiet || profile.Config.Run.Quiet; p.Quiet {
 		p.LogLevel = max(p.LogLevel, slog.LevelWarn)
 	}
 	var info information
