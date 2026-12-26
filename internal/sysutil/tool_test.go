@@ -25,6 +25,7 @@ func TestLookupTool(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", path)
+	t.Chdir(directory)
 	defer func(original []string) { systemDirectories = original }(systemDirectories)
 	systemDirectories = []string{system}
 	missing := filepath.Join(other, "missing")
@@ -41,6 +42,7 @@ func TestLookupTool(t *testing.T) {
 	}{
 		{name: "PATH", tool: "openvpn", want: filepath.Join(path, "openvpn")},
 		{name: "system_directory", tool: "nft", want: filepath.Join(system, "nft")},
+		{name: "relative_path", tool: "./other/tor", want: filepath.Join(other, "tor")},
 		{name: "global_config/path", tool: "tor", want: filepath.Join(other, "tor")},
 		{name: "global_config/name", tool: "ssh", want: filepath.Join(path, "openvpn")},
 		{name: "global_config/system_directory", tool: "tun2socks", want: filepath.Join(system, "nft")},

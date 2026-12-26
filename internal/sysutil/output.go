@@ -26,14 +26,14 @@ const (
 // Output is what a program writes. It keeps the end, so that an error message can explain why the program has failed.
 type Output struct {
 	file    *os.File // from which the output is read
-	forward io.Writer
 	secrets []string
 	done    chan struct{} // closed when nobody can write any more
 
-	mu    sync.Mutex // protects the following fields, and is held from reading a part until it is a part of the data
-	line  []byte     // the beginning of a line if there are secrets, because one of them could be incomplete
-	data  []byte
-	limit int
+	mu      sync.Mutex // protects the following fields, and is held from reading a part until it is a part of the data
+	forward io.Writer
+	line    []byte // the beginning of a line if there are secrets, because one of them could be incomplete
+	data    []byte
+	limit   int
 }
 
 // NewOutput returns an Output and the file to which the program has to write. The caller closes the file after it has
@@ -61,11 +61,7 @@ func (o *Output) collect() {
 	}
 	conn.Read(func(fd uintptr) bool {
 		for {
-			part, ended, err := o.read(int(fd))
-			if o.forward != nil && len(part) > 0 {
-				o.forward.Write(part) // If the user has closed the terminal, the program continues.
-			}
-			if ended || err != nil {
+			if ended, err := o.read(int(fd)); ended || err != nil {
 				return err != unix.EAGAIN
 			}
 		}
@@ -73,21 +69,24 @@ func (o *Output) collect() {
 }
 
 // read reads the next part of the output. The error is EAGAIN if the program has not written anything more so far.
-func (o *Output) read(fd int) (part []byte, ended bool, err error) {
+func (o *Output) read(fd int) (ended bool, err error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	buffer := make([]byte, partSize)
 	n, err := unix.Read(fd, buffer)
 	if err == unix.EINTR {
-		return nil, false, nil
+		return false, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return false, err
 	}
-	part = o.removeSecrets(buffer[:n])
+	part := o.removeSecrets(buffer[:n])
+	if o.forward != nil && len(part) > 0 {
+		o.forward.Write(part) // If the user has closed the terminal, the program continues.
+	}
 	o.data = append(o.data, part...)
 	o.data = o.data[max(0, len(o.data)-o.limit):]
-	return part, n == 0, nil
+	return n == 0, nil
 }
 
 // removeSecrets returns the next part of the output without the secrets, if there are any. An empty part means that the
@@ -109,20 +108,20 @@ func (o *Output) removeSecrets(part []byte) []byte {
 	return lines
 }
 
-// Release returns what the program has written so far. From then on, error messages only contain what follows. This is
-// useful if the output has not been forwarded, and the user needs to see it now.
+// Release returns what the program has written so far. What follows is not forwarded any more, but only for error
+// messages. This is useful for a program that only has something to say to the user while it starts.
 func (o *Output) Release() []byte {
 	if conn, err := o.file.SyscallConn(); err == nil {
 		conn.Control(func(fd uintptr) { // It fails if the other goroutine has read everything and has closed the file.
 			for ended := false; !ended && err == nil; {
-				_, ended, err = o.read(int(fd))
+				ended, err = o.read(int(fd))
 			}
 		})
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	data := o.data
-	o.data = nil
+	o.data, o.forward = nil, nil
 	return data
 }
 

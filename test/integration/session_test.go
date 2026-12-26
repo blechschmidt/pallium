@@ -298,7 +298,9 @@ func runSession(ctx context.Context, config sessionConfig, session *supervisor.S
 	}
 	steps := map[string]func() error{
 		"directory": func() (err error) {
-			directory, err = sysutil.TempDir(config.Directory, &session.Cleanup)
+			if directory, err = os.MkdirTemp(config.Directory, "pallium-"); err == nil {
+				session.Add(func() error { return os.RemoveAll(directory) })
+			}
 			return err
 		},
 		"first set":  createSet(0),

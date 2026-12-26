@@ -53,22 +53,25 @@ type forwarder struct {
 // StartRelay answers the DNS queries of the computers at a link until the cleanup. It receives them at the given addresses
 // of one end, and passes them on to servers that can be reached from there, but possibly not from these computers.
 // Without a server, it asks the local one, as the C library does.
-func StartRelay(end network.End, addresses, servers []netip.Addr, cleanup *sysutil.Cleanup) error {
+func StartRelay(end network.End, addresses []netip.Addr, servers []netip.AddrPort, cleanup *sysutil.Cleanup) error {
 	if len(servers) == 0 {
-		servers = []netip.Addr{netip.AddrFrom4([4]byte{127, 0, 0, 1})}
+		servers = Endpoints(netip.AddrFrom4([4]byte{127, 0, 0, 1}))
 	}
-	return startRelay(end, withPort(addresses), &forwarder{space: end.Space, servers: withPort(servers)}, cleanup)
+	return startRelay(end, Endpoints(addresses...), &forwarder{space: end.Space, servers: servers}, cleanup)
 }
 
 // StartTCPRelay is like [StartRelay], but it asks the servers over TCP, and from another network. This makes it possible to
 // use servers behind a proxy that does not support UDP.
-func StartTCPRelay(end network.End, address netip.Addr, space network.Space, servers []netip.AddrPort, cleanup *sysutil.Cleanup) error {
+func StartTCPRelay(
+	end network.End, addresses []netip.Addr, space network.Space, servers []netip.AddrPort, cleanup *sysutil.Cleanup,
+) error {
 	f := &forwarder{space: space, servers: servers, idle: &idleConnections{}}
 	cleanup.Add(f.idle.close)
-	return startRelay(end, withPort([]netip.Addr{address}), f, cleanup)
+	return startRelay(end, Endpoints(addresses...), f, cleanup)
 }
 
-func withPort(addresses []netip.Addr) []netip.AddrPort {
+// Endpoints returns the addresses of DNS servers together with their usual port.
+func Endpoints(addresses ...netip.Addr) []netip.AddrPort {
 	result := make([]netip.AddrPort, len(addresses))
 	for i, address := range addresses {
 		result[i] = netip.AddrPortFrom(address, port)

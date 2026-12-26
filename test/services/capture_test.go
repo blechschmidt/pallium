@@ -61,7 +61,7 @@ func TestFindLeaks(t *testing.T) {
 			[]Packet{sent(resolver, 53), sent(resolver, 80)}, []netip.Addr{hop},
 			[]string{"2 packets", "> 1.1.1.1:53", "> 1.1.1.1:80", "has not sent any packet to " + hop.String()}},
 	} {
-		err := findLeaks(test.packets, test.allowed)
+		err := findLeaks(test.packets, test.allowed, len(test.allowed))
 		if (err != nil) != (test.want != nil) {
 			t.Errorf("%s: got the error %v", name, err)
 			continue
@@ -70,6 +70,21 @@ func TestFindLeaks(t *testing.T) {
 			if !strings.Contains(err.Error(), part) {
 				t.Errorf("%s: the error does not contain %q: %v", name, part, err)
 			}
+		}
+	}
+
+	another := netip.MustParseAddr("198.51.100.2")
+	for name, test := range map[string]struct {
+		packets []Packet
+		want    bool // whether there is an error
+	}{
+		"one":     {[]Packet{sent(hop, 1080)}, false},
+		"all":     {[]Packet{sent(hop, 1080), sent(another, 1080)}, false},
+		"none":    {local, true},
+		"another": {[]Packet{sent(hop, 1080), sent(resolver, 53)}, true},
+	} {
+		if err := findLeaks(test.packets, []netip.Addr{hop, another}, 1); (err != nil) != test.want {
+			t.Errorf("%s of two addresses: got the error %v", name, err)
 		}
 	}
 }

@@ -230,7 +230,19 @@ func (c *Capture) Packets(t testing.TB) []Packet {
 // would look like a success.
 func (c *Capture) CheckLeaks(t testing.TB, allowed ...netip.Addr) {
 	t.Helper()
-	if err := findLeaks(c.Packets(t), allowed); err != nil {
+	c.checkLeaks(t, allowed, len(allowed))
+}
+
+// CheckLeaksToAny is like [Capture.CheckLeaks], but it is sufficient if one of the addresses has received packets. For
+// example, Tor chooses the relays to which it connects.
+func (c *Capture) CheckLeaksToAny(t testing.TB, allowed ...netip.Addr) {
+	t.Helper()
+	c.checkLeaks(t, allowed, 1)
+}
+
+func (c *Capture) checkLeaks(t testing.TB, allowed []netip.Addr, required int) {
+	t.Helper()
+	if err := findLeaks(c.Packets(t), allowed, required); err != nil {
 		t.Errorf("%v\nThe recording is in %s.", err, filepath.Base(c.path))
 	}
 }
@@ -247,7 +259,9 @@ func (c *Capture) Clients(t testing.TB, port uint16) []netip.Addr {
 	return clients
 }
 
-func findLeaks(packets []Packet, allowed []netip.Addr) error {
+// findLeaks returns an error if there are packets to other addresses than the allowed ones, or if fewer of these than required
+// have received any.
+func findLeaks(packets []Packet, allowed []netip.Addr, required int) error {
 	var leaks []string
 	reached := make(map[netip.Addr]bool)
 	for _, packet := range packets {
@@ -265,9 +279,11 @@ func findLeaks(packets []Packet, allowed []netip.Addr) error {
 		errs = append(errs, fmt.Errorf("the client has sent %d packets that it should not have sent:\n%s",
 			len(leaks), strings.Join(leaks, "\n")))
 	}
-	for _, address := range allowed {
-		if !reached[address] {
-			errs = append(errs, fmt.Errorf("the client has not sent any packet to %s", address))
+	if len(reached) < required {
+		for _, address := range allowed {
+			if !reached[address] {
+				errs = append(errs, fmt.Errorf("the client has not sent any packet to %s", address))
+			}
 		}
 	}
 	return errors.Join(errs...)

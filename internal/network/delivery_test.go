@@ -143,7 +143,7 @@ func TestSelectClosing(t *testing.T) {
 		client, server bool // whether the side uses Multipath TCP
 	}{{"TCP", false, false}, {"Multipath TCP", true, true}, {"Multipath TCP for the client only", true, false}} {
 		t.Run(test.name, func(t *testing.T) {
-			client, server := connectWith(t, test.client, test.server)
+			client, server := connectWith(t, "127.0.0.1:0", test.client, test.server)
 			if multipath, err := client.MultipathTCP(); err != nil || multipath != (test.client && test.server) {
 				t.Skipf("This system behaves differently: %v (%v)", multipath, err)
 			}
@@ -254,22 +254,22 @@ func TestWatchRelays(t *testing.T) {
 // connect returns both ends of a new connection.
 func connect(t *testing.T) (client, server *net.TCPConn) {
 	t.Helper()
-	return connectWith(t, false, false)
+	return connectWith(t, "127.0.0.1:0", false, false)
 }
 
-// connectWith does the same. The arguments say which side uses Multipath TCP.
-func connectWith(t *testing.T, clientMultipath, serverMultipath bool) (client, server *net.TCPConn) {
+// connectWith does the same with another address of the server. The last arguments say which side uses Multipath TCP.
+func connectWith(t *testing.T, address string, clientMultipath, serverMultipath bool) (client, server *net.TCPConn) {
 	t.Helper()
 	var config net.ListenConfig
 	config.SetMultipathTCP(serverMultipath)
-	listener, err := config.Listen(t.Context(), "tcp4", "127.0.0.1:0")
+	listener, err := config.Listen(t.Context(), "tcp", address)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer listener.Close()
 	var dialer net.Dialer
 	dialer.SetMultipathTCP(clientMultipath)
-	outgoing, err := dialer.Dial("tcp4", listener.Addr().String())
+	outgoing, err := dialer.Dial("tcp", listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}

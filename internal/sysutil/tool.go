@@ -12,7 +12,7 @@ import (
 // other users.
 var systemDirectories = []string{"/usr/local/sbin", "/usr/sbin", "/sbin"}
 
-// LookupTool returns the path of an external program that pallium needs. The replacements come from the global
+// LookupTool returns the absolute path of an external program that pallium needs. The replacements come from the global
 // configuration. They map the names of programs to other names or paths.
 //
 // If the program does not exist, the error satisfies errors.Is(err, exec.ErrNotFound) or errors.Is(err,
@@ -32,7 +32,7 @@ func LookupTool(name string, replacements map[string]string) (string, error) {
 	}
 	switch {
 	case err == nil:
-		return path, nil
+		return filepath.Abs(path) // The program can have another working directory.
 	case replaced:
 		return "", fmt.Errorf("cannot find %s, which the global configuration sets as the path of the program %q: %w",
 			program, name, errors.Unwrap(err))

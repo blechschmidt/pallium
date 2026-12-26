@@ -2,6 +2,7 @@ package network
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,7 +22,7 @@ import (
 // idleTime is how long a relay has to do nothing until it certainly has nothing left to do.
 const idleTime = 100 * time.Millisecond
 
-// Memory says in which connections a relay can have data in its own memory, although it is doing nothing.
+// Memory says in which connections a relay can have data in its own memory, although it is doing nothing, and for how long.
 type Memory struct {
 	// Port is the one at which the relay accepts connections, if it is a proxy. It closes them when it has passed everything
 	// on, but only if the server ends the connection as well. A connection that remains is therefore a reason to wait, but
@@ -31,6 +32,9 @@ type Memory struct {
 	// this case, the proxy has sent at least the given number of bytes.
 	Server netip.AddrPort
 	Reply  uint64
+	// Patience is the time after which it is futile to wait for the relay, because it does not make any progress. If it is
+	// zero, this is the usual time.
+	Patience time.Duration
 }
 
 // AwaitIdle waits until a relay has passed on everything from programs that have already ended: it has read everything that
@@ -41,7 +45,7 @@ type Memory struct {
 func AwaitIdle(ctx context.Context, relay Relay, memory Memory) bool {
 	last := time.Now()
 	isIdle := func() bool { return time.Since(last) >= idleTime }
-	return sysutil.WaitWithProgress(ctx, deliveryInterval, deliveryPatience, func() (workload, bool) {
+	return sysutil.WaitWithProgress(ctx, deliveryInterval, cmp.Or(memory.Patience, deliveryPatience), func() (workload, bool) {
 		left, running, err := relay.workload(memory)
 		if err != nil { // This is no reason to keep the session.
 			slog.Warn("It is unknown whether everything that the programs have sent has arrived.", "error", err)
@@ -84,39 +88,64 @@ func (r Relay) workload(memory Memory) (left workload, running bool, _ error) {
 // has not even accepted a connection, this counts as one more.
 func (r Relay) missing(sockets []socket, server netip.AddrPort, reply uint64) (missing uint64, _ error) {
 	server = netip.AddrPortFrom(server.Addr().Unmap().WithZone(""), server.Port())
-	established := make(map[uint64]bool)
+	var established []socket
 	for _, s := range sockets {
 		switch {
 		case s.remote != server:
 		case s.state == unix.BPF_TCP_SYN_SENT:
 			missing += reply + 1
 		case s.state == unix.BPF_TCP_ESTABLISHED:
-			established[s.inode] = true
+			established = append(established, s)
 		}
 	}
-	if len(established) == 0 {
-		return missing, nil
+	details, err := r.details(established)
+	for _, d := range details {
+		missing += reply - min(reply, d.Bytes_received)
 	}
-	family := uint8(unix.AF_INET)
-	if server.Addr().Is6() {
-		family = unix.AF_INET6
+	return missing, err
+}
+
+// details returns what else the kernel knows about TCP connections. In rare cases, some of them are missing.
+func (r Relay) details(sockets []socket) ([]*netlink.TCPInfo, error) {
+	if len(sockets) == 0 {
+		return nil, nil
 	}
+	inodes := make(map[uint64]bool, len(sockets))
+	for _, s := range sockets {
+		inodes[s.inode] = true
+	}
+	var details []*netlink.TCPInfo
 	err := r.Space.Do(func() error {
-		connections, err := netlink.SocketDiagTCPInfo(family)
-		for _, c := range connections {
-			if established[uint64(c.InetDiagMsg.INode)] && c.TCPInfo != nil && c.TCPInfo.Bytes_received < reply {
-				missing += reply - c.TCPInfo.Bytes_received
+		for _, family := range []uint8{unix.AF_INET, unix.AF_INET6} { // A socket for IPv6 can have a connection over IPv4.
+			connections, err := netlink.SocketDiagTCPInfo(family)
+			if err != nil && !errors.Is(err, netlink.ErrDumpInterrupted) {
+				return fmt.Errorf("cannot determine the state of the TCP connections: %w", err)
+			}
+			for _, c := range connections {
+				if inodes[uint64(c.InetDiagMsg.INode)] && c.TCPInfo != nil {
+					details = append(details, c.TCPInfo)
+				}
 			}
 		}
-		if errors.Is(err, netlink.ErrDumpInterrupted) {
-			return nil // The next attempt follows immediately.
-		}
-		return err
+		return nil
 	})
+	return details, err
+}
+
+// AwaitSettling waits until the given time has passed since the relay has sent something. This is necessary if other
+// computers only pass its data on as long as the relay exists, and if they do not confirm it.
+func AwaitSettling(relay Relay, settling time.Duration) error {
+	sockets, err := relay.sockets()
 	if err != nil {
-		return missing, fmt.Errorf("cannot determine the state of the connections with the proxy: %w", err)
+		return err
 	}
-	return missing, nil
+	details, err := relay.details(sockets)
+	passed := settling
+	for _, d := range details {
+		passed = min(passed, time.Duration(d.Last_data_sent)*time.Millisecond)
+	}
+	time.Sleep(settling - passed)
+	return err
 }
 
 // isRunning says whether one of the threads of a process is not waiting for anything other than a processor or a disk.

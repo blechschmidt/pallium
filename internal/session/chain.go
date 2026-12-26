@@ -198,7 +198,7 @@ func (c *chain) addSet(ctx context.Context, index int) (network.Link, error) {
 	}
 	if len(c.tcpServers) > 0 {
 		end := network.End{Space: c.sets[index-1], Name: nextName}
-		err := dns.StartTCPRelay(end, c.ownServer, set, c.tcpServers, c.cleanup)
+		err := dns.StartTCPRelay(end, []netip.Addr{c.ownServer}, set, c.tcpServers, c.cleanup)
 		if err != nil {
 			return network.Link{}, err
 		}

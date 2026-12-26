@@ -13,6 +13,8 @@ const (
 	// chainPrefix is the same for the chains in the tables of iptables. The names must be shorter than 29 bytes, because
 	// iptables could not display them otherwise.
 	chainPrefix = "pallium."
+	// dnsPort is the port of DNS servers.
+	dnsPort = 53
 )
 
 // Filter says which traffic of the inner namespace the outer one forwards. Connections in the opposite direction are
@@ -25,6 +27,9 @@ type Filter struct {
 	// Exceptions precede the other rules. They can accept traffic in spite of KillSwitch, for example DNS queries to a
 	// server in the previous namespace.
 	Exceptions []nft.Rule
+	// DNS contains the addresses of a DNS server in the outer namespace, at most one for each IP version. It answers all
+	// queries that programs send over UDP, although they have asked other servers.
+	DNS []netip.Addr
 }
 
 // answers are the packets of connections that the other side has started.
@@ -41,11 +46,20 @@ func setTable(name string, networks []netip.Prefix, filter Filter) nft.Table {
 		}
 		rules = append(rules, append(rule, nft.From(network), nft.Accept()))
 	}
-	return nft.Table{Name: tablePrefix + name, Chains: []nft.Chain{
+	table := nft.Table{Name: tablePrefix + name, Chains: []nft.Chain{
 		protection(name),
 		{Name: "forward", Hook: nft.Forward, Drop: true, Rules: rules},
 		masquerading(networks),
 	}}
+	if len(filter.DNS) > 0 {
+		chain := nft.Chain{Name: "prerouting", Hook: nft.DestinationNAT}
+		for _, server := range filter.DNS {
+			chain.Rules = append(chain.Rules,
+				nft.Rule{nft.In(name), nft.ToPort(nft.UDP, dnsPort), nft.DNAT(netip.AddrPortFrom(server, dnsPort))})
+		}
+		table.Chains = append(table.Chains, chain)
+	}
+	return table
 }
 
 // hostTable returns the rules for the end of the first link on the host. In contrast to [setTable], they must not affect

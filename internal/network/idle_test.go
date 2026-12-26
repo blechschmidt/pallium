@@ -109,7 +109,9 @@ func TestAwaitIdle(t *testing.T) {
 		// This is not a sign of lost data, but the reason to wait for a while.
 		server, _ := connect(t)
 		port := server.LocalAddr().(*net.TCPAddr).AddrPort().Port()
-		expectRelay(t, RelayOf(Current, startRelay(t, wait, server).PID()), Memory{Port: port}, true, patience)
+		relay := RelayOf(Current, startRelay(t, wait, server).PID())
+		expectRelay(t, relay, Memory{Port: port}, true, patience)
+		expectRelay(t, relay, Memory{Port: port, Patience: 2 * patience}, true, 2*patience)
 	})
 	t.Run("client of a proxy", func(t *testing.T) {
 		conn, server := connect(t)
@@ -144,6 +146,62 @@ func TestAwaitIdle(t *testing.T) {
 		program := startRelay(t, "exit 0")
 		program.Wait()
 		expect(t, program, true, 0)
+	})
+}
+
+func TestAwaitSettling(t *testing.T) {
+	const settling = 400 * time.Millisecond
+	expect := func(t *testing.T, relay Relay, atLeast, atMost time.Duration) {
+		t.Helper()
+		begin := time.Now()
+		if err := AwaitSettling(relay, settling); err != nil {
+			t.Error(err)
+		}
+		if waited := time.Since(begin); waited < atLeast || waited > atMost {
+			t.Errorf("waited for %v, want %v to %v", waited, atLeast, atMost)
+		}
+	}
+	const tolerance = 100 * time.Millisecond // The kernel measures the time less precisely.
+	for name, address := range map[string]string{"IPv4": "127.0.0.1:0", "IPv6": "[::1]:0"} {
+		t.Run(name, func(t *testing.T) {
+			conn, server := connectWith(t, address, false, false)
+			io.WriteString(conn, "text")
+			expect(t, own, settling-tolerance, settling+tolerance)
+			expect(t, own, 0, tolerance)
+			io.WriteString(conn, "text")
+			time.Sleep(settling / 2)
+			expect(t, own, settling/2-tolerance, settling/2+tolerance)
+			io.WriteString(server, "text") // This belongs to the same process.
+			expect(t, own, settling-tolerance, settling+tolerance)
+		})
+	}
+	t.Run("IPv4 with a socket for IPv6", func(t *testing.T) {
+		listener, err := net.ListenTCP("tcp", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		client, err := net.Dial("tcp4", fmt.Sprintf("127.0.0.1:%d", listener.Addr().(*net.TCPAddr).Port))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		server, err := listener.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer server.Close()
+		io.WriteString(server, "text")
+		expect(t, own, settling-tolerance, settling+tolerance)
+	})
+	t.Run("without connections", func(t *testing.T) {
+		expect(t, Relay{Current, func() ([]int, error) { return nil, nil }}, 0, tolerance)
+	})
+	t.Run("error", func(t *testing.T) {
+		want := errors.New("the reason")
+		if err := AwaitSettling(Relay{Current, func() ([]int, error) { return nil, want }}, settling); err != want {
+			t.Errorf("got the error %v, want %v", err, want)
+		}
 	})
 }
 

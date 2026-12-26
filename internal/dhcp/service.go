@@ -49,7 +49,7 @@ func (c Config) start(cleanup *sysutil.Cleanup) error {
 		for _, own := range c.Link.OuterAddresses() {
 			servers = append(servers, own.Addr())
 		}
-		if err := dns.StartRelay(c.Link.Outer, servers, c.DNS, cleanup); err != nil {
+		if err := dns.StartRelay(c.Link.Outer, servers, dns.Endpoints(c.DNS...), cleanup); err != nil {
 			return err
 		}
 	}

@@ -88,6 +88,32 @@ func TestOutputForward(t *testing.T) {
 	}
 }
 
+// TestOutputHide checks that the user sees everything that the program has written before the release, and nothing else.
+func TestOutputHide(t *testing.T) {
+	var forwarded lockedBuffer
+	output, file, err := NewOutput(&forwarded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := io.WriteString(file, "before\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(output.Release()); got != "before\n" {
+		t.Errorf("got %q", got)
+	}
+	if _, err := io.WriteString(file, "after\n"); err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+	if got := output.AfterEnd(); got != "after" {
+		t.Errorf("got %q in the end", got)
+	}
+	if got := forwarded.String(); got != "before\n" {
+		t.Errorf("the user has seen %q", got)
+	}
+}
+
 func TestOutputSecrets(t *testing.T) {
 	var forwarded lockedBuffer
 	output, file, err := NewOutput(&forwarded, "jane:secret@", "another")
