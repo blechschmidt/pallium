@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"slices"
 	"testing"
@@ -16,7 +17,7 @@ import (
 )
 
 // own is the current process, which stands for one that passes data on.
-var own = Relay{Current, os.Getpid()}
+var own = RelayOf(Current, os.Getpid())
 
 func TestSumBacklog(t *testing.T) {
 	left := sumBacklog([]socket{{unconfirmed: 101}, {unconfirmed: 1}, {unconfirmed: 0}})
@@ -344,13 +345,14 @@ func TestAwaitClosing(t *testing.T) {
 	}
 }
 
-// TestAwaitClosingEarly checks for which programs a connection counts that is still being established.
-func TestAwaitClosingEarly(t *testing.T) {
+// connectTooOften starts to open a connection to the returned address, which never accepts it, until the end of the test.
+func connectTooOften(t *testing.T) netip.AddrPort {
+	t.Helper()
 	listener, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unix.Close(listener)
+	t.Cleanup(func() { unix.Close(listener) })
 	if err := unix.Bind(listener, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
 		t.Fatal(err)
 	}
@@ -377,11 +379,17 @@ func TestAwaitClosingEarly(t *testing.T) {
 			conn.Close()
 		}
 	}()
-	defer func() {
+	t.Cleanup(func() {
 		cancel()
 		<-ended
-	}()
+	})
 	time.Sleep(50 * time.Millisecond)
+	return address.AddrPort()
+}
+
+// TestAwaitClosingEarly checks for which programs a connection counts that is still being established.
+func TestAwaitClosingEarly(t *testing.T) {
+	connectTooOften(t)
 	if !AwaitClosing(t.Context(), own, false) {
 		t.Error("The attempt counts, although the program does not receive anything before it succeeds.")
 	}

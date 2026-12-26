@@ -53,6 +53,18 @@ func (s Server) URL() string {
 	return u.String()
 }
 
+// ReplySize returns the number of bytes that the proxy has sent at least when it is connected with a destination.
+func (s Server) ReplySize() uint64 {
+	switch s.Protocol {
+	case SOCKS4:
+		return 8
+	case SOCKS5:
+		return 2 + 4 + 1 + 2 // the way of authentication, and the result with a name instead of an address
+	default:
+		return uint64(len("HTTP/1.1 200\n\n"))
+	}
+}
+
 // Error is the reason why there is no connection to a destination. It wraps the error of the system that a program would
 // get without the proxy in the corresponding case. If there is none, the connection would have timed out.
 type Error struct {

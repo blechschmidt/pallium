@@ -127,7 +127,8 @@ func (c Config) startTun2socks(
 	}
 	cleanup.Add(func() error {
 		return network.StopRelay(program, finishTimeout, stopGrace, func(ctx context.Context) bool {
-			return network.AwaitIdle(ctx, network.Relay{Space: c.Set, PID: program.PID()})
+			memory := network.Memory{Server: server.Address, Reply: server.ReplySize()}
+			return network.AwaitIdle(ctx, network.RelayOf(c.Set, program.PID()), memory)
 		})
 	})
 	go func() {

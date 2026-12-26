@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"strings"
@@ -42,15 +43,19 @@ func startRelay(t *testing.T, script string, conns ...*net.TCPConn) *sysutil.Pro
 func TestAwaitIdle(t *testing.T) {
 	const patience = 500 * time.Millisecond
 	usePatience(t, patience)
-	expect := func(t *testing.T, program *sysutil.Program, complete bool, atLeast time.Duration) {
+	expectRelay := func(t *testing.T, relay Relay, memory Memory, complete bool, atLeast time.Duration) {
 		t.Helper()
 		begin := time.Now()
-		if got := AwaitIdle(t.Context(), Relay{Current, program.PID()}); got != complete {
+		if got := AwaitIdle(t.Context(), relay, memory); got != complete {
 			t.Errorf("got %v after %v", got, time.Since(begin))
 		}
 		if waited := time.Since(begin); waited < atLeast {
 			t.Errorf("The function has only waited for %v instead of %v.", waited, atLeast)
 		}
+	}
+	expect := func(t *testing.T, program *sysutil.Program, complete bool, atLeast time.Duration) {
+		t.Helper()
+		expectRelay(t, RelayOf(Current, program.PID()), Memory{}, complete, atLeast)
 	}
 	const wait = "read -r line < <(sleep 60)" // Bash itself has no work to do.
 
@@ -73,7 +78,7 @@ func TestAwaitIdle(t *testing.T) {
 		program := startRelay(t, "end=$((SECONDS + 1)); while [ $SECONDS -lt $end ]; do :; done; "+wait, relay)
 		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 		defer cancel()
-		if AwaitIdle(ctx, Relay{Current, program.PID()}) {
+		if AwaitIdle(ctx, RelayOf(Current, program.PID()), Memory{}) {
 			t.Error("A program that is running is not idle.")
 		}
 	})
@@ -89,6 +94,51 @@ func TestAwaitIdle(t *testing.T) {
 		if got := <-received; got != 20000000 {
 			t.Errorf("got %d bytes", got)
 		}
+	})
+	t.Run("proxy", func(t *testing.T) {
+		// The program closes the connection of its client only after a while.
+		server, client := connect(t)
+		port := server.LocalAddr().(*net.TCPAddr).AddrPort().Port()
+		program := startRelay(t, "read -t 0.3 < <(exec 3>&-; sleep 60); exec 3>&-; "+wait, server)
+		expectRelay(t, RelayOf(Current, program.PID()), Memory{Port: port}, true, 300*time.Millisecond)
+		if n, err := client.Read(make([]byte, 1)); err != io.EOF {
+			t.Errorf("got %d bytes (%v), although the program had to close the connection before", n, err)
+		}
+	})
+	t.Run("open connection of a proxy", func(t *testing.T) {
+		// This is not a sign of lost data, but the reason to wait for a while.
+		server, _ := connect(t)
+		port := server.LocalAddr().(*net.TCPAddr).AddrPort().Port()
+		expectRelay(t, RelayOf(Current, startRelay(t, wait, server).PID()), Memory{Port: port}, true, patience)
+	})
+	t.Run("client of a proxy", func(t *testing.T) {
+		conn, server := connect(t)
+		other, _ := connect(t)
+		memory := Memory{Server: server.LocalAddr().(*net.TCPAddr).AddrPort(), Reply: 5}
+		relay := RelayOf(Current, startRelay(t, "read -r -N 3 <&3; read -r -N 2 <&3; "+wait, conn, other).PID())
+		expectRelay(t, relay, memory, false, patience)
+		io.WriteString(server, "abc")
+		expectRelay(t, relay, memory, false, patience)
+		time.AfterFunc(300*time.Millisecond, func() { io.WriteString(server, "de") })
+		expectRelay(t, relay, memory, true, 300*time.Millisecond)
+	})
+	t.Run("proxy that does not accept a connection", func(t *testing.T) {
+		address := connectTooOften(t)
+		for server, want := range map[netip.AddrPort]uint64{address: 6, netip.AddrPortFrom(address.Addr(), address.Port()^1): 0} {
+			if left, _, err := own.workload(Memory{Server: server, Reply: 5}); err != nil || left.missing != want {
+				t.Errorf("%v: got %+v (%v), want %d missing bytes", server, left, err, want)
+			}
+		}
+	})
+	t.Run("several programs", func(t *testing.T) {
+		first, _ := connect(t)
+		second, other := connect(t)
+		io.WriteString(other, "text")
+		pids := []int{1 << 30, startRelay(t, wait, first).PID(), startRelay(t, wait, second).PID()}
+		relay := Relay{Current, func() ([]int, error) { return pids, nil }}
+		expectRelay(t, relay, Memory{}, false, patience)
+		pids = pids[:2]
+		expectRelay(t, relay, Memory{}, true, idleTime)
 	})
 	t.Run("ended program", func(t *testing.T) {
 		program := startRelay(t, "exit 0")
@@ -153,7 +203,7 @@ func TestStopRelay(t *testing.T) {
 				go func() { result <- receive() }()
 			}
 			err := StopRelay(program, 10*time.Second, time.Second, func(ctx context.Context) bool {
-				return AwaitIdle(ctx, Relay{Current, program.PID()})
+				return AwaitIdle(ctx, RelayOf(Current, program.PID()), Memory{})
 			})
 			if err != nil {
 				t.Fatal(err)

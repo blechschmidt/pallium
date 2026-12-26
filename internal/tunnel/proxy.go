@@ -74,6 +74,6 @@ func (c Config) startProxy(
 		return nil, err
 	}
 	c.watch(relay, cleanup)
-	t.Relay = network.Relay{Space: c.Set, PID: relay.PID()}
+	t.Relays = []network.Relay{network.RelayOf(c.Set, relay.PID())}
 	return t, nil
 }

@@ -742,6 +742,12 @@ The supervisor removes a session in this order:
    link, it first passes on what it has received. After that, the last set disappears.
 5. It repeats the steps 1 and 4 for the previous sets.
 
+The program tun2socks passes data on as well, but cannot tell how much it still has in its own memory. The supervisor
+waits until the kernel has nothing more for it, everything that it has sent has been confirmed, and it is not running.
+In addition, tun2socks accepts data from a program before the proxy has answered, and waits for the answer meanwhile.
+The kernel knows how much has arrived in each connection. As long as this is less than an answer, the program is not
+ready.
+
 In each step, the supervisor stops waiting if other computers have not confirmed anything for two seconds, or after ten
 seconds at the latest, and warns the user that data has been lost. If the end of the session takes longer than three
 seconds, a message explains what it is waiting for.
@@ -866,7 +872,7 @@ start any.
 - Register the cleanup immediately after each successful step, not at the end of the setup.
 - Processes that pallium starts on the host need a time limit for their end. Use `sysutil.Start`.
 - Whatever confirms the receipt of data before it has passed it on must continue until it has done so, see
-  [Cleanup](#cleanup). Use `relay.Transfers`, or `network.AwaitClosing` for external programs. If it is a process of its
-  own, `network.AwaitDelivery` has to know its ID to notice its progress.
+  [Cleanup](#cleanup). Use `relay.Transfers`, or `network.AwaitClosing` and `network.AwaitIdle` for external programs.
+  If it is a process of its own, `network.AwaitDelivery` has to know its ID to notice its progress.
 - Everything that passes traffic of a session on to the host must respect `netstack.Unavailable`, or use the firewall
   rules of `internal/network`. Otherwise, programs could reach [services of the host](#services-of-the-host).

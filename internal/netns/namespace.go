@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -206,6 +208,40 @@ func (n *Namespace) explain(err error) error {
 
 // PID returns the process ID of the init process. The files in /proc/<pid>/ns refer to the namespaces.
 func (n *Namespace) PID() int { return n.init.PID() }
+
+// Programs returns the process IDs of all programs in the namespaces, as the current process sees them. If the namespaces
+// do not exist any more, there are none.
+func (n *Namespace) Programs() ([]int, error) {
+	namespace, err := n.openProc("ns/pid", unix.O_RDONLY)
+	if err != nil {
+		select {
+		case <-n.Done():
+			return nil, nil
+		default:
+			return nil, err
+		}
+	}
+	defer namespace.Close()
+	own, err := namespace.Stat()
+	if err != nil {
+		return nil, err
+	}
+	paths, err := filepath.Glob("/proc/[0-9]*/ns/pid")
+	if err != nil {
+		return nil, err
+	}
+	var programs []int
+	for _, path := range paths {
+		other, err := os.Stat(path)
+		if err != nil || !os.SameFile(own, other) {
+			continue // The process has ended, or it belongs to someone else.
+		}
+		if pid, err := strconv.Atoi(strings.Split(path, "/")[2]); err == nil && pid != n.PID() {
+			programs = append(programs, pid)
+		}
+	}
+	return programs, nil
+}
 
 // Done returns a channel that is closed when the namespaces do not exist any more.
 func (n *Namespace) Done() <-chan struct{} { return n.init.Done() }

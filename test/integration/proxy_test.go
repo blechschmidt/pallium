@@ -98,6 +98,8 @@ func testSOCKS(t *testing.T, c palliumClient) {
 		}
 		conn.Close()
 	})
+	t.Run("end", func(t *testing.T) { c.testEnd(t, hop) })
+	t.Run("end_tun2socks", func(t *testing.T) { c.testEnd(t, hop.with("tun2socks_path", "tun2socks")) })
 	t.Run("quiet", func(t *testing.T) {
 		wrong := hop.with("password", "wrong")
 		for name, test := range map[string]struct {
@@ -144,6 +146,7 @@ func testHTTPProxy(t *testing.T, c palliumClient) {
 		c.testNames(t, chainOf(hop.with("dns", []string{public4, public6})), "tcp", server.Addresses, server.IPv4)
 	})
 	t.Run("tun2socks_path", func(t *testing.T) { c.testTun2socks(t, hop, server.Credentials, "tcp", server.Addresses) })
+	t.Run("end", func(t *testing.T) { c.testEnd(t, hop) })
 }
 
 // last returns the network namespace of the programs of the user.
@@ -313,6 +316,14 @@ func (c palliumClient) testTun2socks(t *testing.T, hop object, login services.Cr
 	profile := object{"network": chainOf(hop.with("tun2socks_path", program).with("quiet", true))}
 	c.pallium(t, "exec", "--one-shot", profile.String(), "true").expect(t, 1, "",
 		fmt.Sprintf("Error: cannot set up hop 0 (%s): tun2socks has ended: exit status 3\nthe reason\n", hop["type"]))
+}
+
+// testEnd checks that a hop passes on what programs send immediately before the end of the session. The receiver is the
+// client itself.
+func (c palliumClient) testEnd(t *testing.T, hop object) {
+	c.lab.Capture(t) // It is only necessary if the test fails.
+	mode := sessionMode{client: c, properties: `"chain": [` + hop.with("dns", []string{}).String() + `]`}
+	testLastData(t, mode, c.host, c.lab.Client.IPv4.String(), 9000)
 }
 
 // expectSecret checks that no process has a secret in its arguments or environment, and that no file in the directories

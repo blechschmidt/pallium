@@ -155,7 +155,7 @@ func TestSessionEnd(t *testing.T) {
 
 	// The kernel of the host keeps only little data, so that a network stack in user space has to keep most of it.
 	setBuffer("4096 16384 65536")
-	run("complete", all, func(t *testing.T, mode sessionMode, port uint16) { testLastData(t, mode, server, port) })
+	run("complete", all, func(t *testing.T, mode sessionMode, port uint16) { testLastData(t, mode, server, echo4, port) })
 	run("stalled", all, func(t *testing.T, mode sessionMode, port uint16) {
 		testStalledServer(t, mode, server, port, 100_000_000, "Other computers")
 	})
@@ -262,12 +262,12 @@ func readText(conn *net.TCPConn) (string, error) {
 
 // testLastData runs two programs that send something at the end of their session. The first one is the command of the
 // user. The second one runs in the background and gets a signal.
-func testLastData(t *testing.T, mode sessionMode, server host, port uint16) {
+func testLastData(t *testing.T, mode sessionMode, server host, address string, port uint16) {
 	uploaded := serveOnce(server.listenTCP(t, port), readSlowly)
 	goodbye := serveOnce(server.listenTCP(t, port+1), readText)
 	mode.run(t, mode.profile(), "bash", "-ec", fmt.Sprintf(`
 		read < <(trap "echo goodbye > /dev/tcp/%[1]s/%[2]d; exit" TERM; echo ready; exec > /dev/null; while :; do sleep 0.1; done)
-		head -c %[3]d /dev/zero > /dev/tcp/%[1]s/%[4]d`, echo4, port+1, lastTransfer, port))
+		head -c %[3]d /dev/zero > /dev/tcp/%[1]s/%[4]d`, address, port+1, lastTransfer, port))
 	expectReceived(t, uploaded, lastTransfer)
 	expectReceived(t, goodbye, "goodbye\n")
 }

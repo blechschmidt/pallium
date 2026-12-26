@@ -66,6 +66,42 @@ func TestNamespaces(t *testing.T) {
 		}
 	})
 
+	t.Run("programs", func(t *testing.T) {
+		expect := func(want int) {
+			t.Helper()
+			eventually(t, func() error {
+				programs, err := set.Programs()
+				if err != nil || len(programs) != want {
+					return fmt.Errorf("got the programs %v (%v), want %d", programs, err, want)
+				}
+				for _, pid := range programs {
+					if name, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid)); err != nil || string(name) != "sleep\n" {
+						return fmt.Errorf("one of the programs is %q (%v)", name, err)
+					}
+				}
+				return nil
+			})
+		}
+		expect(0)
+		var processes []*netns.Process
+		for _, program := range []netns.Program{
+			{Args: []string{"sleep", "1140"}},
+			{Args: []string{"sh", "-c", "sleep 1141 & exec sleep 1142"}, User: originalUser(t)},
+		} {
+			process, err := set.Start(t.Context(), program)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer process.Close()
+			processes = append(processes, process)
+		}
+		expect(3)
+		for i, want := range []int{2, 0} {
+			processes[i].Close()
+			expect(want)
+		}
+	})
+
 	t.Run("host name", func(t *testing.T) {
 		if got := shell(t, set.Start, "hostname"); got != "pallium-test" {
 			t.Errorf("got the name %q in the first set", got)
@@ -111,6 +147,9 @@ func TestNamespaces(t *testing.T) {
 		}
 		if err := short.Do(func() error { return nil }); err == nil {
 			t.Error("the network can still be used after the end")
+		}
+		if programs, err := short.Programs(); len(programs) > 0 || err != nil {
+			t.Errorf("got the programs %v (%v) after the end", programs, err)
 		}
 	})
 }

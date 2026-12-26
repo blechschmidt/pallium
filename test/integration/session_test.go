@@ -192,6 +192,27 @@ func tester(t *testing.T) *netns.User {
 	return &netns.User{UID: int(account.Uid), GID: int(account.Gid), Groups: []int{int(account.Gid)}}
 }
 
+// originalUser returns an unprivileged user in a test for which [asSupervisor] returns true. If the test runs as root in a
+// user namespace, this is the user who has started it.
+func originalUser(t *testing.T) *netns.User {
+	t.Helper()
+	if privileged() {
+		return tester(t)
+	}
+	var user netns.User
+	for path, id := range map[string]*int{"/proc/self/uid_map": &user.UID, "/proc/self/gid_map": &user.GID} {
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var inside int
+		if _, err := fmt.Sscan(string(content), &inside, id); err != nil {
+			t.Fatalf("cannot read %s: %v", path, err)
+		}
+	}
+	return &user
+}
+
 // sessionConfig describes a session with two sets of namespaces, which are connected with each other.
 type sessionConfig struct {
 	// Privileged says whether the session has root privileges, which the supervisor cannot find out.

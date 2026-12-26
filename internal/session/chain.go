@@ -220,8 +220,8 @@ func (c *chain) startHop(ctx context.Context, index int, hop hops.Hop, link netw
 	}
 	c.filter = network.Filter{}
 	if t != nil {
-		slog.Debug("the tunnel exists", "hop", index, "interface", t.Device, "process", t.Relay.PID)
-		c.relays = append(c.relays, t.Relay)
+		slog.Debug("the tunnel exists", "hop", index, "interface", t.Device)
+		c.relays = append(c.relays, t.Relays...)
 		if c.CaptureDir != "" {
 			if err := c.capture(index, network.End{Space: c.sets[index], Name: t.Device}); err != nil {
 				return err
@@ -382,7 +382,7 @@ func (c *chain) connectSlirp(ctx context.Context, set network.End) (network.Link
 		<-connection.Done()
 		c.end(connection.Wait())
 	}()
-	c.relays = append(c.relays, network.Relay{Space: network.Current, PID: connection.PID()})
+	c.relays = append(c.relays, network.RelayOf(network.Current, connection.PID()))
 	if connection.DNS.IsValid() {
 		c.localServer, c.ownServer = netip.Addr{}, connection.DNS
 		c.resolvConf = dns.ReplaceServers(c.resolvConf, c.ownServer)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,20 +28,42 @@ const (
 // shorter time.
 var deliveryPatience = 2 * time.Second
 
-// Relay is a process that passes data on for others.
+// Relay passes data on for others. It consists of one or more processes.
 type Relay struct {
-	// Space is the network namespace of its sockets.
+	// Space is the network namespace of the sockets.
 	Space Space
-	PID   int
+	// PIDs returns the processes. Those that do not exist any more have no influence.
+	PIDs func() ([]int, error)
 }
 
-// sockets returns the TCP sockets of the process.
-func (r Relay) sockets() (own []socket, _ error) {
-	inodes, err := socketsOf(r.PID)
-	if err != nil || len(inodes) == 0 {
+// RelayOf returns a relay that consists of a single process.
+func RelayOf(space Space, pid int) Relay {
+	return Relay{Space: space, PIDs: func() ([]int, error) { return []int{pid}, nil }}
+}
+
+// sockets returns the TCP sockets of the processes.
+func (r Relay) sockets() ([]socket, error) {
+	pids, err := r.PIDs()
+	if err != nil {
 		return nil, err
 	}
-	err = r.Space.Do(func() (err error) {
+	return r.socketsOf(pids)
+}
+
+// socketsOf returns the TCP sockets of some of the processes.
+func (r Relay) socketsOf(pids []int) (own []socket, _ error) {
+	inodes := make(map[uint64]int)
+	for _, pid := range pids {
+		sockets, err := socketsOf(pid)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(inodes, sockets)
+	}
+	if len(inodes) == 0 {
+		return nil, nil
+	}
+	err := r.Space.Do(func() (err error) {
 		own, err = listSockets(nft.TCP)
 		return err
 	})
@@ -58,7 +81,7 @@ func (r Relay) sockets() (own []socket, _ error) {
 // include the current process, can pass the data on. They take more only after they have got rid of a large part of what
 // they already have. In the meantime, it counts what other computers confirm to them.
 func AwaitDelivery(ctx context.Context, space Space, relays ...Relay) {
-	relayed := watchRelays(append([]Relay{{Current, os.Getpid()}}, relays...))
+	relayed := watchRelays(append([]Relay{RelayOf(Current, os.Getpid())}, relays...))
 	left, complete := await(ctx, func() (left backlog, _ error) {
 		own, err := socketsOf(os.Getpid())
 		if err != nil {

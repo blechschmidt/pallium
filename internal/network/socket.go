@@ -29,16 +29,8 @@ func WaitForListener(ctx context.Context, space Space, protocol nft.Protocol, po
 	ticker := time.NewTicker(listenerInterval)
 	defer ticker.Stop()
 	for {
-		var sockets []socket
-		err := space.Do(func() (err error) {
-			sockets, err = listSockets(protocol)
+		if found, err := HasListener(space, protocol, port); found || err != nil {
 			return err
-		})
-		if err != nil {
-			return err
-		}
-		if slices.ContainsFunc(sockets, func(s socket) bool { return s.listens() && s.local.Port() == port }) {
-			return nil
 		}
 		select {
 		case <-ctx.Done():
@@ -46,6 +38,36 @@ func WaitForListener(ctx context.Context, space Space, protocol nft.Protocol, po
 		case <-ticker.C:
 		}
 	}
+}
+
+// HasListener says whether a program in the network namespace accepts packets or connections on a port of any address.
+func HasListener(space Space, protocol nft.Protocol, port uint16) (bool, error) {
+	var sockets []socket
+	err := space.Do(func() (err error) {
+		sockets, err = listSockets(protocol)
+		return err
+	})
+	return slices.ContainsFunc(sockets, func(s socket) bool { return s.listens() && s.local.Port() == port }), err
+}
+
+// IsUsed says whether a program in the network namespace is connected with another computer. Since servers can also use UDP
+// without a connection, every UDP socket counts, unless it can only reach other programs in the namespace.
+func IsUsed(space Space) (bool, error) {
+	var connections, datagrams []socket
+	err := space.Do(func() (err error) {
+		if connections, err = listSockets(nft.TCP); err != nil {
+			return err
+		}
+		datagrams, err = listSockets(nft.UDP)
+		return err
+	})
+	return isUsed(connections, datagrams), err
+}
+
+func isUsed(connections, datagrams []socket) bool {
+	reachesOthers := func(s socket) bool { return !s.local.Addr().IsLoopback() && !s.remote.Addr().IsLoopback() }
+	return slices.ContainsFunc(datagrams, reachesOthers) ||
+		slices.ContainsFunc(connections, func(s socket) bool { return !s.listens() && reachesOthers(s) })
 }
 
 // incomingConnections returns the TCP connections that other computers have opened to programs in the network namespace

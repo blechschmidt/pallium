@@ -49,8 +49,8 @@ type Tunnel struct {
 	NoUDP bool
 	// DNS contains the servers that the next hop uses by default.
 	DNS []netip.Addr
-	// Relay passes on the data of the next hop.
-	Relay network.Relay
+	// Relays pass on the data of the next hop.
+	Relays []network.Relay
 }
 
 // Supports says whether Start can run a hop.

@@ -266,6 +266,6 @@ func startTool(ctx context.Context, tool *tool, cmd *exec.Cmd, cleanup *sysutil.
 // receipt of it.
 func (p *process) stop() error {
 	return network.StopRelay(p.Program, finishTimeout, stopGrace, func(ctx context.Context) bool {
-		return network.AwaitClosing(ctx, network.Relay{Space: network.Current, PID: p.PID()}, p.tool.acceptsFirst)
+		return network.AwaitClosing(ctx, network.RelayOf(network.Current, p.PID()), p.tool.acceptsFirst)
 	})
 }

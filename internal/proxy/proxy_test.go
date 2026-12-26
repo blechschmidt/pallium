@@ -122,6 +122,14 @@ func TestConnect(t *testing.T) {
 		}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			var size, last uint64
+			for _, step := range test.steps {
+				last = uint64(len(step.answer))
+				size += last
+			}
+			if want := test.proxy.ReplySize(); size < want || size-last >= want {
+				t.Errorf("the size %d of a reply does not fit to answers with %d bytes, of which the last one has %d", want, size, last)
+			}
 			test.steps[len(test.steps)-1].answer += greeting
 			var received <-chan string
 			test.proxy.Address, received = startProxy(t, test.steps...)

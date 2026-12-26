@@ -110,6 +110,34 @@ func TestListSockets(t *testing.T) {
 	}
 }
 
+func TestIsUsed(t *testing.T) {
+	const titles = "titles\n"
+	const loopback, other = "0100007F:0035", "0100090A:0016"
+	line := func(local, remote string) string { return " 0: " + local + " " + remote + " 01 0:0 0 0 0 0 5\n" }
+	for _, test := range []struct {
+		name, tcp, udp string
+		want           bool
+	}{
+		{"nothing", "", "", false},
+		{"TCP connection", line(other, "0200090A:ACA6"), "", true},
+		{"TCP listener", line("00000000:0016", "00000000:0000"), "", false},
+		{"TCP connection within the computer", line(loopback, "0100007F:ACA6"), "", false},
+		{"UDP connection", "", line(other, "0200090A:ACA6"), true},
+		{"UDP without connection", "", line("00000000:D431", "00000000:0000"), true},
+		{"UDP listener for the computer", "", line(loopback, "00000000:0000"), false},
+		{"one of several", line(loopback, "0100007F:ACA6") + line(other, "0200090A:ACA6"), line(loopback, "00000000:0000"), true},
+	} {
+		tcp, tcpErr := parseSockets(strings.NewReader(titles + test.tcp))
+		udp, udpErr := parseSockets(strings.NewReader(titles + test.udp))
+		if err := errors.Join(tcpErr, udpErr); err != nil {
+			t.Fatal(err)
+		}
+		if got := isUsed(tcp, udp); got != test.want {
+			t.Errorf("%s: got %t, want %t", test.name, got, test.want)
+		}
+	}
+}
+
 func TestSelectIncoming(t *testing.T) {
 	var sockets []socket
 	for _, text := range []string{
