@@ -1,9 +1,13 @@
 package sysutil
 
 import (
+	"bytes"
+	"context"
 	"io"
 	"os"
+	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -11,7 +15,7 @@ import (
 // startOutput returns an Output to which the given text has been written, and the file, which is still open.
 func startOutput(t *testing.T, text string) (*Output, *os.File) {
 	t.Helper()
-	output, file, err := NewOutput()
+	output, file, err := NewOutput(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,6 +41,99 @@ func TestOutput(t *testing.T) {
 				t.Errorf("got %d bytes %.100q, want %d bytes %.100q", len(got), got, len(test.want), test.want)
 			}
 		})
+	}
+}
+
+// lockedBuffer is a writer whose content can be read at any time.
+type lockedBuffer struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(data []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.Write(data)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.String()
+}
+
+// TestOutputForward checks that the user sees at once what a program writes, even if a line is not complete.
+func TestOutputForward(t *testing.T) {
+	var forwarded lockedBuffer
+	output, file, err := NewOutput(&forwarded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	want := ""
+	for _, part := range []string{"first line\n", "Question: ", "answer\n", strings.Repeat("a", 3*outputLimit)} {
+		want += part
+		if _, err := io.WriteString(file, part); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		if !WaitFor(ctx, time.Millisecond, func() bool { return forwarded.String() == want }) {
+			t.Errorf("got %q, want %q", forwarded.String(), want)
+		}
+		cancel()
+	}
+	file.Close()
+	if got := output.AfterEnd(); got != want[len(want)-outputLimit:] {
+		t.Errorf("got %q in the end", got)
+	}
+}
+
+func TestOutputSecrets(t *testing.T) {
+	var forwarded lockedBuffer
+	output, file, err := NewOutput(&forwarded, "jane:secret@", "another")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	for _, part := range []string{"socks5://jane:sec", "ret@192.0.2.1, socks5://jane:secret@192.0.2.2\n", "ano", "ther secret\nend an", "other"} {
+		if _, err := io.WriteString(file, part); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond) // so that the parts usually arrive one after another
+	}
+	file.Close()
+	const want = "socks5://192.0.2.1, socks5://192.0.2.2\n secret\nend"
+	if got := output.AfterEnd(); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := strings.TrimSpace(forwarded.String()); got != want {
+		t.Errorf("got %q in the terminal, want %q", got, want)
+	}
+}
+
+func TestProgram(t *testing.T) {
+	for name, test := range map[string]struct{ script, want, forwarded string }{
+		"failure":   {"echo reason >&2; echo secret; exit 3", "test has ended: exit status 3\nreason", "reason\n\n"},
+		"success":   {"echo output", "test has ended without an error\noutput", "output\n"},
+		"no output": {"exit 4", "test has ended: exit status 4", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var forwarded lockedBuffer
+			p, err := StartProgram(exec.Command("sh", "-c", test.script), "test", Start, &forwarded, "secret")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := p.Wait(); err == nil || err.Error() != test.want {
+				t.Errorf("got the error %v, want %s", err, test.want)
+			}
+			if got := forwarded.String(); got != test.forwarded || p.Name() != "test" {
+				t.Errorf("got %q in the terminal, want %q", got, test.forwarded)
+			}
+		})
+	}
+	if p, err := StartProgram(exec.Command("/nonexistent/program"), "test", Start, nil); err == nil {
+		p.Stop(0)
+		t.Error("no error for a missing program")
 	}
 }
 

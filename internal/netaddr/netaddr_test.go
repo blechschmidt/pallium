@@ -137,6 +137,40 @@ func TestMinimize(t *testing.T) {
 	}
 }
 
+func parseNetworks(t *testing.T, text string) (networks []netip.Prefix) {
+	t.Helper()
+	for _, field := range strings.Fields(text) {
+		network, err := netip.ParsePrefix(field)
+		if err != nil {
+			t.Fatal(err)
+		}
+		networks = append(networks, network)
+	}
+	return networks
+}
+
+func TestIntersectNetworks(t *testing.T) {
+	const everything = "0.0.0.0/0 ::/0"
+	for _, test := range []struct{ a, b, want string }{
+		{"", everything, ""},
+		{everything, everything, everything},
+		{everything, "198.51.100.10/32", "198.51.100.10/32"},
+		{everything, "2001:db8::1/128 10.0.0.0/8", "10.0.0.0/8 2001:db8::1/128"},
+		{"0.0.0.0/0", "2001:db8::1/128", ""}, // The previous hop only supports IPv4.
+		{"10.0.0.0/8 192.168.0.0/16", "10.1.0.0/16 192.168.0.0/24 172.16.0.0/12", "10.1.0.0/16 192.168.0.0/24"},
+		{"10.0.0.0/9", "10.128.0.0/9", ""},
+		{"10.0.0.0/8 10.1.0.0/16", "10.1.2.0/24", "10.1.2.0/24"}, // Both contain it.
+		{"10.0.0.0/24 11.0.0.0/8", "10.0.0.0/8 11.1.0.0/16", "10.0.0.0/24 11.1.0.0/16"},
+	} {
+		a, b := parseNetworks(t, test.a), parseNetworks(t, test.b)
+		for _, got := range [][]netip.Prefix{Intersect(a, b), Intersect(b, a)} {
+			if text := strings.Trim(fmt.Sprint(got), "[]"); text != test.want {
+				t.Errorf("%q and %q: got %q, want %q", test.a, test.b, text, test.want)
+			}
+		}
+	}
+}
+
 func TestLast(t *testing.T) {
 	for network, want := range map[string]string{
 		"10.0.0.0/8": "10.255.255.255", "10.112.108.16/28": "10.112.108.31", "192.0.2.1/32": "192.0.2.1",

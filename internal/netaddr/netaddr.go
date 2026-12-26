@@ -115,6 +115,23 @@ func Minimize(networks []netip.Prefix) []netip.Prefix {
 	return result
 }
 
+// Intersect returns the networks that contain exactly the addresses that both lists contain.
+func Intersect(a, b []netip.Prefix) []netip.Prefix {
+	var result []netip.Prefix
+	for _, first := range a {
+		for _, second := range b {
+			switch { // Two networks can only overlap if one of them contains the other one.
+			case !first.Overlaps(second):
+			case first.Bits() > second.Bits():
+				result = append(result, first)
+			default:
+				result = append(result, second)
+			}
+		}
+	}
+	return Minimize(result)
+}
+
 // Last returns the last address of a network.
 func Last(network netip.Prefix) netip.Addr {
 	address := network.Masked().Addr().AsSlice()

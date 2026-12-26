@@ -102,13 +102,62 @@ func routeThrough(handle *netlink.Handle, incoming, outgoing string, versions []
 				return fmt.Errorf("cannot copy the route to %s through the interface %s: %w", route.Dst, outgoing, err)
 			}
 		}
-		// Without a suitable route, the kernel would continue with the main table and use another interface.
-		if err := handle.RouteAdd(&netlink.Route{
-			Family: version.family(), Dst: ipNet(DefaultRoute(version)), Type: unix.RTN_UNREACHABLE, Table: table,
-			Protocol: protocol, Priority: lowestPriority,
-		}); err != nil {
-			return fmt.Errorf("cannot restrict the routes to the interface %s: %w", outgoing, err)
+		// Without this, packets could use another interface.
+		if err := addUnreachableRoute(handle, version, table); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// RouteFrom makes the packets that arrive on another interface leave through this end, which is the device of a tunnel for
+// the given IP versions. The other interface does not have to exist yet.
+//
+// Packets of other versions are rejected. With a kill switch, this also applies to all packets as soon as the device
+// does not exist any more. Otherwise, they use the same routes as those of the programs in the namespace then.
+func (e End) RouteFrom(incoming string, provided []Version, killSwitch bool) error {
+	return e.withLink(func(handle *netlink.Handle, device netlink.Link) error {
+		table, err := unusedTable(handle)
+		if err != nil {
+			return err
+		}
+		for _, version := range Versions() {
+			if err := addTunnelRoutes(handle, version, device, table, slices.Contains(provided, version), killSwitch); err != nil {
+				return err
+			}
+			rule := netlink.NewRule()
+			rule.IifName, rule.Table = incoming, table // The reason for the interface is the same as in routeThrough.
+			if err := addRule(handle, version, rule); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// addTunnelRoutes fills the table of a tunnel for an IP version.
+func addTunnelRoutes(handle *netlink.Handle, version Version, device netlink.Link, table int, provided, killSwitch bool) error {
+	if provided {
+		if err := handle.RouteAdd(&netlink.Route{
+			LinkIndex: device.Attrs().Index, Dst: ipNet(DefaultRoute(version)), Table: table, Protocol: protocol,
+		}); err != nil {
+			return fmt.Errorf("cannot route IPv%d through the interface %s: %w", version, device.Attrs().Name, err)
+		}
+	}
+	if provided && !killSwitch {
+		return nil
+	}
+	return addUnreachableRoute(handle, version, table)
+}
+
+// addUnreachableRoute makes the kernel reject packets for which a table has no other route. Otherwise, it would continue
+// with the next table.
+func addUnreachableRoute(handle *netlink.Handle, version Version, table int) error {
+	if err := handle.RouteAdd(&netlink.Route{
+		Family: version.family(), Dst: ipNet(DefaultRoute(version)), Type: unix.RTN_UNREACHABLE, Table: table,
+		Protocol: protocol, Priority: lowestPriority,
+	}); err != nil {
+		return fmt.Errorf("cannot restrict the IPv%d routes: %w", version, err)
 	}
 	return nil
 }

@@ -93,6 +93,9 @@ type socket struct {
 	// unconfirmed is the number of bytes whose receipt the other side has not confirmed yet. The end of a stream counts as
 	// one more.
 	unconfirmed uint64
+	// unread is the number of bytes that the program has not read yet. If the socket waits for connections, it is the number
+	// of those that the program has not accepted yet.
+	unread uint64
 	// inode is the number by which /proc/<pid>/fd refers to the socket. It is zero if no process uses the socket any more.
 	inode uint64
 }
@@ -155,14 +158,15 @@ func parseSocket(line string) (s socket, _ error) {
 	if len(fields) < 10 {
 		return s, fmt.Errorf("unexpected line %q", line)
 	}
-	var errs [5]error
+	var errs [6]error
 	s.local, errs[0] = parseSocketAddress(fields[1])
 	s.remote, errs[1] = parseSocketAddress(fields[2])
 	state, err := strconv.ParseUint(fields[3], 16, 8)
 	s.state, errs[2] = uint8(state), err
-	sending, _, _ := strings.Cut(fields[4], ":")
+	sending, receiving, _ := strings.Cut(fields[4], ":")
 	s.unconfirmed, errs[3] = strconv.ParseUint(sending, 16, 32)
-	s.inode, errs[4] = strconv.ParseUint(fields[9], 10, 64)
+	s.unread, errs[4] = strconv.ParseUint(receiving, 16, 32)
+	s.inode, errs[5] = strconv.ParseUint(fields[9], 10, 64)
 	return s, errors.Join(errs[:]...)
 }
 

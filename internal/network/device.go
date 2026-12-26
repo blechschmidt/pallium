@@ -26,7 +26,9 @@ type Device struct {
 	// Persistent says whether the interface exists independently of the program. It then disappears together with its
 	// network namespace.
 	Persistent bool
-	MTU        int
+	// Owner is the ID of a user who can open the interface without further privileges. If it is 0, everybody can do so.
+	Owner int
+	MTU   int
 	// Addresses contains the addresses of the interface. The lengths of the prefixes are those of its networks.
 	Addresses []netip.Prefix
 }
@@ -85,6 +87,9 @@ func (d Device) open() (*os.File, error) {
 	if err == nil && d.Persistent {
 		err = unix.IoctlSetInt(fd, unix.TUNSETPERSIST, 1)
 	}
+	if err == nil && d.Owner != 0 {
+		err = unix.IoctlSetInt(fd, unix.TUNSETOWNER, d.Owner)
+	}
 	if err != nil {
 		file.Close()
 		if errors.Is(err, unix.EBUSY) {
@@ -95,24 +100,38 @@ func (d Device) open() (*os.File, error) {
 	return file, nil
 }
 
+// InUse says whether a program has opened the interface, which must be a TUN or TAP device.
+func (e End) InUse() (bool, error) {
+	inUse := false
+	err := e.withLink(func(_ *netlink.Handle, link netlink.Link) error {
+		inUse = link.Attrs().RawFlags&unix.IFF_LOWER_UP != 0 // The kernel handles this like a cable.
+		return nil
+	})
+	return inUse, err
+}
+
+// Remove removes the interface.
+func (e End) Remove() error {
+	return e.withLink(func(handle *netlink.Handle, link netlink.Link) error {
+		if err := handle.LinkDel(link); err != nil {
+			return fmt.Errorf("cannot remove the network interface %s: %w", e.Name, err)
+		}
+		return nil
+	})
+}
+
 // AddDefaultRoutes makes the gateways responsible for all addresses of their IP versions. There must be only one gateway
 // for each version.
 func (e End) AddDefaultRoutes(gateways ...netip.Addr) error {
-	return e.Space.Do(func() error {
-		return withNetlink(func(handle *netlink.Handle) error {
-			link, err := getLink(handle, e.Name)
-			if err != nil {
-				return err
+	return e.withLink(func(handle *netlink.Handle, link netlink.Link) error {
+		for _, gateway := range gateways {
+			route := &netlink.Route{
+				LinkIndex: link.Attrs().Index, Dst: ipNet(DefaultRoute(VersionOf(gateway))), Gw: gateway.AsSlice(),
 			}
-			for _, gateway := range gateways {
-				route := &netlink.Route{
-					LinkIndex: link.Attrs().Index, Dst: ipNet(DefaultRoute(VersionOf(gateway))), Gw: gateway.AsSlice(),
-				}
-				if err := handle.RouteAdd(route); err != nil {
-					return fmt.Errorf("cannot use %s as the gateway: %w", gateway, err)
-				}
+			if err := handle.RouteAdd(route); err != nil {
+				return fmt.Errorf("cannot use %s as the gateway: %w", gateway, err)
 			}
-			return nil
-		})
+		}
+		return nil
 	})
 }

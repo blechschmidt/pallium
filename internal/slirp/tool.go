@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/blechschmidt/pallium/internal/config"
@@ -222,9 +221,8 @@ func filter(server netip.Addr) network.Filter {
 
 // process is a running external program.
 type process struct {
-	*sysutil.Process
-	tool   *tool
-	output *sysutil.Output
+	*sysutil.Program
+	tool *tool
 }
 
 // startTool starts the program and waits until it is ready.
@@ -235,19 +233,13 @@ func startTool(ctx context.Context, tool *tool, cmd *exec.Cmd, cleanup *sysutil.
 	}
 	defer ready.Close()
 	defer signal.Close()
-	output, stderr, err := sysutil.NewOutput()
+	cmd.ExtraFiles = []*os.File{signal}
+	program, err := sysutil.StartProgram(cmd, tool.name, sysutil.Start, nil)
 	if err != nil {
 		return nil, err
 	}
-	defer stderr.Close()
-	cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = stderr, stderr, []*os.File{signal}
-	started, err := sysutil.Start(cmd)
-	if err != nil {
-		return nil, err
-	}
-	p := &process{started, tool, output}
+	p := &process{program, tool}
 	cleanup.Add(p.stop)
-	stderr.Close()
 	signal.Close() // Otherwise, the end of the program would go unnoticed.
 
 	ctx, cancel := context.WithTimeout(ctx, startTimeout)
@@ -273,28 +265,7 @@ func startTool(ctx context.Context, tool *tool, cmd *exec.Cmd, cleanup *sysutil.
 // stop ends the program as soon as it has passed on what it has received from others, because it has already confirmed the
 // receipt of it.
 func (p *process) stop() error {
-	select {
-	case <-p.Done(): // Its process ID can already belong to another one.
-		return nil
-	default:
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), finishTimeout)
-	defer cancel()
-	if !network.AwaitClosing(ctx, network.Relay{Space: network.Current, PID: p.PID()}, p.tool.acceptsFirst) {
-		slog.Warn("Servers have not received everything that the programs have sent.", "program", p.tool.name)
-		if err := p.WithPID(network.ResetOnExit); err != nil {
-			slog.Debug("servers can mistake the end of the program for the end of its data", "error", err)
-		}
-	}
-	return p.Stop(stopGrace)
-}
-
-// Wait waits until the program has ended, and returns the reason. It never returns nil.
-func (p *process) Wait() error {
-	reason := "without an error"
-	if err := p.Process.Wait(); err != nil {
-		reason = err.Error()
-	}
-	text := []string{fmt.Sprintf("%s has ended: %s", p.tool.name, reason), p.output.AfterEnd()}
-	return errors.New(strings.Join(slices.DeleteFunc(text, func(s string) bool { return s == "" }), "\n"))
+	return network.StopRelay(p.Program, finishTimeout, stopGrace, func(ctx context.Context) bool {
+		return network.AwaitClosing(ctx, network.Relay{Space: network.Current, PID: p.PID()}, p.tool.acceptsFirst)
+	})
 }

@@ -165,28 +165,35 @@ func (l Link) addresses(ofEnd func(netip.Prefix) netip.Addr) []netip.Prefix {
 	return addresses
 }
 
-// configure assigns the addresses to the interface and activates it.
-func (e End) configure(addresses []netip.Prefix) error {
+// withLink calls a function with the interface and a handle for its network namespace.
+func (e End) withLink(f func(*netlink.Handle, netlink.Link) error) error {
 	return e.Space.Do(func() error {
 		return withNetlink(func(handle *netlink.Handle) error {
 			link, err := getLink(handle, e.Name)
 			if err != nil {
 				return err
 			}
-			if err := configureIPv6(e.Name, len(filterVersion(addresses, IPv6)) > 0); err != nil {
-				return err
-			}
-			for _, address := range addresses {
-				own := &netlink.Addr{IPNet: ipNet(address)}
-				if address.Addr().Is6() {
-					own.Flags = unix.IFA_F_NODAD
-				}
-				if err := handle.AddrAdd(link, own); err != nil {
-					return fmt.Errorf("cannot assign the address %s to the interface %s: %w", own.IPNet, e.Name, err)
-				}
-			}
-			return setUp(handle, link)
+			return f(handle, link)
 		})
+	})
+}
+
+// configure assigns the addresses to the interface and activates it.
+func (e End) configure(addresses []netip.Prefix) error {
+	return e.withLink(func(handle *netlink.Handle, link netlink.Link) error {
+		if err := configureIPv6(e.Name, len(filterVersion(addresses, IPv6)) > 0); err != nil {
+			return err
+		}
+		for _, address := range addresses {
+			own := &netlink.Addr{IPNet: ipNet(address)}
+			if address.Addr().Is6() {
+				own.Flags = unix.IFA_F_NODAD
+			}
+			if err := handle.AddrAdd(link, own); err != nil {
+				return fmt.Errorf("cannot assign the address %s to the interface %s: %w", own.IPNet, e.Name, err)
+			}
+		}
+		return setUp(handle, link)
 	})
 }
 

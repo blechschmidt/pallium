@@ -189,7 +189,7 @@ func TestStartTool(t *testing.T) {
 	for name, test := range map[string]struct{ script, want string }{
 		"failure":       {"echo reason >&2; echo output; exit 3", "test has ended: exit status 3\nreason\noutput"},
 		"no output":     {"exit 4", "test has ended: exit status 4"},
-		"early success": {"echo output; exit 0", "test has ended: without an error\noutput"},
+		"early success": {"echo output; exit 0", "test has ended without an error\noutput"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, _, err := start(t, t.Context(), test.script); err == nil || err.Error() != test.want {

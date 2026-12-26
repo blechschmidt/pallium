@@ -25,21 +25,21 @@ func TestParseSockets(t *testing.T) {
 		{"IPv4", `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 16528 1 0000000000000000 100 0 0 10 0
    1: 0100090A:0016 0200090A:ACA6 04 000A9B01:00000010 00:00000000 00000000     0        0 16529 2 0000000000000000 20 0 0 10 -1
-`, "0.0.0.0:22 0.0.0.0:0 10 0 16528, 10.9.0.1:22 10.9.0.2:44198 4 695041 16529"},
+`, "0.0.0.0:22 0.0.0.0:0 10 0 0 16528, 10.9.0.1:22 10.9.0.2:44198 4 695041 16 16529"},
 		{"IPv6", `  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 00000000000000000000000000000000:0050 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1
    1: 0000000000000000FFFF00000100090A:0050 0000000000000000FFFF00000200090A:0400 01 00000000:00000000 00:00000000 00000000     0        0 2
    2: B80D0120000000000000000001000000:0050 B80D0120000000000000000002000000:FFFF 01 00000000:00000000 00:00000000 00000000     0        0 3
-`, "[::]:80 [::]:0 10 0 1, 10.9.0.1:80 10.9.0.2:1024 1 0 2, [2001:db8::1]:80 [2001:db8::2]:65535 1 0 3"},
+`, "[::]:80 [::]:0 10 0 0 1, 10.9.0.1:80 10.9.0.2:1024 1 0 0 2, [2001:db8::1]:80 [2001:db8::2]:65535 1 0 0 3"},
 		{"listed twice", `titles
  0: 0100090A:0016 0200090A:ACA6 01 00000100:00000000 0 0 0 0 5
  1: 0100090A:0016 0200090A:ACA7 01 00000001:00000000 0 0 0 0 6
- 2: 0100090A:0016 0200090A:ACA6 04 00000002:00000000 0 0 0 0 5
-`, "10.9.0.1:22 10.9.0.2:44198 4 2 5, 10.9.0.1:22 10.9.0.2:44199 1 1 6"},
+ 2: 0100090A:0016 0200090A:ACA6 04 00000002:00000003 0 0 0 0 5
+`, "10.9.0.1:22 10.9.0.2:44198 4 2 3 5, 10.9.0.1:22 10.9.0.2:44199 1 1 0 6"},
 		{"several programs", `titles
  0: 00000000:0016 00000000:0000 0A 0:0 0 0 0 0 5
  1: 00000000:0016 00000000:0000 0A 0:0 0 0 0 0 6
-`, "0.0.0.0:22 0.0.0.0:0 10 0 5, 0.0.0.0:22 0.0.0.0:0 10 0 6"},
+`, "0.0.0.0:22 0.0.0.0:0 10 0 0 5, 0.0.0.0:22 0.0.0.0:0 10 0 0 6"},
 		{"no sockets", "titles\n", ""},
 		{"empty", "", ""},
 		{"incomplete line", "titles\n 0: 00000000:0016 00000000:0000 0A\n", `unexpected line " 0: 00000000:0016 00000000:0000 0A"`},
@@ -50,14 +50,15 @@ func TestParseSockets(t *testing.T) {
 		},
 		{"unknown length", "titles\n 0: 0000000000:0016 00000000:0000 0A 0:0 0 0 0 0 0\n", `invalid address "0000000000:0016"`},
 		{"no state", "titles\n 0: 00000000:0016 00000000:0000 x 0:0 0 0 0 0 0\n", `strconv.ParseUint: parsing "x": invalid syntax`},
-		{"no queue", "titles\n 0: 00000000:0016 00000000:0000 0A x 0 0 0 0 0\n", `strconv.ParseUint: parsing "x": invalid syntax`},
+		{"no queue for sending", "titles\n 0: 00000000:0016 00000000:0000 0A x:0 0 0 0 0 0\n", `strconv.ParseUint: parsing "x": invalid syntax`},
+		{"no queue for receiving", "titles\n 0: 00000000:0016 00000000:0000 0A 0 0 0 0 0 0\n", `strconv.ParseUint: parsing "": invalid syntax`},
 		{"no inode", "titles\n 0: 00000000:0016 00000000:0000 0A 0:0 0 0 0 0 x\n", `strconv.ParseUint: parsing "x": invalid syntax`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			sockets, err := parseSockets(strings.NewReader(test.table))
 			var texts []string
 			for _, s := range sockets {
-				texts = append(texts, fmt.Sprint(s.local, " ", s.remote, " ", s.state, s.unconfirmed, s.inode))
+				texts = append(texts, fmt.Sprint(s.local, " ", s.remote, " ", s.state, s.unconfirmed, s.unread, s.inode))
 			}
 			got := strings.Join(texts, ", ")
 			if err != nil {
@@ -97,7 +98,8 @@ func TestListSockets(t *testing.T) {
 		}
 		from := client.LocalAddr().(*net.TCPAddr).AddrPort()
 		for _, want := range []socket{
-			{local: own, remote: netip.AddrPortFrom(unspecified(own.Addr()), 0), state: unix.BPF_TCP_LISTEN},
+			// The program has not accepted the connection yet.
+			{local: own, remote: netip.AddrPortFrom(unspecified(own.Addr()), 0), state: unix.BPF_TCP_LISTEN, unread: 1},
 			{local: target, remote: from, state: unix.BPF_TCP_ESTABLISHED},
 			{local: from, remote: target, state: unix.BPF_TCP_ESTABLISHED},
 		} {
