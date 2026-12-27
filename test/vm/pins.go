@@ -13,7 +13,7 @@ var baseImage = download{
 }
 
 // tools are the programs that Ubuntu does not contain. The checksums of tun2socks, gVisor and Firefox are those that the
-// projects publish. slirpnetstack does not publish any, so this is the checksum of the file at the time when it was added.
+// projects publish. The others do not publish any, so these are the checksums of the files at the time when they were added.
 var tools = []tool{
 	{
 		download: download{
@@ -53,6 +53,22 @@ var tools = []tool{
 			SHA256: "59d3245692ab4522bac50a8fe06d55e5783f95fe0bae9416bc93b113d3d8bc99",
 		},
 		archive: "firefox.tar.xz",
+	},
+	{
+		// The same applies to Chromium. This is a build of the project itself.
+		download: download{
+			URL:    "https://commondatastorage.googleapis.com/chromium-browser-snapshots/Linux_x64/1739867/chrome-linux.zip",
+			SHA256: "e3dc14d0c796c4cff0a2e67e1d2d384a5228ab7e6adb4d4822d813772e4b8b4b",
+		},
+		archive: "chromium.zip",
+	},
+	{
+		// One of the documented examples is a sandbox for this program.
+		download: download{
+			URL:    "https://cdn.zoom.us/prod/7.3.0.7663/zoom_amd64.deb",
+			SHA256: "67ce3b2df8f4476793a89fce8a56b7810f98f4c57ef2946e23e43cd9602a7134",
+		},
+		archive: "zoom.deb",
 	},
 }
 

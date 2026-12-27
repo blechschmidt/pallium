@@ -1,4 +1,5 @@
 # Programs that must exist in the golden image. Provisioning fails if one is missing.
+chromium
 conntrack
 curl
 danted
@@ -36,6 +37,9 @@ sshd
 strace
 tcpdump
 tor
+transmission-cli
+transmission-create
+transmission-gtk
 tshark
 tun2socks
 wg
@@ -46,3 +50,4 @@ xpra
 xterm
 xwininfo
 Xvfb
+zoom

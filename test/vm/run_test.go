@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,14 +62,18 @@ func TestShardsCoverAllTests(t *testing.T) {
 
 func TestLoadShardsErrors(t *testing.T) {
 	for name, content := range map[string]string{
-		"no shards":                     `[]`,
-		"unknown field":                 `[{"name": "a", "tests": "x", "sudo": true}]`,
-		"invalid name":                  `[{"name": "../a", "tests": "x"}]`,
-		"no tests":                      `[{"name": "a"}]`,
-		"invalid regular expression":    `[{"name": "a", "tests": "("}]`,
-		"unknown user":                  `[{"name": "a", "tests": "x", "user": "nobody"}]`,
-		"reboot timer without root":     `[{"name": "a", "tests": "x", "user": "tester", "reboot_timer": true}]`,
-		"two shards with the same name": `[{"name": "a", "tests": "x"}, {"name": "a", "tests": "y"}]`,
+		"no shards":                               `[]`,
+		"unknown field":                           `[{"name": "a", "group": "g", "tests": "x", "sudo": true}]`,
+		"invalid name":                            `[{"name": "../a", "group": "g", "tests": "x"}]`,
+		"no tests":                                `[{"name": "a", "group": "g"}]`,
+		"invalid regular expression":              `[{"name": "a", "group": "g", "tests": "("}]`,
+		"unknown user":                            `[{"name": "a", "group": "g", "tests": "x", "user": "nobody"}]`,
+		"reboot timer without root":               `[{"name": "a", "group": "g", "tests": "x", "user": "tester", "reboot_timer": true}]`,
+		"two shards with the same name":           `[{"name": "a", "group": "g", "tests": "x"}, {"name": "a", "group": "g", "tests": "y"}]`,
+		"no group":                                `[{"name": "a", "tests": "x"}]`,
+		"invalid group":                           `[{"name": "a", "group": "A B", "tests": "x"}]`,
+		"a shard and a group with the same name":  `[{"name": "a", "group": "g", "tests": "x"}, {"name": "g", "group": "h", "tests": "y"}]`,
+		"a shard with the same name as its group": `[{"name": "a", "group": "a", "tests": "x"}]`,
 	} {
 		path := filepath.Join(t.TempDir(), "shards.json")
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -81,7 +86,7 @@ func TestLoadShardsErrors(t *testing.T) {
 }
 
 func TestSelectShards(t *testing.T) {
-	all := []Shard{{Name: "a"}, {Name: "b"}, {Name: "c"}}
+	all := []Shard{{Name: "a", Group: "x"}, {Name: "b", Group: "y"}, {Name: "c", Group: "x"}, {Name: "d", Group: "z"}}
 	names := func(shards []Shard) (s string) {
 		for _, shard := range shards {
 			s += shard.Name
@@ -91,16 +96,19 @@ func TestSelectShards(t *testing.T) {
 	for _, test := range []struct {
 		names []string
 		want  string
-	}{{nil, "abc"}, {[]string{"c", "a"}, "ac"}} {
+	}{{nil, "abcd"}, {[]string{"c", "a"}, "ac"}, {[]string{"x"}, "ac"}, {[]string{"z", "a", "x"}, "acd"}} {
 		if got, err := SelectShards(all, test.names); err != nil || names(got) != test.want {
 			t.Errorf("SelectShards(%v) = %v, %v, want %s", test.names, got, err, test.want)
 		}
 	}
-	if _, err := SelectShards(all, []string{"a", "x"}); err == nil {
-		t.Error("no error for an unknown shard")
+	if _, err := SelectShards(all, []string{"a", "unknown"}); err == nil {
+		t.Error("no error for an unknown name")
 	}
-	if names(all) != "abc" {
+	if names(all) != "abcd" {
 		t.Errorf("the original list was changed: %v", all)
+	}
+	if got := Groups(all); !slices.Equal(got, []string{"x", "y", "z"}) {
+		t.Errorf("Groups = %q", got)
 	}
 }
 

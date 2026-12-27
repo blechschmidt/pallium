@@ -35,11 +35,13 @@ var payloadPrograms = []struct {
 	{"with-reboot-timer", []string{"build", "./test/vm/cmd/with-reboot-timer"}},
 	{"lab", []string{"build", "./test/services/cmd/lab"}},
 	{"firefox_wrapper", []string{"build", "./extra/tor-browser/firefox_wrapper"}},
+	{"example-tor", []string{"build", "./examples/tor"}},
 	{"integration.test", []string{"test", "-c", "./test/integration"}},
 }
 
-// payloadFiles are the parts of the repository that are copied, if they exist.
-var payloadFiles = []string{"extra", "test/integration/testdata"}
+// payloadFiles are the files and directories of the repository that are copied, if they exist. The tests take the profiles
+// of the examples from the documentation.
+var payloadFiles = []string{"README.md", "doc", "extra", "test/integration/testdata"}
 
 // buildPayload compiles the programs and collects all files in a new directory. repository is the root directory of the
 // module.
@@ -72,15 +74,32 @@ func (h *Harness) buildPayload(ctx context.Context, repository, dir string) erro
 		return err
 	}
 	for _, name := range payloadFiles {
-		source := filepath.Join(repository, name)
-		if _, err := os.Stat(source); errors.Is(err, fs.ErrNotExist) {
+		source, target := filepath.Join(repository, name), filepath.Join(dir, "src", name)
+		info, err := os.Stat(source)
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if err := os.CopyFS(filepath.Join(dir, "src", name), os.DirFS(source)); err != nil {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			err = os.CopyFS(target, os.DirFS(source))
+		} else {
+			err = copyFile(source, target)
+		}
+		if err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func copyFile(source, target string) error {
+	content, err := os.ReadFile(source)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(target, content, 0o644)
 }
 
 // installPayload copies the payload into the guest.

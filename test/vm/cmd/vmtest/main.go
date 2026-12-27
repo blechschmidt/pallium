@@ -22,8 +22,9 @@ import (
 const usage = `Usage: vmtest <command> [options]
 
 Commands:
-  run [options] [<shard>...]  Run the integration tests, each shard in its own virtual machine
-  list                        List the shards
+  run [options] [<name>...]   Run the integration tests, each shard in its own virtual machine.
+                              The names are those of shards or of groups of shards.
+  list [options]              List the shards
   shell [options]             Start a virtual machine and open a shell in it
   image                       Create the disk image, if necessary, and print its directory
   key                         Print the key of the disk image, which changes with its content
@@ -152,10 +153,10 @@ func runCommand(ctx context.Context, flags *flag.FlagSet, args []string) error {
 func report(results []vm.Result) error {
 	failed, incomplete := false, false
 	table := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(table, "\nSHARD\tRESULT\tTIME\tPASSED\tFAILED\tSKIPPED\tLOGS")
+	fmt.Fprintln(table, "\nGROUP\tSHARD\tRESULT\tTIME\tPASSED\tFAILED\tSKIPPED\tLOGS")
 	for _, r := range results {
 		duration := time.Duration(r.Seconds * float64(time.Second)).Round(time.Second)
-		fmt.Fprintf(table, "%s\t%s\t%v\t%d\t%d\t%d\t%s\n", r.Shard, r.Status, duration, r.Passed, r.Failed, r.Skipped, r.Dir)
+		fmt.Fprintf(table, "%s\t%s\t%s\t%v\t%d\t%d\t%d\t%s\n", r.Group, r.Shard, r.Status, duration, r.Passed, r.Failed, r.Skipped, r.Dir)
 		switch r.Status {
 		case vm.Passed:
 		case vm.Broken:
@@ -178,6 +179,7 @@ func report(results []vm.Result) error {
 }
 
 func listCommand(_ context.Context, flags *flag.FlagSet, args []string) error {
+	groups := flags.Bool("groups", false, "list the names of the groups instead of the shards")
 	asJSON := flags.Bool("json", false, "print the names as a JSON array, for example for the matrix of a CI workflow")
 	if err := parse(flags, args); err != nil {
 		return err
@@ -190,17 +192,24 @@ func listCommand(_ context.Context, flags *flag.FlagSet, args []string) error {
 	if err != nil {
 		return err
 	}
-	if *asJSON {
-		names := make([]string, len(shards))
-		for i, s := range shards {
-			names[i] = s.Name
+	names := vm.Groups(shards)
+	if !*groups {
+		names = nil
+		for _, s := range shards {
+			names = append(names, s.Name)
 		}
+	}
+	switch {
+	case *asJSON:
 		return json.NewEncoder(os.Stdout).Encode(names)
+	case *groups:
+		fmt.Println(strings.Join(names, "\n"))
+		return nil
 	}
 	table := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(table, "SHARD\tUSER\tREBOOT TIMER\tTESTS\tDESCRIPTION")
+	fmt.Fprintln(table, "GROUP\tSHARD\tUSER\tREBOOT TIMER\tTESTS\tDESCRIPTION")
 	for _, s := range shards {
-		fmt.Fprintf(table, "%s\t%s\t%v\t%s\t%s\n", s.Name, s.User, s.RebootTimer, s.Tests, s.Description)
+		fmt.Fprintf(table, "%s\t%s\t%s\t%v\t%s\t%s\n", s.Group, s.Name, s.User, s.RebootTimer, s.Tests, s.Description)
 	}
 	return table.Flush()
 }

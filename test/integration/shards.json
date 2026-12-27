@@ -1,238 +1,193 @@
 [
   {
-    "name": "environment-root",
-    "description": "Namespaces, TUN devices and external programs, as root",
-    "tests": "^TestEnvironment$",
-    "user": "root"
-  },
-  {
-    "name": "environment-user",
-    "description": "Namespaces, TUN devices and external programs, without root privileges",
-    "tests": "^TestEnvironment$",
-    "user": "tester"
-  },
-  {
     "name": "cli-root",
-    "description": "Commands and options of pallium, and its Go package, as root",
-    "tests": "^(TestSetuid|TestInternalCommands|TestInformation|TestRun|TestShell|TestExec|TestCompletion|TestAPI)$",
+    "group": "cli-sandbox",
+    "description": "Virtual machine, commands and options of pallium, its sessions and its Go package, as root",
+    "tests": "^(TestEnvironment|TestSetuid|TestInternalCommands|TestInformation|TestRun|TestShell|TestExec|TestCompletion|TestAPI|TestSessions|TestStop|TestCopy|TestMove)$",
     "user": "root"
   },
   {
     "name": "cli-user",
-    "description": "Commands and options of pallium, and its Go package, without root privileges",
-    "tests": "^(TestInternalCommands|TestInformation|TestRun|TestShell|TestExec|TestCompletion|TestAPI)$",
-    "user": "tester"
-  },
-  {
-    "name": "sessions-root",
-    "description": "Several sessions of a profile, their end, and access to their files, as root",
-    "tests": "^(TestSessions|TestStop|TestCopy|TestMove)$",
-    "user": "root"
-  },
-  {
-    "name": "sessions-user",
-    "description": "Several sessions of a profile, their end, and access to their files, without root privileges",
-    "tests": "^(TestSessions|TestStop|TestCopy|TestMove)$",
+    "group": "cli-sandbox",
+    "description": "The same without root privileges",
+    "tests": "^(TestEnvironment|TestInternalCommands|TestInformation|TestRun|TestShell|TestExec|TestCompletion|TestAPI|TestSessions|TestStop|TestCopy|TestMove)$",
     "user": "tester"
   },
   {
     "name": "sandbox-root",
-    "description": "Virtual users, rules for the file system and other users, as root",
-    "tests": "^(TestDefaultIsolation|TestVirtualUser|TestPaths|TestExcludedFiles|TestUserNamespaceFilter|TestKeyrings|TestRealUser)$",
+    "group": "cli-sandbox",
+    "description": "Virtual users, rules for the file system, other users, namespaces, terminals, and what remains of a session, as root",
+    "tests": "^(TestDefaultIsolation|TestVirtualUser|TestPaths|TestExcludedFiles|TestUserNamespaceFilter|TestKeyrings|TestRealUser|TestNamespaces|TestNetworkAccess|TestMounts|TestRootMount|TestResolvConfOverlay|TestCreateCancelled|TestPrivileged|TestPrograms|TestJoin|TestTerminal|TestSignals|TestSnapshot|TestCleanup|TestSupervisorCleanup)$",
     "user": "root"
   },
   {
     "name": "sandbox-user",
+    "group": "cli-sandbox",
     "description": "The same without root privileges, and ways out of the sandbox",
-    "tests": "^(TestDefaultIsolation|TestVirtualUser|TestPaths|TestExcludedFiles|TestUserNamespaceFilter|TestKeyrings|TestRealUser)$",
+    "tests": "^(TestDefaultIsolation|TestVirtualUser|TestPaths|TestExcludedFiles|TestUserNamespaceFilter|TestKeyrings|TestRealUser|TestNamespaces|TestNetworkAccess|TestMounts|TestRootMount|TestResolvConfOverlay|TestCreateCancelled|TestUnprivileged|TestPrograms|TestJoin|TestTerminal|TestSignals|TestExecutable|TestRestrictions|TestSnapshot|TestCleanup|TestSupervisorCleanup)$",
     "user": "tester"
   },
   {
     "name": "gvisor-root",
+    "group": "cli-sandbox",
     "description": "Programs on gVisor: files, terminals, identity, isolation, sockets and failures, as root",
     "tests": "^(TestGVisor|TestGVisorSandbox|TestGVisorUser|TestGVisorFailure|TestGuestNamespace)$",
     "user": "root"
   },
   {
     "name": "gvisor-user",
+    "group": "cli-sandbox",
     "description": "The same without root privileges",
     "tests": "^(TestGVisor|TestGVisorSandbox|TestGVisorFailure|TestGuestNamespace)$",
     "user": "tester"
   },
   {
-    "name": "gvisor-network",
-    "description": "Tunnels, DNS and port forwarding for programs on gVisor, for root and other users",
-    "tests": "^TestGVisorNetwork$",
-    "user": "root"
-  },
-  {
-    "name": "gui-root",
-    "description": "Programs with windows: nested X server, browser, direct access and errors, called with sudo",
-    "tests": "^TestGUI$",
-    "user": "root"
-  },
-  {
-    "name": "gui-user",
-    "description": "The same without root privileges",
-    "tests": "^TestGUI$",
-    "user": "tester"
-  },
-  {
-    "name": "audio-root",
-    "description": "Programs with sound, and the wrapper for Firefox, called with sudo",
-    "tests": "^(TestAnalysis|TestAudio|TestFirefoxWrapper)$",
-    "user": "root"
-  },
-  {
-    "name": "audio-user",
-    "description": "The same without root privileges",
-    "tests": "^(TestAnalysis|TestAudio|TestFirefoxWrapper)$",
-    "user": "tester"
-  },
-  {
-    "name": "namespaces-root",
-    "description": "Namespaces, mounts, programs, terminals and joining sessions, as root",
-    "tests": "^(TestNamespaces|TestNetworkAccess|TestMounts|TestRootMount|TestResolvConfOverlay|TestCreateCancelled|TestPrivileged|TestPrograms|TestJoin|TestTerminal|TestSignals)$",
-    "user": "root"
-  },
-  {
-    "name": "namespaces-user",
-    "description": "The same without root privileges, and restrictions of user namespaces",
-    "tests": "^(TestNamespaces|TestNetworkAccess|TestMounts|TestRootMount|TestResolvConfOverlay|TestCreateCancelled|TestUnprivileged|TestPrograms|TestJoin|TestTerminal|TestSignals|TestExecutable|TestRestrictions)$",
-    "user": "tester"
-  },
-  {
-    "name": "cleanup-root",
-    "description": "What remains after the end of a session, as root",
-    "tests": "^(TestSnapshot|TestCleanup|TestSupervisorCleanup)$",
-    "user": "root"
-  },
-  {
-    "name": "cleanup-user",
-    "description": "What remains after the end of a session, without root privileges",
-    "tests": "^(TestSnapshot|TestCleanup|TestSupervisorCleanup)$",
-    "user": "tester"
-  },
-  {
-    "name": "network-root",
-    "description": "Firewall rules, links between namespaces, packet captures, DHCP, port forwarding, and what a session changes on the host, as root",
-    "tests": "^(TestNftRules|TestCapture|TestConnect|TestKeepRoutes|TestHasDefaultRoute|TestDHCP|TestNetworkSetup|TestHostConfigurations|TestPortForwarding)$",
-    "user": "root"
-  },
-  {
-    "name": "network-user",
-    "description": "Firewall rules, links between namespaces, packet captures and port forwarding, without root privileges",
-    "tests": "^(TestNftRules|TestCapture|TestConnect|TestKeepRoutes|TestHasDefaultRoute|TestPortForwarding)$",
-    "user": "tester"
-  },
-  {
-    "name": "profiles-network",
-    "description": "Networks of profiles: no chain, dummy hops, DNS, routes, bridge, packet captures, examples, and everything without other programs, for root and other users",
-    "tests": "^(TestNoChain|TestChain|TestEtc|TestRoutes|TestProfileBridge|TestDebugCapture|TestWithoutPrograms|TestExamples|TestSessionEnd|TestSilentClients)$",
-    "user": "root"
-  },
-  {
-    "name": "slirp",
-    "description": "Network stacks in user space, and services that only the host can use, for root and other users",
-    "tests": "^(TestSlirp|TestHostLoopback)$",
-    "user": "root"
-  },
-  {
     "name": "proxies",
+    "group": "proxies-tor",
     "description": "Hops with a SOCKS or HTTP proxy, DNS servers of hops, and what happens if a hop fails, for root and other users",
-    "tests": "^(TestSOCKS|TestHTTPProxy|TestDNS|TestKillSwitch)$",
+    "tests": "^(TestLabProxies|TestSOCKS|TestHTTPProxy|TestDNS|TestKillSwitch)$",
     "user": "root"
   },
   {
     "name": "ssh",
+    "group": "proxies-tor",
     "description": "Hops with an SSH server, and their questions in the terminal, for root and other users",
     "tests": "^TestSSH$",
     "user": "root"
   },
   {
     "name": "tor",
+    "group": "proxies-tor",
     "description": "Hops with the Tor network, for root and other users",
-    "tests": "^TestTor$",
+    "tests": "^(TestLabTor|TestTor)$",
     "user": "root"
   },
   {
     "name": "openvpn-root",
+    "group": "vpns",
     "description": "Hops with OpenVPN, as root",
     "tests": "^TestOpenVPN$/^root$",
     "user": "root"
   },
   {
     "name": "openvpn-user",
+    "group": "vpns",
     "description": "Hops with OpenVPN, without root privileges",
     "tests": "^TestOpenVPN$/^tester$",
     "user": "root"
   },
   {
     "name": "wireguard",
+    "group": "vpns",
     "description": "Hops with WireGuard, for root and other users",
     "tests": "^TestWireGuard$",
     "user": "root"
   },
   {
     "name": "script-root",
+    "group": "vpns",
     "description": "Hops with a script, among them the one for openconnect, as root",
     "tests": "^TestScriptHop$/^root$",
     "user": "root"
   },
   {
     "name": "script-user",
+    "group": "vpns",
     "description": "Hops with a script, without root privileges",
     "tests": "^TestScriptHop$/^tester$",
     "user": "root"
   },
   {
     "name": "ppp",
-    "description": "Hops with a PPPoE connection, which require root privileges",
-    "tests": "^TestPPP$",
+    "group": "vpns",
+    "description": "Hops with a PPPoE connection, which require root privileges, and all VPN servers of the lab",
+    "tests": "^(TestPPP|TestLabVPNs)$",
     "user": "root"
   },
   {
     "name": "bridge",
-    "description": "Bridge, policy routing and DHCP. Some tests route all traffic of the virtual machine",
-    "tests": "^TestBridge$",
+    "group": "bridge-routing",
+    "description": "Bridge, policy routing and DHCP. Some tests route all traffic of the virtual machine or interrupt its network",
+    "tests": "^(TestBridge|TestInterruptedNetwork)$",
     "user": "root",
     "reboot_timer": true
   },
   {
-    "name": "lab-base",
-    "description": "Service lab: network, packet captures, logs and the program lab",
-    "tests": "^(TestLabNetwork|TestLabCapture|TestLabFailure|TestLabCommand)$",
-    "user": "root"
-  },
-  {
-    "name": "lab-proxies",
-    "description": "Service lab: SOCKS5, HTTP proxy and SSH, each on its own",
-    "tests": "^TestLabProxies$",
-    "user": "root"
-  },
-  {
-    "name": "lab-vpns",
-    "description": "Service lab: OpenVPN, WireGuard, OpenConnect and PPPoE, each on its own",
-    "tests": "^TestLabVPNs$",
-    "user": "root"
-  },
-  {
-    "name": "lab-tor",
-    "description": "Service lab: private Tor network",
-    "tests": "^TestLabTor$",
-    "user": "root"
-  },
-  {
-    "name": "lab-complete",
-    "description": "Service lab: all services at the same time, started twice",
-    "tests": "^TestCompleteLab$",
-    "user": "root"
-  },
-  {
-    "name": "reboot-timer",
-    "description": "Interruption of the network under the reboot timer",
-    "tests": "^TestInterruptedNetwork$",
+    "name": "routing",
+    "group": "bridge-routing",
+    "description": "All traffic of the virtual machine or of a lab client through a session, virtual machines at the bridge, and pallium without any other program",
+    "tests": "^(TestProfileBridge|TestWithoutPrograms)$",
     "user": "root",
     "reboot_timer": true
+  },
+  {
+    "name": "network-root",
+    "group": "bridge-routing",
+    "description": "Firewall rules, links between namespaces, packet captures, DHCP, port forwarding, and what a session changes on the host, as root",
+    "tests": "^(TestNftRules|TestCapture|TestConnect|TestKeepRoutes|TestHasDefaultRoute|TestDHCP|TestNetworkSetup|TestHostConfigurations|TestPortForwarding)$",
+    "user": "root"
+  },
+  {
+    "name": "network-user",
+    "group": "bridge-routing",
+    "description": "Firewall rules, links between namespaces, packet captures and port forwarding, without root privileges",
+    "tests": "^(TestNftRules|TestCapture|TestConnect|TestKeepRoutes|TestHasDefaultRoute|TestPortForwarding)$",
+    "user": "tester"
+  },
+  {
+    "name": "profiles-network",
+    "group": "bridge-routing",
+    "description": "Networks of profiles: no chain, dummy hops, DNS, routes, packet captures and examples, for root and other users",
+    "tests": "^(TestNoChain|TestChain|TestEtc|TestRoutes|TestDebugCapture|TestExamples|TestSessionEnd|TestSilentClients)$",
+    "user": "root"
+  },
+  {
+    "name": "slirp",
+    "group": "bridge-routing",
+    "description": "Network stacks in user space, and services that only the host can use, for root and other users",
+    "tests": "^(TestSlirp|TestHostLoopback)$",
+    "user": "root"
+  },
+  {
+    "name": "gvisor-network",
+    "group": "bridge-routing",
+    "description": "Tunnels, DNS and port forwarding for programs on gVisor, for root and other users",
+    "tests": "^TestGVisorNetwork$",
+    "user": "root"
+  },
+  {
+    "name": "lab",
+    "group": "bridge-routing",
+    "description": "Service lab: network, packet captures, logs, the program lab, and all services at the same time",
+    "tests": "^(TestLabNetwork|TestLabCapture|TestLabFailure|TestLabCommand|TestCompleteLab)$",
+    "user": "root"
+  },
+  {
+    "name": "gui-root",
+    "group": "gui-audio",
+    "description": "Programs with windows: nested X server, browser, direct access and errors, called with sudo",
+    "tests": "^TestGUI$",
+    "user": "root"
+  },
+  {
+    "name": "gui-user",
+    "group": "gui-audio",
+    "description": "The same without root privileges",
+    "tests": "^TestGUI$",
+    "user": "tester"
+  },
+  {
+    "name": "audio-root",
+    "group": "gui-audio",
+    "description": "Programs with sound, and the wrapper for Firefox, called with sudo",
+    "tests": "^(TestAnalysis|TestAudio|TestFirefoxWrapper)$",
+    "user": "root"
+  },
+  {
+    "name": "audio-user",
+    "group": "gui-audio",
+    "description": "The same without root privileges",
+    "tests": "^(TestAnalysis|TestAudio|TestFirefoxWrapper)$",
+    "user": "tester"
   }
 ]

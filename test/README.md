@@ -21,17 +21,28 @@ they were skipped.
 
 ```sh
 go run ./test/vm/cmd/vmtest run                                # all tests
-go run ./test/vm/cmd/vmtest run environment-root reboot-timer  # only these groups of tests (shards)
+go run ./test/vm/cmd/vmtest run vpns tor                       # only these parts of the suite (groups or single shards)
 go run ./test/vm/cmd/vmtest run -run 'TestEnvironment/tun'     # only the tests that match a regular expression
 go run ./test/vm/cmd/vmtest list                               # list the shards
 go run ./test/vm/cmd/vmtest shell                              # open a shell in a virtual machine
 ```
 
-You need Linux on x86-64, Go, 4 GiB of free memory and 6 GB of disk space, but no root privileges. QEMU is used if it is
+You need Linux on x86-64, Go, 4 GiB of free memory and 8 GB of disk space, but no root privileges. QEMU is used if it is
 installed. Otherwise, it is downloaded from the package archive of the system, if that is Ubuntu or Debian.
 
-The first run also creates the [disk image](#updating-the-disk-image) of the virtual machines. This takes 10 to 15
-minutes without hardware virtualization.
+The first run also creates the [disk image](#updating-the-disk-image) of the virtual machines. It downloads 2 GB and
+takes about 20 minutes without hardware virtualization.
+
+The suite consists of shards, which run at the same time in separate virtual machines if the system has enough free
+resources. They belong to these groups, whose names `vmtest run` accepts as well:
+
+| Group | Content |
+|---|---|
+| `cli-sandbox` | Commands and options, sessions, sandbox, virtual users, gVisor, and the Go package |
+| `proxies-tor` | Hops with a SOCKS or HTTP proxy, SSH or Tor, DNS, leaks, and what happens if a hop fails |
+| `vpns` | Hops with OpenVPN, WireGuard, PPPoE or a script such as that for OpenConnect |
+| `bridge-routing` | Bridge, DHCP, virtual machines, all traffic of a system, port forwarding, and the service lab |
+| `gui-audio` | Programs with windows and sound, among them the examples with browsers, Zoom and Transmission |
 
 The exit status is 0 if all tests have passed, 1 if tests have failed, and 2 if they could not be run. (`go run` turns 2
 into 1.) The summary at the end shows a directory with logs for each shard:
@@ -67,8 +78,9 @@ These environment variables change the defaults:
 ## Adding tests
 
 The tests are in the package [`test/integration`](integration). They are compiled on the host and copied into the
-virtual machine, together with `extra` and `test/integration/testdata`. The programs `pallium`, `firefox_wrapper`,
-`with-reboot-timer` and [`lab`](#the-service-lab) are in the `PATH`. Other files of the repository are not available.
+virtual machine, together with `extra`, `test/integration/testdata` and the documentation. The programs `pallium`,
+`firefox_wrapper`, `with-reboot-timer`, [`lab`](#the-service-lab) and `example-tor`, which is the program in
+[`examples/tor`](../examples/tor), are in the `PATH`. Other files of the repository are not available.
 
 [`shards.json`](integration/shards.json) assigns each test to at least one shard. Each shard gets its own virtual
 machine, in which its tests run one after another. `go test ./test/vm` reports tests that do not belong to any shard.
@@ -76,6 +88,7 @@ machine, in which its tests run one after another. `go test ./test/vm` reports t
 | Field | Meaning |
 |---|---|
 | `name`, `description` | |
+| `group` | The part of the suite to which the shard belongs, see [above](#running-the-tests) |
 | `tests` | Regular expression that selects the tests, as in `go test -run` |
 | `user` | `root` or `tester`, an unprivileged user who can use `sudo` without a password |
 | `reboot_timer` | Whether the tests run under the [reboot timer](#the-reboot-timer) |
@@ -92,6 +105,11 @@ Please follow these rules:
 - Test what a session changes on the host with `thisMachine` as well, not only with a host in a namespace. udev changes
   the hardware addresses and kernel parameters of new interfaces of the system a moment after their creation. It does
   not see those in other network namespaces.
+- Tests of an example in the documentation must use the profile from there. The function `docs.Profile` of the package
+  [`test/docs`](docs) returns it, and replaces parts such as the address of a server. It fails if the documentation has
+  changed so that the test does not fit any more.
+- If a test uses something else than the real program or service, say so in the
+  [porting matrix](../doc/porting-matrix.md).
 - Write files that help to understand a failure, such as packet captures, to `$PALLIUM_TEST_ARTIFACTS`.
 - Do not create another package for integration tests, because the harness compiles only this one. Its function
   `TestMain` keeps the tests from running outside of a virtual machine.
@@ -132,12 +150,14 @@ The virtual machine has neither a screen nor a sound card. These functions repla
 
 | Function | Purpose |
 |---|---|
-| `newDesktop` | Returns the desktop of the user `tester`. If the test runs as root, pallium is called as if this user had used `sudo`. |
+| `newDesktop` | Returns the desktop of the user `tester`. If the test runs as root, pallium is called as if this user had used `sudo`. The method with the same name of a client of the [lab](#the-service-lab) starts a complete desktop on it. |
 | `desktop.startDisplay` | Starts an X server that keeps its screen in memory, and that requires a cookie |
 | `desktop.showWindow` | Checks that a window of a program in a certain sandbox appears on this screen, and that nothing remains of the session |
-| `desktop.awaitWindow`, `desktop.awaitColor` | Wait until a window with a certain title, or an area with a certain color, appears on it |
+| `desktop.awaitWindow`, `desktop.awaitColor` | Wait until a window with a certain title, or an area with a certain color, appears on it. A window is empty at first, so its title alone does not show that it works. |
+| `desktop.quit` | Closes a window like a user and waits until its program ends |
 | `desktop.startSound` | Starts a PulseAudio daemon that discards all sound, but lets others record it |
 | `desktop.expectTone` | Checks that a program plays a certain tone through this daemon |
+| `addWebsite`, `configureChromium`, `configureFirefox` | Add a page with sound and a download to the web server of the lab, and make a browser open it without asking anything. The methods of the page check what the user and the server notice. |
 
 ## The service lab
 
@@ -193,10 +213,12 @@ func TestSOCKS(t *testing.T) {
 | `Start` | Starts only the given services and returns when a client can use them. Without hardware virtualization, this takes one to six seconds, or 30 to 50 with the Tor network. |
 | `Machine.Command`, `Machine.CommandAs` | Run a program on a machine, as root or as another user. The test needs root privileges (`"user": "root"`), but pallium should also be tested with `CommandAs` as `tester`. |
 | `Machine.Do` | Runs a Go function on a machine |
+| `Lab.AddPeer` | Adds the machine `peer` to the internet, on which a test can run servers of its own. Its addresses are 198.51.100.90 and 2001:db8:198::90. |
 | `Lab.Capture` | Records all packets that leave the client, whatever pallium does with namespaces and routes |
+| `Lab.CaptureServer`, `Capture.Clients` | Record the packets of a server, and return the addresses of its clients |
 | `Capture.CheckLeaks` | Fails if the client has sent packets to other addresses than the given ones, or if one of these addresses has not received any packet |
 | `DNSServers.Queries`, `WebServer.Requests` | What the servers have received |
-| `DNSServers.Add` | Adds a name |
+| `DNSServers.Add`, `WebServer.Handle` | Add a name, or a page |
 | `Lab.Check` | Uses a service with an ordinary client program, on another machine. This shows whether the service or pallium is the reason for a problem. |
 
 If the test fails, its artifacts contain the logs of all services, the state of the network of each machine and the
@@ -328,7 +350,8 @@ because the packages of the image can be upgraded, but not downgraded.
 - Set `PALLIUM_VM_ACCEL=kvm`, so that the job fails instead of becoming slow if KVM does not work.
 - Cache the directory `images` of `$PALLIUM_VM_CACHE` with the output of `vmtest key` as the cache key. The disk image
   contains an SSH key that is valid only for the virtual machines.
-- `vmtest list -json` prints the names of the shards as a JSON array, for example for a job matrix.
+- `vmtest list -json` prints the names of the shards as a JSON array, for example for a job matrix. With `-groups`,
+  these are the names of the groups.
 - Upload the directory given with `vmtest run -logs <directory>` as an artifact.
 
 ## Testing the harness

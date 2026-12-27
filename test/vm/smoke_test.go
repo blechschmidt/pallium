@@ -48,17 +48,20 @@ func TestSmoke(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The integration tests check that namespaces and TUN devices work, as root and as an unprivileged user.
+	// These integration tests check that namespaces and TUN devices work, as root and as an unprivileged user, and that the
+	// reboot timer survives an interruption of the network.
 	t.Run("shards", func(t *testing.T) {
 		t.Parallel()
 		h := &Harness{cacheDir: h.cacheDir, logf: t.Logf}
-		shards, err := LoadShards(filepath.Join("../..", ShardsFile))
-		if err != nil {
-			t.Fatal(err)
+		shards := []Shard{
+			{Name: "environment-root", Group: "smoke", Tests: "^TestEnvironment$", User: "root"},
+			{Name: "environment-user", Group: "smoke", Tests: "^TestEnvironment$", User: TestUser},
+			{Name: "reboot-timer", Group: "smoke", Tests: "^TestInterruptedNetwork$", User: "root", RebootTimer: true},
 		}
-		shards, err = SelectShards(shards, []string{"environment-root", "environment-user", "reboot-timer"})
-		if err != nil {
-			t.Fatal(err)
+		for i := range shards {
+			if err := shards[i].Validate(); err != nil {
+				t.Fatal(err)
+			}
 		}
 		results, err := h.Run(t.Context(), shards, RunOptions{Repository: "../..", LogDir: t.TempDir(), Output: testOutput{t}})
 		if err != nil {

@@ -46,6 +46,7 @@ type Outcome struct {
 // A Result describes the tests of a shard. It is written to result.json in the directory of the shard.
 type Result struct {
 	Shard string `json:"shard"`
+	Group string `json:"group,omitempty"`
 	Outcome
 	Seconds float64 `json:"seconds"` // including the wait for free resources and the start of the machine
 	Passed  int     `json:"passed"`  // number of tests and subtests
@@ -123,7 +124,7 @@ func (h *Harness) Run(ctx context.Context, shards []Shard, options RunOptions) (
 
 // runShard runs a shard in a new virtual machine.
 func (h *Harness) runShard(ctx context.Context, image *Image, a accelerator, payload string, shard Shard, logDir string, output *lineWriter) (result Result) {
-	result = Result{Shard: shard.Name, Outcome: Outcome{Status: Broken}, Dir: filepath.Join(logDir, shard.Name)}
+	result = Result{Shard: shard.Name, Group: shard.Group, Outcome: Outcome{Status: Broken}, Dir: filepath.Join(logDir, shard.Name)}
 	fail := func(err error) Result {
 		result.Message = err.Error()
 		return result

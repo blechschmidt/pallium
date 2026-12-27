@@ -15,6 +15,9 @@ import (
 type Shard struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	// Group is the part of the suite to which the shard belongs. The name of a group selects all of its shards, for
+	// example for a job of a CI workflow.
+	Group string `json:"group"`
 	// Tests is a regular expression that selects the tests, as for the option -run of "go test".
 	Tests string `json:"tests"`
 	// User is the user that runs the tests: root or TestUser.
@@ -127,6 +130,9 @@ func LoadShards(path string) ([]Shard, error) {
 		if err := shards[i].Validate(); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
+		if !shardName.MatchString(shards[i].Group) {
+			return nil, fmt.Errorf("%s: shard %s: invalid group %q", path, shards[i].Name, shards[i].Group)
+		}
 		if names[shards[i].Name] {
 			return nil, fmt.Errorf("%s: shard %s is defined twice", path, shards[i].Name)
 		}
@@ -135,18 +141,38 @@ func LoadShards(path string) ([]Shard, error) {
 	if len(shards) == 0 {
 		return nil, errors.New(path + ": no shards")
 	}
+	for _, group := range Groups(shards) {
+		if names[group] {
+			return nil, fmt.Errorf("%s: %s is the name of a group and of a shard", path, group)
+		}
+	}
 	return shards, nil
 }
 
-// SelectShards returns the shards with the given names in their original order, or all shards if there are no names.
+// Groups returns the names of all groups in the order of their first shards.
+func Groups(shards []Shard) []string {
+	var groups []string
+	for _, s := range shards {
+		if !slices.Contains(groups, s.Group) {
+			groups = append(groups, s.Group)
+		}
+	}
+	return groups
+}
+
+// SelectShards returns the shards with the given names, and those of the groups with these names, in their original order.
+// If there are no names, it returns all shards.
 func SelectShards(shards []Shard, names []string) ([]Shard, error) {
 	if len(names) == 0 {
 		return shards, nil
 	}
+	has := func(s Shard, name string) bool { return s.Name == name || s.Group == name }
 	for _, name := range names {
-		if !slices.ContainsFunc(shards, func(s Shard) bool { return s.Name == name }) {
-			return nil, fmt.Errorf("unknown shard %q", name)
+		if !slices.ContainsFunc(shards, func(s Shard) bool { return has(s, name) }) {
+			return nil, fmt.Errorf("there is neither a shard nor a group with the name %q", name)
 		}
 	}
-	return slices.DeleteFunc(slices.Clone(shards), func(s Shard) bool { return !slices.Contains(names, s.Name) }), nil
+	return slices.DeleteFunc(slices.Clone(shards), func(s Shard) bool {
+		return !slices.ContainsFunc(names, func(name string) bool { return has(s, name) })
+	}), nil
 }

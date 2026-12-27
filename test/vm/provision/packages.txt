@@ -48,6 +48,13 @@ xpra
 xterm
 xvfb
 
+# Examples in the documentation
+transmission-cli    # another participant for transmission-gtk
+transmission-gtk
+
+# Installation of the browsers
+unzip
+
 # Diagnostics
 jq
 psmisc

@@ -59,6 +59,12 @@ EOF
   rm -f /var/lib/man-db/auto-update
 }
 
+# The archive contains the pinned programs that are not in Ubuntu. The harness has verified their checksums.
+download_tools() {
+  step "downloading the pinned programs"
+  curl -fsS --retry 5 "$seed_url/tools.tar" | tar -x --no-same-owner -C /
+}
+
 install_packages() {
   step "updating the package lists"
   apt-get -q update
@@ -68,17 +74,31 @@ install_packages() {
   step "installing the packages"
   # shellcheck disable=SC2046 # one argument per package
   apt-get -q -y install $(sed 's/#.*//' "$here/packages.txt")
+  step "installing Zoom and the packages that it needs"
+  apt-get -q -y install "$here/zoom.deb"
+  rm "$here/zoom.deb"
   apt-get clean
   rm -rf /var/lib/apt/lists/*
 }
 
-# The archive contains the pinned programs that are not in Ubuntu. The harness has verified their checksums.
-install_tools() {
-  step "installing the pinned programs"
-  curl -fsS --retry 5 "$seed_url/tools.tar" | tar -x --no-same-owner -C /
+install_browsers() {
+  step "installing the browsers"
   tar -xf "$here/firefox.tar.xz" --no-same-owner -C /usr/lib
   rm "$here/firefox.tar.xz"
   ln -s ../lib/firefox/firefox /usr/bin/firefox
+  unzip -q "$here/chromium.zip" -d /usr/lib
+  rm "$here/chromium.zip"
+  mv /usr/lib/chrome-linux /usr/lib/chromium
+  chmod -R a+rX /usr/lib/chromium
+  cat > /usr/bin/chromium << 'EOF'
+#!/bin/sh
+# As in the package of Debian, the files in /etc/chromium.d can add arguments.
+for file in /etc/chromium.d/*; do
+  [ ! -f "$file" ] || . "$file"
+done
+exec /usr/lib/chromium/chrome $CHROMIUM_FLAGS "$@"
+EOF
+  chmod 0755 /usr/bin/chromium
 }
 
 configure_system() {
@@ -165,8 +185,9 @@ finish() {
 
 prevent_service_start
 configure_apt
+download_tools
 install_packages
-install_tools
+install_browsers
 configure_system
 disable_services
 check_programs
