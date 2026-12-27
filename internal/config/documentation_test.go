@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/blechschmidt/pallium/internal/hops"
+	"github.com/blechschmidt/pallium/test/docs"
 )
 
 // repository is the path of the root directory of the repository.
@@ -24,63 +25,12 @@ func readFile(t *testing.T, path string) string {
 	return string(content)
 }
 
-// section is a part of a Markdown file between two headings.
-type section struct {
-	name       string   // the path of the file and the heading, such as "README.md: Examples"
-	profiles   []string // the content of all code blocks in JSON format
-	properties []string // the first column of all tables that describe properties
-}
-
-// readSections reads all Markdown files that describe pallium.
-func readSections(t *testing.T) []section {
+// readSections returns the parts of the documentation.
+func readSections(t *testing.T) []docs.Section {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(repository, "doc", "*.md"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("found no documentation: %v", err)
-	}
-	paths := []string{"README.md"}
-	for _, file := range files {
-		if name := filepath.Base(file); name != "porting-matrix.md" {
-			paths = append(paths, filepath.Join("doc", name))
-		}
-	}
-	tableRow := regexp.MustCompile(`^\| *(\S+) *\|`)
-	var sections []section
-	for _, path := range paths {
-		current := &section{name: path}
-		language, inBlock, inTable := "", false, false
-		for line := range strings.Lines(readFile(t, path)) {
-			if fence, ok := strings.CutPrefix(line, "```"); ok {
-				inBlock = !inBlock
-				if language = strings.TrimSpace(fence); inBlock && language == "json" {
-					current.profiles = append(current.profiles, "")
-				}
-				continue
-			}
-			if inBlock {
-				if language == "json" {
-					current.profiles[len(current.profiles)-1] += line
-				}
-				continue
-			}
-			if heading := strings.TrimLeft(line, "#"); heading != line {
-				sections = append(sections, *current)
-				current = &section{name: path + ": " + strings.TrimSpace(heading)}
-			}
-			row := tableRow.FindStringSubmatch(line)
-			switch {
-			case row == nil:
-				inTable = false
-			case row[1] == "Name":
-				inTable = true
-			case inTable && !strings.HasPrefix(row[1], "-"):
-				current.properties = append(current.properties, strings.Trim(row[1], "*"))
-			}
-		}
-		if inBlock {
-			t.Fatalf("%s: a code block has no end", path)
-		}
-		sections = append(sections, *current)
+	sections, err := docs.Read(repository)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return sections
 }
@@ -169,6 +119,11 @@ func TestDocumentedProfiles(t *testing.T) {
 			c.Run.Command = []string{"/bin/sh", "-c", "zoom"}
 		},
 		"doc/examples.md: Hardened browser": hardenedBrowser,
+		"doc/examples.md: Browser with another IP address": func(c *Config) {
+			c.Network.Chain = []hops.Hop{&hops.PPP{Provider: "provider", Device: "eth0", Timeout: 60e9}}
+			c.Sandbox.User = "you"
+			c.Run.Command = []string{"/bin/sh", "-c", `chromium --user-data-dir="$(mktemp -d)"`}
+		},
 		"doc/examples.md: Running a BitTorrent client behind a VPN": func(c *Config) {
 			c.Network.Chain = []hops.Hop{&hops.OpenVPN{Config: "/home/you/openvpn.ovpn", Timeout: 60e9}}
 			c.Run.Command = []string{"/bin/sh", "-c", "transmission-gtk"}
@@ -179,14 +134,14 @@ func TestDocumentedProfiles(t *testing.T) {
 		},
 	}
 	for _, section := range readSections(t) {
-		change, ok := expected[section.name]
-		delete(expected, section.name)
-		if want := len(section.profiles) > 0; ok != want || len(section.profiles) > 1 {
-			t.Errorf("%s: found %d profiles, but there is a test: %v", section.name, len(section.profiles), ok)
+		change, ok := expected[section.Name]
+		delete(expected, section.Name)
+		if want := len(section.Profiles) > 0; ok != want || len(section.Profiles) > 1 {
+			t.Errorf("%s: found %d profiles, but there is a test: %v", section.Name, len(section.Profiles), ok)
 			continue
 		}
 		if ok {
-			t.Run(section.name, func(t *testing.T) { parseTest{document: section.profiles[0], change: change}.run(t) })
+			t.Run(section.Name, func(t *testing.T) { parseTest{document: section.Profiles[0], change: change}.run(t) })
 		}
 	}
 	for name := range expected {
@@ -215,20 +170,20 @@ func TestDocumentedProperties(t *testing.T) {
 		"doc/overview.md: Bridging":                    `{"network": {"bridge": {"?": 0}}}`,
 	}
 	for _, section := range readSections(t) {
-		document, ok := documents[section.name]
-		delete(documents, section.name)
-		if ok != (len(section.properties) > 0) {
-			t.Errorf("%s: found the properties %q, but there is a test: %v", section.name, section.properties, ok)
+		document, ok := documents[section.Name]
+		delete(documents, section.Name)
+		if ok != (len(section.Properties) > 0) {
+			t.Errorf("%s: found the properties %q, but there is a test: %v", section.Name, section.Properties, ok)
 			continue
 		}
 		if !ok {
 			continue
 		}
-		if section.name == script {
-			for _, property := range section.properties {
+		if section.Name == script {
+			for _, property := range section.Properties {
 				// Only the unknown ones can have any type.
 				if _, err := Parse([]byte(`{"chain": [{"type": "script", "path": "a", "` + property + `": 0}]}`)); err == nil {
-					t.Errorf("%s: the property %q is unknown", section.name, property)
+					t.Errorf("%s: the property %q is unknown", section.Name, property)
 				}
 			}
 			continue
@@ -243,12 +198,12 @@ func TestDocumentedProperties(t *testing.T) {
 		}
 		_, list, ok := strings.Cut(strings.TrimSuffix(message, ")"), "(supported: ")
 		if !ok {
-			t.Errorf("%s: got (%+v, %v), want a list of the supported properties", section.name, profile, err)
+			t.Errorf("%s: got (%+v, %v), want a list of the supported properties", section.Name, profile, err)
 			continue
 		}
-		for _, property := range section.properties {
+		for _, property := range section.Properties {
 			if !slices.Contains(strings.Split(list, ", "), property) {
-				t.Errorf("%s: the property %q is unknown", section.name, property)
+				t.Errorf("%s: the property %q is unknown", section.Name, property)
 			}
 		}
 	}

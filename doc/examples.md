@@ -96,7 +96,36 @@ protection against Linux kernel exploits.
 ```
 Persistence in this case means that pallium will automatically create a user home for the `browser` user at
 `~/.config/pallium/virtuser/browser` on the host. The special value `$tmp` can be supplied as the value of the
-`virtuser` property to cause the user home to only live in memory.
+`virtuser` property to cause the user home to only live in memory. This user has the home directory `/home/tmp`, so the
+first path of the `Downloads` folder becomes `/home/tmp/Downloads`.
+
+## Browser with another IP address
+If your computer connects to the internet with PPPoE itself, some providers permit several connections at the same time,
+each of them with another IP address. The following profile builds an additional [PPP connection](/doc/overview.md#ppp)
+through the network interface `eth0`. It starts a new instance of Chromium with a temporary browser profile, assuming that
+your username on the host system is `you`:
+```json
+{
+  "network": {
+    "chain": [
+      {
+        "type": "ppp",
+        "device": "eth0"
+      }
+    ]
+  },
+  "sandbox": {
+    "user": "you"
+  },
+  "run": {
+    "command": "chromium --user-data-dir=\"$(mktemp -d)\""
+  }
+}
+```
+The connection requires superuser privileges. Therefore, the profile belongs in `/etc/pallium/profiles`, and you have to
+start pallium with `sudo`. Chromium does not run as root, however. With the property
+[`user`](/doc/overview.md#real-users), it runs as you and appears on your screen like the browser that you use otherwise.
+Because of its own browser profile, it does not open the page in a window of that one.
 
 ## Running a BitTorrent client behind a VPN
 The following profile starts [transmission-gtk](https://transmissionbt.com/) and routes its traffic through OpenVPN.
