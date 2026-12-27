@@ -42,8 +42,7 @@ func newEtc(directory string, userNamespace bool) (*etc, error) {
 		e.directory, err = openPath(etcDirectory)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("cannot create an overlay for %s, which requires Linux 5.11 or later without root privileges: %w",
-			etcDirectory, err)
+		return nil, explainOverlay(etcDirectory, err)
 	}
 	return e, nil
 }

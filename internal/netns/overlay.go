@@ -17,11 +17,16 @@ import (
 // new one. The paths of the files are relative to the directory. The directory itself does not change: whatever processes create or
 // change in it only exists in the namespace. The last argument says whether the current process is root only in a user namespace.
 func Overlay(directory string, files map[string]File, userNamespace bool) error {
-	err := overlay(directory, files, userNamespace)
-	if err != nil {
-		return fmt.Errorf("cannot create an overlay for %s, which requires Linux 5.11 or later without root privileges: %w", directory, err)
+	if err := overlay(directory, files, userNamespace); err != nil {
+		return explainOverlay(directory, err)
 	}
 	return nil
+}
+
+// explainOverlay adds the usual reasons to an error, because the kernel says "invalid argument" in both cases.
+func explainOverlay(directory string, err error) error {
+	return fmt.Errorf("cannot create an overlay for %s (without root privileges, this requires Linux 5.11 or later, and nothing may be "+
+		"mounted below the directory): %w", directory, err)
 }
 
 func overlay(directory string, files map[string]File, userNamespace bool) (err error) {

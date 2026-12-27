@@ -31,7 +31,8 @@ type Program struct {
 	Env []string
 	// Dir is the working directory. If it is empty, the program starts in the root directory.
 	Dir string
-	// OptionalDir makes the program start in the root directory, too, if Dir does not exist in the namespaces.
+	// OptionalDir makes the program start in the root directory, too, if Dir does not exist in the namespaces or the user has no
+	// access to it.
 	OptionalDir bool
 	// User is the user who runs the program. If it is nil, that is root.
 	User *User

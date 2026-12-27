@@ -489,6 +489,8 @@ type sessionState struct {
 			Etc string `json:"etc"`
 		} `json:"netns"`
 	} `json:"chain"`
+
+	directory string // the one with the files of the session
 }
 
 // stateOf returns the state of a session of the current user. The profile is the path of a file.
@@ -517,6 +519,7 @@ func stateIn(t *testing.T, directory, profile string, index int) sessionState {
 			t.Fatal(err)
 		}
 		if state.Profile == "file://"+profile {
+			state.directory = filepath.Dir(path)
 			return state.sessionState
 		}
 	}
@@ -757,6 +760,22 @@ func TestExec(t *testing.T) {
 		}
 		got := pallium(t, "exec", `{"sandbox": {"workdir": "/nonexistent"}}`, "pwd")
 		got.expect(t, 1, "", "Error: cannot change to the working directory /nonexistent: no such file or directory\n")
+
+		if privileged() { // With sudo, a user can run pallium in a directory to which only another user has access.
+			directory := t.TempDir()
+			t.Chdir(directory)
+			if err := os.Chmod(directory, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			account := testerAccount(t)
+			cmd := exec.Command("pallium", "--loglevel", "INFO", "exec", "{}", "pwd")
+			cmd.Env = append(os.Environ(), "HOME="+account.HomeDir, "XDG_RUNTIME_DIR=/run/user/"+account.Uid)
+			cmd.SysProcAttr = &syscall.SysProcAttr{Credential: lookupTester(t)}
+			got := runCommand(t, cmd, "")
+			if got.status != 0 || got.stdout != "/\n" || !strings.Contains(got.stderr, "directory="+strconv.Quote(directory)) {
+				t.Errorf("got %+v", got)
+			}
+		}
 	})
 
 	t.Run("inline_json", func(t *testing.T) {

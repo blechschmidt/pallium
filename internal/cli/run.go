@@ -234,7 +234,7 @@ func (p *process) execute(e execution) (int, error) {
 			}
 			process, err := s.StartProgram(ctx, e.hop, program)
 			if err == nil && process.Dir != program.Dir {
-				slog.Info("The program starts in the root directory, because the usual one does not exist in the sandbox. Set another one "+
+				slog.Info("The program starts in the root directory, because it has no access to the usual one in the sandbox. Set another one "+
 					"with the property \"workdir\".", "directory", program.Dir)
 			}
 			return process, err

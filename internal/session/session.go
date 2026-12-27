@@ -361,17 +361,21 @@ func (s *Session) NewProgram(hop int, args []string, root bool, template netns.P
 			program.Env = s.state.Desktop.Environment(program.Env)
 		}
 		if directory == "" {
-			// The current directory may not exist in the sandbox.
+			// The current directory may not exist in the sandbox, or the user has no access to it.
 			directory, program.OptionalDir = account.Home, true
 		}
 	}
 	if len(args) == 0 {
 		program.Args = []string{cmp.Or(shell, "sh")}
 	}
-	var err error
-	if program.Dir, err = filepath.Abs(directory); err != nil {
-		return netns.Program{}, fmt.Errorf("cannot determine the current directory: %w", err)
+	if !filepath.IsAbs(directory) {
+		current, err := sysutil.WorkingDirectory()
+		if err != nil {
+			return netns.Program{}, fmt.Errorf("cannot determine the current directory: %w", err)
+		}
+		directory = filepath.Join(current, directory)
 	}
+	program.Dir = filepath.Clean(directory)
 	return program, nil
 }
 

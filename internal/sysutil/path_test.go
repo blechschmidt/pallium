@@ -33,3 +33,25 @@ func TestWithShortPath(t *testing.T) {
 		t.Errorf("got the error %v for a missing directory", err)
 	}
 }
+
+func TestWorkingDirectory(t *testing.T) {
+	directory := t.TempDir()
+	t.Chdir(directory)
+	for _, mode := range []os.FileMode{0o700, 0} {
+		if err := os.Chmod(directory, mode); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := WorkingDirectory(); err != nil || got != directory {
+			t.Errorf("mode %v: got the directory %q (%v), want %q", mode, got, err, directory)
+		}
+	}
+	if err := os.Chmod(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(directory); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := WorkingDirectory(); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("got %q (%v) for a directory that does not exist any more", got, err)
+	}
+}

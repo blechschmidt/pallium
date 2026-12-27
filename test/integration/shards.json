@@ -3,14 +3,14 @@
     "name": "cli-root",
     "group": "cli-sandbox",
     "description": "Virtual machine, commands and options of pallium, its sessions and its Go package, as root",
-    "tests": "^(TestEnvironment|TestSetuid|TestInternalCommands|TestInformation|TestRun|TestShell|TestExec|TestCompletion|TestAPI|TestSessions|TestStop|TestCopy|TestMove)$",
+    "tests": "^(TestEnvironment|TestSetuid|TestInternalCommands|TestInformation|TestOptions|TestProfiles|TestMistakes|TestRuntimeDirectory|TestRun|TestShell|TestExec|TestCompletion|TestAPI|TestSessions|TestStop|TestCopy|TestMove)$",
     "user": "root"
   },
   {
     "name": "cli-user",
     "group": "cli-sandbox",
     "description": "The same without root privileges",
-    "tests": "^(TestEnvironment|TestInternalCommands|TestInformation|TestRun|TestShell|TestExec|TestCompletion|TestAPI|TestSessions|TestStop|TestCopy|TestMove)$",
+    "tests": "^(TestEnvironment|TestInternalCommands|TestInformation|TestOptions|TestProfiles|TestMistakes|TestRuntimeDirectory|TestRun|TestShell|TestExec|TestCompletion|TestAPI|TestSessions|TestStop|TestCopy|TestMove)$",
     "user": "tester"
   },
   {
