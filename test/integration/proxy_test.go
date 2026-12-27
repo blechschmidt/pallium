@@ -460,8 +460,25 @@ func (c palliumClient) testEnd(t *testing.T, hop object) {
 			c.lab.Capture(t) // It is only necessary if the test fails.
 			c.delay(t, test.delay)
 			test.run(t)
+			c.awaitClosing(t)
 		})
 	}
+}
+
+// awaitClosing waits until the client has closed all connections at the ports of its own servers, see testEnd. If a session has
+// ended before the last packet of such a connection, nobody confirms this packet. The client would repeat it for minutes, so that
+// the recording of a later test could contain it.
+func (c palliumClient) awaitClosing(t *testing.T) {
+	t.Helper()
+	const retries = "net.ipv4.tcp_orphan_retries"
+	defer c.shell(t, "sysctl -qw "+retries+"="+c.shell(t, "sysctl -n "+retries))
+	c.shell(t, "sysctl -qw "+retries+"=1")
+	eventually(t, func() error {
+		if out := c.shell(t, "ss -Htn state connected exclude time-wait sport ge 9000 and sport le 9003"); out != "" {
+			return fmt.Errorf("there are still connections: %s", out)
+		}
+		return nil
+	})
 }
 
 // delay lets everything that the client sends arrive later, until the end of the test.

@@ -151,6 +151,7 @@ func (c palliumClient) testSettling(t *testing.T, hop object) {
 		fmt.Sprintf("echo text > /dev/tcp/%s/9003; echo $EPOCHREALTIME", c.lab.Client.IPv4))
 	end := time.Now()
 	expectReceived(t, received, "text\n")
+	c.awaitClosing(t)
 	seconds, err := strconv.ParseFloat(strings.TrimSpace(got.stdout), 64)
 	if waited := end.Sub(time.UnixMicro(int64(seconds * 1e6))); err != nil || got.status != 0 || waited < 900*time.Millisecond {
 		t.Errorf("got %+v, and the session has ended %v after its program", got, waited)
