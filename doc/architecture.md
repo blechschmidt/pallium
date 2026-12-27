@@ -1225,6 +1225,10 @@ as well. With several files, the version of Xpra would determine which of them c
 There is no option for some features that do not work in every version of Xpra. Environment variables switch them off
 (`xpraVariables`). Without them, some windows would not appear, or would not have a title.
 
+The disk image of the tests contains version 3.1. `TestGUI` has also passed with the versions 5.1.7, 6.5.6 and 7.0. If you
+change something here, repeat this: start a virtual machine with `vmtest shell -internet`, install the packages from
+[xpra.org](https://xpra.org/) in it, and run `integration.test -test.v -test.run '^TestGUI$'`.
+
 ### Direct access
 
 With `"gui": "expose"`, the programs use the server of the user. The directory `/tmp/.X11-unix` of the last set contains
@@ -1262,8 +1266,8 @@ daemon.
 - **gVisor:** The clients of PulseAudio send their identity as well, which is not possible with sockets of the host, see
   [gVisor](#gvisor). They use the socket of a process on gVisor, which passes the data on to that of the proxy.
 
-PipeWire provides the same protocol. pallium does not support its own one, because programs that can only use this one
-are rare.
+PipeWire provides the same protocol. This has been tried by hand with version 1.0.5. pallium does not support its own one,
+because programs that can only use this one are rare.
 
 ## Terminal and signals
 

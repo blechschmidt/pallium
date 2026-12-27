@@ -508,7 +508,9 @@ the whole system run in a virtual machine and under the reboot timer of step 2.
 - **EXM-06:** Wireshark needs a graphical desktop, so a script takes its place. It copies the packets, which the test
   then examines. `dumpcap`, the part of Wireshark that records them, is the real one.
 - **EXM-16:** The Tor Browser is not in the disk image of the tests. Firefox takes its place, with the same settings for
-  Tor in its profile, and a script takes the place of `torbrowser-launcher`.
+  Tor in its profile, and a script takes the place of `torbrowser-launcher`. The wrapper has also been tried by hand with
+  version 16.0.4 of the real browser, whose script `start-tor-browser` it started: only with the wrapper, the browser
+  loaded a page from a local server without Tor.
 
 ## Programming interface
 
