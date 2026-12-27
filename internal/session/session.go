@@ -96,6 +96,9 @@ func Start(ctx context.Context, dirs config.Dirs, profile *config.Profile, optio
 	p.CaptureDir, p.CanAsk = ipc.Bytes(options.CaptureDir), options.Ask != nil
 	p.Another, p.Root, p.Programs, p.LogLevel = options.Another, root, global.Programs, logging.CurrentLevel()
 	p.User = security.User{UID: os.Getuid(), GID: os.Getgid()}
+	if p.Owner, err = security.RealUser(); err != nil {
+		return nil, err
+	}
 	p.ConfigDir, p.Homes = ipc.Bytes(dirs.Config()), ipc.Bytes(dirs.VirtualUsers())
 	if p.Account, err = sandbox.FindAccount(profile.Config.Sandbox); err != nil {
 		return nil, err
@@ -354,6 +357,9 @@ func (s *Session) NewProgram(hop int, args []string, root bool, template netns.P
 			program.User = account.User
 		}
 		program.Env = account.Environment(program.Env)
+		if !root || !account.OwnFiles { // Otherwise, root must not depend on what other programs of the sandbox do.
+			program.Env = s.state.Desktop.Environment(program.Env)
+		}
 		if directory == "" {
 			// The current directory may not exist in the sandbox.
 			directory, program.OptionalDir = account.Home, true

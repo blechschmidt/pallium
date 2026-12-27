@@ -52,6 +52,7 @@ type chain struct {
 	directory  Dir
 	hops       []hops.Hop
 	sandbox    *sandbox.Sandbox // for the last hop
+	desktop    *desktop         // for the last hop
 	// end ends the session, for the given reason.
 	end     context.CancelCauseFunc
 	cleanup *sysutil.Cleanup
@@ -138,6 +139,11 @@ func (c *chain) connect(ctx context.Context) error {
 	deliveryDeadline := sync.OnceValue(func() time.Time { return time.Now().Add(deliveryTimeout) })
 	for i, hop := range c.hops {
 		explain := func(err error) error { return fmt.Errorf("cannot set up hop %d (%s): %w", i, hop.Type(), err) }
+		if i == len(c.hops)-1 { // This is not a problem of the hop.
+			if err := c.desktop.await(ctx); err != nil {
+				return err
+			}
+		}
 		link, err := c.addSet(ctx, i)
 		if err != nil {
 			return explain(err)
@@ -380,6 +386,7 @@ func (c *chain) createNamespaces(ctx context.Context, index int) (*netns.Namespa
 	}
 	if isLast {
 		c.sandbox.Configure(&settings)
+		settings.Mounts = append(settings.Mounts, c.desktop.mounts()...)
 	}
 	set, err := netns.Create(ctx, settings)
 	if err != nil {

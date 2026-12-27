@@ -277,6 +277,8 @@ type (
 		Workdir string `json:"workdir,omitempty"`
 		// Account is the identity of the programs in the namespaces of the last hop.
 		Account sandbox.Account `json:"account"`
+		// Desktop is the access of these programs to the desktop of the user.
+		Desktop desktopAccess `json:"desktop,omitzero"`
 	}
 
 	hopState struct {

@@ -46,6 +46,8 @@ type (
 		// Root says whether the user has root privileges. The supervisor always sees itself as root.
 		Root bool
 		User security.User
+		// Owner is the user on whose behalf pallium runs, see [security.RealUser].
+		Owner security.User
 		// TrustedFiles contains what the supervisor cannot find out itself without root privileges.
 		TrustedFiles []tunnel.File
 		// Config is the configuration of the profile without the chain, which is encoded separately.
@@ -133,8 +135,13 @@ func runSession(ctx context.Context, end context.CancelCauseFunc, p plan, resour
 	warn(restrictions.Warnings())
 	resources.Cleanup.Add(func() error { warn(restrictions.Close()); return nil }) // The namespaces end before that.
 
+	desktop, err := connectDesktop(ctx, p, directory, &resources.Cleanup)
+	if err != nil {
+		return err
+	}
+
 	c := &chain{
-		plan: p, runtimeDir: runtimeDir, directory: directory, hops: completeChain(hopsOfProfile), sandbox: restrictions,
+		plan: p, runtimeDir: runtimeDir, directory: directory, hops: completeChain(hopsOfProfile), sandbox: restrictions, desktop: desktop,
 		end: end, cleanup: &resources.Cleanup, input: resources.Input,
 	}
 	if p.CanAsk {
@@ -143,8 +150,13 @@ func runSession(ctx context.Context, end context.CancelCauseFunc, p plan, resour
 	if err := c.connect(ctx); err != nil {
 		return err
 	}
+	if err := desktop.complete(ctx, c.sets[len(c.sets)-1]); err != nil {
+		return err
+	}
 	ready.set(c.sets)
-	s := state{PID: os.Getpid(), Profile: string(p.Location), Workdir: p.Config.Sandbox.Workdir, Account: p.Account}
+	s := state{
+		PID: os.Getpid(), Profile: string(p.Location), Workdir: p.Config.Sandbox.Workdir, Account: p.Account, Desktop: desktop.access(),
+	}
 	for i, set := range c.sets {
 		s.Chain = append(s.Chain, hopState{netnsState{PID: set.PID(), FD: fmt.Sprintf("/proc/%d/ns/net", set.PID()), Etc: c.etcDir(i)}})
 	}

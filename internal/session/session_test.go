@@ -85,12 +85,7 @@ func TestCheckSupport(t *testing.T) {
 		"real user without root privileges": {
 			document: `{"sandbox": {"user": "nobody"}}`, want: []string{"sandbox.user: requires root privileges"},
 		},
-		"unsupported": {
-			document: `{"sandbox": {"gui": true, "audio": true}}`,
-			want: []string{
-				"sandbox.gui: is not supported yet", "sandbox.audio: is not supported yet",
-			},
-		},
+		"desktop": {document: `{"sandbox": {"gui": true, "audio": true}}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := ""

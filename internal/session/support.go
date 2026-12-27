@@ -15,12 +15,6 @@ import (
 func checkSupport(c config.Config, root bool) error {
 	var at jsonconf.Location
 	var errs []error
-	missing := func(at jsonconf.Location, unsupported bool) {
-		if unsupported {
-			errs = append(errs, at.Errorf("is not supported yet"))
-		}
-	}
-
 	network := at.Property("network")
 	for i, hop := range c.Network.Chain {
 		if _, ok := hop.(*hops.PPP); !ok {
@@ -56,7 +50,5 @@ func checkSupport(c config.Config, root bool) error {
 	if c.Sandbox.DisableUserNamespaces && !netns.CanDisableUserNamespaces() {
 		errs = append(errs, sandbox.Property("unpriv_user_ns").Errorf("cannot be false on the architecture %s", runtime.GOARCH))
 	}
-	missing(sandbox.Property("gui"), c.Sandbox.GUI != config.GUIUnchanged)
-	missing(sandbox.Property("audio"), c.Sandbox.Audio)
 	return errors.Join(errs...)
 }
