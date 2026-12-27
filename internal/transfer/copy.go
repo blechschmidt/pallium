@@ -74,8 +74,9 @@ func Copy(ctx context.Context, source, destination Location, recursive bool) err
 // for the new directory.
 //
 // Files that already exist in the new directory remain as they are. Existing directories get the files that they lack and the
-// permissions of the original, unless they belong to another file system.
-func CopyContent(ctx context.Context, source Location, target *os.File) error {
+// permissions of the original, unless they belong to another file system. If skipUnreadable is true, files and directories that the
+// current user must not read are left out. Otherwise, they are errors.
+func CopyContent(ctx context.Context, source Location, target *os.File, skipUnreadable bool) error {
 	directory, err := source.open(unix.O_RDONLY|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return err
@@ -97,7 +98,7 @@ func CopyContent(ctx context.Context, source Location, target *os.File) error {
 	}
 	t := &tree{
 		ctx: ctx, source: source, destination: destination, followLinks: true, keepBroken: true, keepExisting: true,
-		umask: fs.FileMode(umask).Perm(),
+		skipUnreadable: skipUnreadable, umask: fs.FileMode(umask).Perm(),
 	}
 	if t.top, err = root.Stat("."); err != nil {
 		return pathError("examine", destination, err)
@@ -174,6 +175,8 @@ type tree struct {
 	keepBroken bool
 	// keepExisting leaves out files that already exist, and adds files to existing directories. Otherwise, they are errors.
 	keepExisting bool
+	// skipUnreadable leaves out what the current user must not read.
+	skipUnreadable bool
 	// umask contains the permissions that the new files do not get.
 	umask fs.FileMode
 
@@ -205,11 +208,16 @@ func (t *tree) copyEntry(directory *os.File, name, path string, ancestors []fs.F
 		if t.keepBroken && errors.Is(err, fs.ErrNotExist) {
 			return t.copyLink(directory, name, path, target, newName)
 		}
+		if t.skipUnreadable && errors.Is(err, unix.EACCES) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
 	case err == unix.ELOOP:
 		return t.copyLink(directory, name, path, target, newName)
+	case err == unix.EACCES && t.skipUnreadable:
+		return nil
 	case err != nil:
 		return pathError("open", t.from(path), err)
 	}

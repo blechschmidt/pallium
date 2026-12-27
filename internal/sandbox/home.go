@@ -99,7 +99,12 @@ func copySkeleton(ctx context.Context, user config.VirtualUser, home transfer.Lo
 		return err
 	}
 	defer directory.Close()
-	copyFiles := func() error { return transfer.CopyContent(ctx, transfer.Location{Path: user.Skeleton}, directory) }
+	copyFiles := func() error {
+		// Usually, root copies the default files for new users. On openSUSE, others cannot read all of them. They are not important,
+		// and nobody has chosen this directory on purpose.
+		isDefault := user.Skeleton == config.DefaultSkeleton
+		return transfer.CopyContent(ctx, transfer.Location{Path: user.Skeleton}, directory, isDefault)
+	}
 	requirement := ""
 	if owner == nil {
 		err = copyFiles()

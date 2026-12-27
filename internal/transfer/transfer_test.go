@@ -427,7 +427,7 @@ func TestCopyContent(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer target.Close()
-		return CopyContent(t.Context(), onHost(source), target)
+		return CopyContent(t.Context(), onHost(source), target, false)
 	}
 
 	t.Run("success", func(t *testing.T) {
@@ -466,6 +466,32 @@ func TestCopyContent(t *testing.T) {
 		expectError(t, copyTo(t, "missing", onHost("new")), "open missing: no such file or directory")
 		expectError(t, copyTo(t, "file", onHost("new")), "open file: not a directory")
 		expectError(t, copyTo(t, ".", onHost("new")), "new: a directory cannot be copied")
+	})
+	t.Run("unreadable files", func(t *testing.T) {
+		if os.Getuid() == 0 {
+			t.Skip("root can read all files")
+		}
+		source := files{"a": "a", "secret": "", "directory/b": "b", "locked/c": "", "link": arrow + "locked/c"}.create(t)
+		setMode(t, source+"/secret", 0)
+		setMode(t, source+"/locked", 0)
+		t.Cleanup(func() { setMode(t, source+"/locked", 0o700) })
+		for _, skip := range []bool{true, false} {
+			copied := t.TempDir()
+			target, err := onHost(copied).OpenDirectory()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer target.Close()
+			err = CopyContent(t.Context(), onHost(source), target, skip)
+			if skip {
+				expectError(t, err, "")
+			} else {
+				for _, name := range []string{"secret", "locked", "link"} {
+					expectError(t, err, "open "+source+"/"+name+": permission denied")
+				}
+			}
+			expectFiles(t, copied, files{"a": "a", "directory/b": "b"})
+		}
 	})
 }
 

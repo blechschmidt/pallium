@@ -988,7 +988,9 @@ wait. Otherwise, the rest of the skeleton would be missing forever if the user i
 home directory is a `tmpfs` in the set. The supervisor copies the skeleton to it with `internal/transfer` before the
 first program starts. If another user of the system runs the programs, a thread with the permissions of this user copies
 the skeleton (`sysutil.WithAccessOf`). It can contain symbolic links, which would otherwise give this user a copy of
-files that only root can read.
+files that only root can read. Files that the user cannot read are missing in the new home directory if the skeleton is
+that of the system, because `/etc/skel` contains such files on some distributions. In all other cases, they are an
+error.
 
 **User namespaces.** The filter refuses the system calls `unshare` and `setns` for namespaces and `clone` for user
 namespaces. It cannot examine the arguments of `clone3`, so that this system call seems to be missing, and C libraries
