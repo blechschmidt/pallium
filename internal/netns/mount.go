@@ -226,7 +226,7 @@ func (m *mounter) performSingle(instruction Mount, source *os.File) error {
 	case instruction.Deny:
 		return deny(instruction, m.denied)
 	case instruction.SkipMissing:
-		err := mountAt(instruction, source, instruction.Target)
+		err := cover(instruction, source)
 		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
 			return nil
 		}
@@ -245,12 +245,27 @@ func (m *mounter) performSingle(instruction Mount, source *os.File) error {
 		return err
 	}
 	defer target.Close()
-	err = mountAt(instruction, source, sysutil.DescriptorPath(target))
+	return mountOn(instruction, source, target)
+}
+
+// cover carries out a mount only if there is something at its target.
+func cover(m Mount, source *os.File) error {
+	target, err := openTarget(m.Target, m.Exact, nil)
+	if err != nil {
+		return err
+	}
+	defer target.Close()
+	return mountOn(m, source, target)
+}
+
+// mountOn carries out a mount at an open file or directory. The caller knows its path, so the error does not contain it.
+func mountOn(m Mount, source, target *os.File) error {
+	err := mountAt(m, source, sysutil.DescriptorPath(target))
 	switch {
 	case errors.Is(err, unix.ENODEV):
 		return fmt.Errorf("the kernel does not support this type of file system: %w", unix.ENODEV)
 	case err != nil:
-		return errors.Unwrap(err) // The caller knows the path.
+		return errors.Unwrap(err)
 	}
 	return nil
 }

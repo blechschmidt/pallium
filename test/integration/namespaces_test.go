@@ -380,6 +380,19 @@ func TestMounts(t *testing.T) {
 		if err := set.Mount(t.Context(), unknown); !errors.Is(err, unix.ENODEV) {
 			t.Errorf("got the error %v for an unknown file system", err)
 		}
+
+		// A link leads to the file that disappears, unless this is not permitted.
+		shell(t, set.Start, "ln -s file /mnt/covers/link")
+		m := netns.Mount{Source: os.DevNull, Target: "/mnt/covers/link", SkipMissing: true, Exact: true}
+		if err := set.Mount(t.Context(), []netns.Mount{m}); err == nil || !strings.Contains(err.Error(), "/mnt/covers/link is a symbolic link") {
+			t.Errorf("got the error %v for a link", err)
+		}
+		expectOutput(t, set.Start, "cat /mnt/covers/file", "content")
+		m.Exact = false
+		if err := set.Mount(t.Context(), []netns.Mount{m}); err != nil {
+			t.Fatal(err)
+		}
+		expectOutput(t, set.Start, "cat /mnt/covers/file; readlink /mnt/covers/link", "file")
 	})
 	t.Run("separate", func(t *testing.T) { testSeparateDirectory(t) })
 	t.Run("links", func(t *testing.T) {
