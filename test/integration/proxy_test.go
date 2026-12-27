@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -67,14 +68,40 @@ func httpHop(lab *services.Lab, address netip.Addr) object {
 	return proxyHop("http", address, lab.HTTPProxy.Port, lab.HTTPProxy.Credentials)
 }
 
-func TestSOCKS(t *testing.T) { newPalliumClient(t, services.SOCKS).forEachUser(t, testSOCKS) }
+func TestSOCKS(t *testing.T) {
+	c := newPalliumClient(t, services.SOCKS)
+	old := c.lab.AddPeer(t)
+	usernames := serveSOCKS4(t, old)
+	c.forEachUser(t, func(t *testing.T, c palliumClient) {
+		testSOCKS(t, c)
+		t.Run("version_4", func(t *testing.T) { // This version does not support IPv6, UDP and passwords.
+			hop := object{"type": "SOCKS", "address": old.IPv4.String(), "version": 4, "username": "jane", "dns": []string{"tcp://" + public4}}
+			usernames.clear()
+			capture := c.lab.Capture(t)
+			s := c.start(t, chainOf(hop).String())
+			s.last(t).expectSeenAs(t, public4, old.IPv4)
+			s.last(t).expectUnreachable(t, "["+public6+"]:80")
+			c.pallium(t, "exec", s.profile, "curl", "-sS", "--max-time", "60", "http://"+services.WebName).expect(t, 0, old.IPv4.String(), "")
+			c.testDownload(t, s, largeDownload)
+			s.end()
+			if text := s.text(); text != "ready\n" {
+				t.Errorf("got the messages %q", text)
+			}
+			if got := slices.Compact(usernames.list()); !slices.Equal(got, []string{"jane"}) {
+				t.Errorf("the proxy has got the usernames %q", got)
+			}
+			capture.CheckLeaks(t, old.IPv4)
+		})
+	})
+}
 
 func testSOCKS(t *testing.T, c palliumClient) {
 	server := c.lab.SOCKS
 	hop := socksHop(c.lab, server.IPv4)
 	t.Run("egress", func(t *testing.T) {
 		c.testEgress(t, chainOf(hop), server.Addresses, server.IPv4, largeDownload)
-		c.testExit(t, chainOf(socksHop(c.lab, server.IPv6)), server.Addresses, server.IPv6)
+		// The server uses the default port.
+		c.testExit(t, chainOf(hop.with("address", server.IPv6.String())), server.Addresses, server.IPv6)
 	})
 	t.Run("authentication", func(t *testing.T) {
 		c.testAuthentication(t, hop, server.Credentials, "the proxy socks5://198.51.100.10:1080")
@@ -184,7 +211,8 @@ func testHTTPProxy(t *testing.T, c palliumClient) {
 	hop := httpHop(c.lab, server.IPv4)
 	t.Run("egress", func(t *testing.T) {
 		c.testEgress(t, chainOf(hop), server.Addresses, server.IPv4, largeDownload)
-		c.testExit(t, chainOf(httpHop(c.lab, server.IPv6)), server.Addresses, server.IPv6)
+		// The server uses the default port.
+		c.testExit(t, chainOf(hop.with("address", server.IPv6.String())), server.Addresses, server.IPv6)
 	})
 	t.Run("authentication", func(t *testing.T) {
 		c.testAuthentication(t, hop, server.Credentials, "the proxy http://198.51.100.20:3128")
@@ -194,6 +222,69 @@ func testHTTPProxy(t *testing.T, c palliumClient) {
 	})
 	t.Run("tun2socks_path", func(t *testing.T) { c.testTun2socks(t, hop, server.Credentials, "tcp", server.Addresses) })
 	t.Run("end", func(t *testing.T) { c.testEnd(t, hop) })
+}
+
+// serveSOCKS4 runs a proxy on the default port of a computer that only knows version 4 of SOCKS. The result contains the username of
+// each request.
+func serveSOCKS4(t *testing.T, m *services.Machine) *arrivals {
+	t.Helper()
+	var listener net.Listener
+	if err := m.Do(func() (err error) {
+		listener, err = net.Listen("tcp4", ":1080")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	usernames := new(arrivals)
+	serve := func(conn net.Conn) error {
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		var request struct {
+			Version, Command uint8
+			Port             uint16
+			Address          [4]byte
+		}
+		if err := binary.Read(reader, binary.BigEndian, &request); err != nil {
+			return err
+		}
+		username, err := reader.ReadString(0)
+		if err != nil || request.Version != 4 || request.Command != 1 {
+			return fmt.Errorf("invalid request %+v: %w", request, err)
+		}
+		usernames.add(strings.TrimSuffix(username, "\x00"))
+		var server net.Conn
+		if err := m.Do(func() (err error) {
+			address := netip.AddrPortFrom(netip.AddrFrom4(request.Address), request.Port)
+			server, err = net.DialTimeout("tcp", address.String(), connectTimeout)
+			return err
+		}); err != nil {
+			conn.Write([]byte{1: 0x5b, 7: 0}) // The request has failed.
+			return nil
+		}
+		defer server.Close()
+		conn.Write([]byte{1: 0x5a, 7: 0})
+		go func() {
+			io.Copy(server, reader)
+			server.(*net.TCPConn).CloseWrite()
+		}()
+		io.Copy(conn, server)
+		return nil
+	}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				if err := serve(conn); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+	}()
+	return usernames
 }
 
 // last returns the network namespace of the programs of the user.
