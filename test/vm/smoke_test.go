@@ -5,6 +5,8 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,9 +76,34 @@ func TestSmoke(t *testing.T) {
 		}
 	})
 
+	// The integration tests must not depend on other computers. QEMU treats a connection to one of its own addresses like one to the
+	// internet, but passes it on to this computer, so the test does not need a server elsewhere.
+	t.Run("network", func(t *testing.T) {
+		t.Parallel()
+		servers := startEchoServers(t)
+		for _, test := range []struct {
+			name     string
+			internet bool
+			want     string
+		}{
+			{"isolated", false, "no answer"},
+			{"with internet", true, "echo"},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				t.Parallel()
+				m := startSmokeMachine(t, h, image, payload, test.internet)
+				for _, server := range servers {
+					if got := m.mustRun("python3 -c " + quote(echoScript) + " " + server); got != test.want {
+						t.Errorf("%s: %q, want %q", server, got, test.want)
+					}
+				}
+			})
+		}
+	})
+
 	t.Run("timer is cancelled after success", func(t *testing.T) {
 		t.Parallel()
-		m := startSmokeMachine(t, h, image, payload)
+		m := startSmokeMachine(t, h, image, payload, false)
 		const after = 30 * time.Second
 		m.expect(after, Passed, "echo The test succeeds")
 		m.expectTimer("inactive")
@@ -95,7 +122,7 @@ func TestSmoke(t *testing.T) {
 
 	t.Run("tests are refused without a timer", func(t *testing.T) {
 		t.Parallel()
-		m := startSmokeMachine(t, h, image, payload)
+		m := startSmokeMachine(t, h, image, payload, false)
 		// Another timer with the same name exists already.
 		m.mustRun("systemd-run --quiet --unit=" + reboottimer.Unit + " --on-active=1h true")
 		m.expect(time.Minute, Broken, "touch /run/test-was-run")
@@ -124,7 +151,7 @@ func TestSmoke(t *testing.T) {
 
 	t.Run("timer restores a broken network", func(t *testing.T) {
 		t.Parallel()
-		m := startSmokeMachine(t, h, image, payload)
+		m := startSmokeMachine(t, h, image, payload, false)
 		m.expect(45*time.Second, Rebooted, `echo "Breaking the network"
 			ip link set dev "$(ip -json route get 10.0.2.2 | jq -r '.[0].dev')" down`)
 		m.expectRestored()
@@ -133,7 +160,7 @@ func TestSmoke(t *testing.T) {
 
 	t.Run("timer ends a test that hangs", func(t *testing.T) {
 		t.Parallel()
-		m := startSmokeMachine(t, h, image, payload)
+		m := startSmokeMachine(t, h, image, payload, false)
 		m.expect(20*time.Second, Rebooted, "echo The test hangs; sleep infinity")
 		m.expectRestored()
 		m.expectOutput("The test hangs", "The reboot timer has fired")
@@ -145,6 +172,69 @@ func TestSmoke(t *testing.T) {
 	})
 }
 
+// echoScript sends a message to a server and writes the answer. Its arguments are the protocol, the address and the port.
+const echoScript = `
+import socket, sys
+protocol, address, port = sys.argv[1:]
+family = socket.AF_INET6 if ":" in address else socket.AF_INET
+with socket.socket(family, {"tcp": socket.SOCK_STREAM, "udp": socket.SOCK_DGRAM}[protocol]) as s:
+    s.settimeout(15)
+    try:
+        s.connect((address, int(port)))
+        s.send(b"echo")
+        print(s.recv(100).decode())
+    except OSError:
+        print("no answer")`
+
+// startEchoServers starts servers on the loopback interface of this computer. It returns the arguments with which echoScript finds
+// them from a virtual machine.
+func startEchoServers(t *testing.T) []string {
+	t.Helper()
+	var servers []string
+	// These are the addresses of this computer in the network of QEMU.
+	for local, address := range map[string]string{"127.0.0.1": "10.0.2.2", "::1": "fec0::2"} {
+		listener, err := net.Listen("tcp", net.JoinHostPort(local, "0"))
+		if err != nil && local == "::1" {
+			t.Logf("This computer has no IPv6: %v", err)
+			continue
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { listener.Close() })
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				go func() {
+					defer conn.Close()
+					io.Copy(conn, conn)
+				}()
+			}
+		}()
+		packets, err := net.ListenPacket("udp", net.JoinHostPort(local, "0"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { packets.Close() })
+		go func() {
+			buffer := make([]byte, 100)
+			for {
+				n, sender, err := packets.ReadFrom(buffer)
+				if err != nil {
+					return
+				}
+				packets.WriteTo(buffer[:n], sender)
+			}
+		}()
+		servers = append(servers,
+			fmt.Sprintf("tcp %s %d", address, listener.Addr().(*net.TCPAddr).Port),
+			fmt.Sprintf("udp %s %d", address, packets.LocalAddr().(*net.UDPAddr).Port))
+	}
+	return servers
+}
+
 // smokeMachine is a virtual machine for a part of TestSmoke.
 type smokeMachine struct {
 	*machine
@@ -153,7 +243,7 @@ type smokeMachine struct {
 	boot    string // ID of the last known boot
 }
 
-func startSmokeMachine(t *testing.T, h *Harness, image *Image, payload string) *smokeMachine {
+func startSmokeMachine(t *testing.T, h *Harness, image *Image, payload string, internet bool) *smokeMachine {
 	t.Helper()
 	a, err := chooseAccelerator()
 	if a == "" {
@@ -162,7 +252,7 @@ func startSmokeMachine(t *testing.T, h *Harness, image *Image, payload string) *
 	name := strings.ReplaceAll(filepath.Base(t.Name()), "_", "-")
 	h = &Harness{cacheDir: h.cacheDir, logf: t.Logf}
 	m, err := h.startTestMachine(t.Context(), image, a, machineOptions{
-		name: name, cpus: defaultCPUs, memory: defaultMemory, logDir: t.TempDir(), timeout: 30 * time.Minute,
+		name: name, cpus: defaultCPUs, memory: defaultMemory, internet: internet, logDir: t.TempDir(), timeout: 30 * time.Minute,
 	})
 	if err != nil {
 		t.Fatal(err)
