@@ -1,6 +1,10 @@
 package vm
 
-import "embed"
+import (
+	"embed"
+
+	"github.com/blechschmidt/pallium/dist"
+)
 
 // This file pins everything that is not built from this repository. A change causes a new image to be built. See
 // test/README.md for how to update the versions.
@@ -30,11 +34,8 @@ var tools = []tool{
 		files: map[string]string{"tun2socks-linux-amd64": "tun2socks"},
 	},
 	{
-		// runsc needs the programs in gvisor-bin, which must be next to it.
-		download: download{
-			URL:    "https://storage.googleapis.com/gvisor/releases/release/20261214.0/x86_64/gvisor.tar.bz2",
-			SHA256: "b5bd0807826324586e85176de56cecbcd19ef8504fa406f063336c91921c191e",
-		},
+		// The same version as in a release of pallium. runsc needs the programs in gvisor-bin, which must be next to it.
+		download: dist.GVisor("amd64"),
 		files: map[string]string{
 			"runsc":                              "runsc",
 			"gvisor-bin/checkpointgofer":         "gvisor-bin/checkpointgofer",

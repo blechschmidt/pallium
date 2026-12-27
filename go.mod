@@ -2,6 +2,9 @@ module github.com/blechschmidt/pallium
 
 go 1.27.4
 
+// This version compiles the releases. It has to be the one in dist/downloads.txt.
+toolchain go1.27.5
+
 require (
 	github.com/google/nftables v0.3.0
 	github.com/mdlayher/netlink v1.7.3-0.20250113171957-fbb4dce95f42

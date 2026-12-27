@@ -6,11 +6,10 @@ import (
 	"io/fs"
 )
 
-// The license of the modules golang.org/x/... is that of Go. The licenses of Python and pyroute2 are missing, because
-// only the Python version of pallium contains them.
+// Every copy of pallium contains the licenses of the programs in a bundle as well, see the package dist. The license of the modules
+// golang.org/x/... is that of Go.
 //
-//go:embed go.txt google-btree.txt google-nftables.txt gvisor.txt mdlayher-netlink.txt mdlayher-socket.txt openssl.txt
-//go:embed slirpnetstack.txt tor.txt tun2socks.txt vishvananda-netlink.txt vishvananda-netns.txt
+//go:embed *.txt
 var files embed.FS
 
 // License is the license of a program or a library.

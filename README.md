@@ -36,12 +36,35 @@ for pallium.
 
 ## Installation
 
+Pallium is a single executable for Linux. It does not need any library, so it runs on every distribution. The kernel has
+to be Linux 5.11 or later, or 5.2 if you only use pallium as root. The kernel of Red Hat Enterprise Linux 8 and its
+derivatives works as well, except for [gVisor](/doc/overview.md#gvisor). On Ubuntu, [an AppArmor profile](#ubuntu) is
+necessary.
+
 ### Binary Download
 On x64 systems, the latest pallium release can be directly downloaded and made executable as follows:
 ```shell
 curl -O -L https://github.com/blechschmidt/pallium/releases/latest/download/pallium-x86_64-bundle-linux
 chmod +x pallium-x86_64-bundle-linux
 ```
+
+This file also contains Tor and gVisor, so you do not have to install them. Pallium unpacks them into `~/.cache/pallium`
+(`/var/cache/pallium` when run as root) as soon as a session needs them. The Tor in this file requires the C library of
+GNU. On other distributions, such as Alpine Linux, install Tor with the package manager.
+
+There are files for other architectures, too:
+
+| Processor                       | Output of `uname -m` | File                                                                              |
+|---------------------------------|----------------------|-----------------------------------------------------------------------------------|
+| x64                             | `x86_64`             | `pallium-x86_64-bundle-linux`, or `pallium-x86_64-linux` without Tor and gVisor   |
+| 64-bit ARM                      | `aarch64`            | `pallium-aarch64-bundle-linux`, or `pallium-aarch64-linux` without Tor and gVisor |
+| 32-bit ARM (ARMv7)              | `armv7l`             | `pallium-armv7l-linux`                                                            |
+| 32-bit x86                      | `i686`               | `pallium-i386-linux`                                                              |
+| POWER8 or later (little-endian) | `ppc64le`            | `pallium-ppc64le-linux`                                                           |
+| RISC-V                          | `riscv64`            | `pallium-riscv64-linux`                                                           |
+| IBM Z                           | `s390x`              | `pallium-s390x-linux`                                                             |
+
+The file `SHA256SUMS` of each release contains the checksums of all of them.
 
 Pallium supports [build provenance attestations](https://docs.github.com/en/actions/security-guides/using-artifact-attestations-to-establish-provenance-for-builds#verifying-artifact-attestations-with-the-github-cli)
 since v0.1.0-alpha4.
@@ -51,7 +74,7 @@ gh attestation verify pallium-x86_64-bundle-linux --owner blechschmidt --signer-
 ```
 
 This ensures that the binary was built by the GitHub Actions CI/CD workflow from the code in the repository and has not
-been tampered with.
+been tampered with. You can also [build the same file yourself](#building) and compare it.
 
 ### Automated Installation
 Having cloned pallium, it can be installed using the included installation script:
@@ -65,10 +88,12 @@ common use cases of pallium (Tor, tun2socks, slirp4netns). It will use your pack
 install the dependencies. For security reasons, you will be asked to confirm each installation step.
 
 ### Manual Installation
-Alternatively, pallium can be installed by executing the following command in the project folder:
+Alternatively, pallium can be compiled by executing the following command in the project folder, which creates the
+executable `dist/bin/pallium`. This requires [Go](https://go.dev/dl/) 1.21 or later, which downloads the version that
+pallium needs.
 
 ```shell
-pip install .
+CGO_ENABLED=0 go build -trimpath -o dist/bin/ ./cmd/pallium
 ```
 
 This installation method does not require root, but you will need to manually install the dependencies listed below.
@@ -79,17 +104,75 @@ The following additional software is required depending on the hop chain and nee
 |-------------------------|--------------------------------------------------------------------------------------------------------------------------------------------|
 | OpenVPN                 | openvpn                                                                                                                                    |
 | SOCKS                   | none (or [tun2socks](https://github.com/xjasonlyu/tun2socks))                                                                              |
-| Tor (SOCKS)             | tor                                                                                                                                        |
+| Tor (SOCKS)             | tor (part of the files whose name contains `bundle`)                                                                                       |
 | SSH (SOCKS)             | ssh                                                                                                                                        |
 | HTTP                    | none (or [tun2socks](https://github.com/xjasonlyu/tun2socks))                                                                              |
 | PPP                     | pppd                                                                                                                                       |
 | OpenConnect (script)    | openconnect                                                                                                                                |
 | GUI isolation           | [Xpra](https://xpra.org/), see [Windows](#windows)                                                                                         |
 | Unprivileged sandboxing | none (or [slirpnetstack](https://github.com/tun2proxy/slirpnetstack) or [slirp4netns](https://github.com/rootless-containers/slirp4netns)) |
-| Kernel isolation        | runsc, with the directory gvisor-bin (see [gVisor](/doc/overview.md#gvisor))                                                               |
+| Kernel isolation        | runsc, with the directory gvisor-bin, see [gVisor](/doc/overview.md#gvisor) (part of the files whose name contains `bundle`)               |
 
 Nothing else is necessary. For example, pallium does not use `ip`, `nft`, `iptables` or `mount`, but configures the
 kernel itself.
+
+### Ubuntu
+Since version 23.10, Ubuntu only lets programs with an AppArmor profile create user namespaces. Without a profile, only
+root can use pallium there. `install.sh` creates it if you run the script as root. Otherwise, store the following text
+as `/etc/apparmor.d/pallium`. Replace `/usr/local/bin/pallium` if your pallium executable has another path. Only root
+should be able to change the executable, because the profile applies to every program with this path.
+
+```
+abi <abi/4.0>,
+include <tunables/global>
+
+profile pallium /usr/local/bin/pallium flags=(unconfined) {
+  userns,
+
+  include if exists <local/pallium>
+}
+```
+
+Then load the profile, which also happens whenever the system starts:
+
+```shell
+sudo apparmor_parser --replace /etc/apparmor.d/pallium
+```
+
+### Building
+The following command builds all files of a release in the directory `dist/bin`, for all architectures. It only requires
+Go and Git. Name single files in order to build only these.
+
+```shell
+go run ./dist/cmd/build
+```
+
+The result only depends on the commit, but not on the computer, the directory or the installed version of Go. This
+allows you to verify that a release corresponds to the source code. The version in the executable comes from Git, so use
+a clone with all tags and without changes, here for the release `v1.2.3`:
+
+```shell
+git clone https://github.com/blechschmidt/pallium && cd pallium
+git checkout v1.2.3
+go run ./dist/cmd/build
+curl -L https://github.com/blechschmidt/pallium/releases/download/v1.2.3/SHA256SUMS | diff - dist/bin/SHA256SUMS
+```
+
+[`dist/downloads.txt`](/dist/downloads.txt) determines the versions and checksums of Tor and gVisor, and that of the
+compiler. To update them, change the version in the addresses and replace the checksums:
+
+* **Tor** comes from the [expert bundle](https://download.torproject.org/tor/) of the Tor Browser. The file
+  `sha256sums-signed-build.txt` in the directory of the version contains the checksums, and
+  `sha256sums-signed-build.txt.asc` the signature. The Tor Project explains
+  [how to verify it](https://support.torproject.org/tor-browser/getting-started/verifying-tor-browser/).
+* **gVisor** publishes SHA-512 checksums. After you have compared the file with the one that ends with `.sha512`,
+  calculate the other checksum with `sha256sum`. Releases have the names on [its
+  list](https://github.com/gvisor/gvisor/tags).
+* **Go** shows the checksums on [its website](https://go.dev/dl/). The line `toolchain` in `go.mod` has to contain the
+  same version.
+
+`go test ./dist` checks the table. The build fails if the license of a program has changed, or if a program needs a
+further library.
 
 ## CLI Usage
 

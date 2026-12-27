@@ -1,4 +1,4 @@
-package vm
+package dist
 
 import (
 	"bytes"
@@ -7,22 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
-
-// newTestHarness returns a harness with an empty cache directory.
-func newTestHarness(t *testing.T) *Harness {
-	t.Helper()
-	t.Setenv(CacheEnv, t.TempDir())
-	h, err := NewHarness(t.Logf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return h
-}
 
 func checksum(data []byte) string {
 	sum := sha256.Sum256(data)
@@ -65,12 +55,12 @@ func TestFetch(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.path+" "+test.wantErr, func(t *testing.T) {
-			h := newTestHarness(t)
+			directory := filepath.Join(t.TempDir(), "downloads")
 			requests.Store(0)
-			d := download{URL: server.URL + test.path, SHA256: test.sha256}
+			d := Download{URL: server.URL + test.path, SHA256: test.sha256}
 			// The second call must use the cache, or fail again.
 			for range 2 {
-				path, err := h.fetch(t.Context(), d)
+				path, err := d.Fetch(t.Context(), directory, t.Logf)
 				if test.wantErr != "" {
 					if err == nil || !strings.Contains(err.Error(), test.wantErr) {
 						t.Fatalf("error = %v, want %q", err, test.wantErr)

@@ -1492,17 +1492,44 @@ There are only four reasons to start another program:
 `sysutil.LookupTool` finds such a program, and `pallium debug` shows whether it is installed. It looks at the following
 places one after another:
 
-1. The global configuration can name another program or its path. In this case, the next step does not apply.
-2. Programs that come with pallium are in the directory `../lib/pallium`, starting from the directory of the executable.
-   For `/usr/bin/pallium`, this is `/usr/lib/pallium`. The directory only counts if nobody but its owner can write to it
-   and to its parent directories `lib` and `/usr`. Otherwise, another user could make pallium start their program, for
-   example if the executable is in a subdirectory of `/tmp`.
-3. The directories in `PATH`.
-4. `/usr/local/sbin`, `/usr/sbin` and `/sbin`, which are not in the `PATH` of every user.
+1. The global configuration can name another program or its path. In this case, the next two steps do not apply.
+2. Tor and gVisor can be [a part of the executable](#the-bundle).
+3. Programs that have been installed together with pallium are in the directory `../lib/pallium`, starting from the
+   directory of the executable. For `/usr/local/bin/pallium`, this is `/usr/local/lib/pallium`, where `install.sh` puts
+   gVisor. The directory only counts if nobody but its owner can write to it and to its parent directories `lib` and
+   `/usr/local`. Otherwise, another user could make pallium start their program, for example if the executable is in a
+   subdirectory of `/tmp`.
+4. The directories in `PATH`.
+5. `/usr/local/sbin`, `/usr/sbin` and `/sbin`, which are not in the `PATH` of every user.
 
 `TestExternalPrograms` in `cmd/pallium` knows all places in the source code that may look
 for programs or start them, and fails if there is a new one. `TestDependencies` makes sure that other modules do not
 start any.
+
+### The bundle
+
+The package `dist` builds the files of a release. Those whose names contain `bundle` also contain Tor and gVisor, which
+are the only other programs that most users need. The repository contains neither of them. `dist/downloads.txt` has the
+addresses and checksums of the versions from the Tor Project and from gVisor. A build tag and an overlay for the
+compiler make their files a part of the executable, together with their licenses, which `pallium licenses` shows.
+
+A program cannot run from within another file, so the first session that needs it unpacks it (`internal/bundle`):
+
+- The files are in `/var/cache/pallium` if root runs pallium, and otherwise in `pallium` in the directory for caches of
+  the user. Nobody else can write to it.
+- The name of the directory contains a checksum of all files. Another version of pallium thereby unpacks its own
+  programs, and deletes the previous ones. Each session keeps a lock on the directories it uses, so that they stay until
+  its end.
+- The directory gets its name when all files are complete. If one is missing later, for example because a program has
+  cleaned up the cache, the next session unpacks them again.
+
+Tor comes with its own libraries, except for the C library and zlib. It would also look for its configuration and its
+country database at the places of the computer on which it was built. `useBundledTor` sets all of these paths. Tor needs
+the C library of GNU. If it is missing, as on Alpine Linux, pallium behaves as if Tor were not a part of the executable.
+
+The same commit always results in the same files, see [Building](/README.md#building). The version of Go is therefore
+fixed by `go.mod`, and `dist.Environment` ignores the settings of the user. `TestRelease` runs such an executable on
+unmodified systems of several distributions.
 
 ## Packages
 
@@ -1519,6 +1546,7 @@ start any.
 | `internal/security` | Privileges of pallium, and the user on whose behalf it runs |
 | `internal/netaddr` | Parsing addresses and networks |
 | `internal/reexec` | Hidden commands: starting pallium again in another role |
+| `internal/bundle` | [Tor and gVisor in the executable](#the-bundle) |
 | `internal/ipc` | Messages with file descriptors over Unix sockets |
 | `internal/sysutil` | Cleanup, processes in the background, their output, external programs, kernel parameters |
 | `internal/supervisor` | Both sides of the connection between front end and supervisor, including questions to the user |
@@ -1540,7 +1568,9 @@ start any.
 | `internal/dhcp` | Configuration of the machines at a bridge: DHCP and router advertisements |
 | `internal/terminal` | Pseudoterminals, raw mode, copying between two terminals, and asking the user a question |
 | `internal/dns` | Reading and writing `resolv.conf`, and passing DNS queries on, also over TCP |
+| `extra/licensing` | The licenses of everything that is part of an executable |
 | `extra/tor-browser/firefox_wrapper` | A separate program that starts Firefox with further settings |
+| `dist` | Building the [files of a release](#the-bundle) |
 
 ## Rules for new code
 

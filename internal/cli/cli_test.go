@@ -262,15 +262,7 @@ func TestLicenses(t *testing.T) {
 		t.Fatal("cannot determine the modules in this program")
 	}
 	for _, module := range info.Deps {
-		want := "go.txt"
-		if repository, ok := strings.CutPrefix(module.Path, "github.com/"); ok {
-			want = strings.ReplaceAll(repository, "/", "-") + ".txt"
-		} else if module.Path == "gvisor.dev/gvisor" {
-			want = "gvisor.txt"
-		} else if !strings.HasPrefix(module.Path, "golang.org/x/") {
-			want = module.Path
-		}
-		if !names[want] {
+		if want := licensing.OfModule(module.Path); !names[want] {
 			t.Errorf("there is no license %s for the module %s", want, module.Path)
 		}
 	}

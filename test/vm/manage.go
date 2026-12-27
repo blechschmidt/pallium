@@ -7,12 +7,13 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/blechschmidt/pallium/dist"
 )
 
 // shellTimeout limits how long a virtual machine for interactive use can run.
@@ -155,8 +156,8 @@ func (h *Harness) Clean(ctx context.Context) error {
 		}
 	}
 	keep := map[string]bool{ImageKey(): true}
-	for _, d := range append([]download{baseImage}, toolDownloads()...) {
-		keep[d.SHA256[:12]+"-"+path.Base(d.URL)] = true
+	for _, d := range slices.Concat([]download{baseImage}, toolDownloads(), dist.HelperDownloads("amd64")) {
+		keep[d.Name()] = true
 	}
 	for _, dir := range []string{"images", "downloads"} {
 		entries, err := os.ReadDir(h.path(dir))
