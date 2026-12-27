@@ -312,6 +312,7 @@ const (
 	goDownload     = "download https://example.org/go.tar.gz"
 	compilation    = "CGO_ENABLED=0 go build -trimpath -ldflags=-s -w ... ./cmd/pallium in repository"
 	noQEMU         = "Error: The integration tests need the program qemu-system-x86_64, but this distribution has no package with it.\n"
+	newKernel      = "The kernel has been updated. Restart the system before you use pallium.\n"
 )
 
 // TestInstallScript runs install.sh on imaginary computers. TestInstallation runs it on real distributions, but needs the internet.
@@ -493,7 +494,7 @@ func testPackageManagers(t *testing.T) {
 	t.Run("new kernel", func(t *testing.T) { // On Arch Linux, the update deletes the modules of the one that is running.
 		c := newComputer(t, arch, "pacman")
 		c.addProgram("uname", `[ "$1" = -r ] && echo 1.2.3 || echo x86_64`)
-		if output := c.succeed("--noconfirm", "--dependencies-only"); !strings.HasSuffix(output, "\nThe kernel has been updated. Restart the system before you use pallium.\n") {
+		if output := c.succeed("--noconfirm", "--dependencies-only"); !strings.HasSuffix(output, "\n"+newKernel) {
 			t.Errorf("got %q", output)
 		}
 	})

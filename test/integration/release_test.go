@@ -83,7 +83,8 @@ func TestInstallation(t *testing.T) {
 	})
 	t.Run("again", func(t *testing.T) { // There is nothing left to do.
 		output := install(t, "--dependencies-only")
-		if lines := strings.Split(output, "\n"); len(lines) != 3 || !strings.HasPrefix(lines[1], "Detected package manager: ") {
+		// On Arch Linux, the first run has updated the kernel.
+		if !regexp.MustCompile(`^Pallium Installation Script\nDetected package manager: \S+\n$`).MatchString(strings.TrimSuffix(output, newKernel)) {
 			t.Errorf("got %q", output)
 		}
 	})
