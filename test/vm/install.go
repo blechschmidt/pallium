@@ -38,11 +38,8 @@ func (h *Harness) installQEMU(ctx context.Context) (*qemu, error) {
 	if _, err := q.version(ctx); err == nil {
 		return q, nil // another process has installed it in the meantime
 	}
-	if _, err := os.Stat(dir); err == nil {
-		h.logf("The QEMU in %s does not work any more. Installing it again.", dir)
-		if err := os.RemoveAll(dir); err != nil {
-			return nil, err
-		}
+	if err := ctx.Err(); err != nil {
+		return nil, err // This is why the program has failed. It can still work.
 	}
 	for _, program := range []string{"apt-get", "dpkg-deb"} {
 		if _, err := exec.LookPath(program); err != nil {
@@ -50,7 +47,11 @@ func (h *Harness) installQEMU(ctx context.Context) (*qemu, error) {
 		}
 	}
 
-	h.logf("QEMU is not installed. Downloading it into %s", dir)
+	if _, err := os.Stat(dir); err == nil {
+		h.logf("The QEMU in %s does not work any more. Installing it again.", dir)
+	} else {
+		h.logf("QEMU is not installed. Downloading it into %s", dir)
+	}
 	tmp, err := h.temporaryDir("qemu")
 	if err != nil {
 		return nil, err
@@ -68,8 +69,11 @@ func (h *Harness) installQEMU(ctx context.Context) (*qemu, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the downloaded QEMU does not work: %w", err)
 	}
+	if err := errors.Join(os.RemoveAll(dir), os.Rename(install, dir)); err != nil {
+		return nil, err
+	}
 	h.logf("Installed QEMU %s", version)
-	return q, os.Rename(install, dir)
+	return q, nil
 }
 
 // privateQEMU returns the QEMU in a directory into which the packages were extracted.

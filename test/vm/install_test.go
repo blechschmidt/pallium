@@ -3,10 +3,48 @@ package vm
 import (
 	"archive/tar"
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+// TestInstallQEMU checks that the harness keeps its QEMU as long as it does not have a better one.
+func TestInstallQEMU(t *testing.T) {
+	for name, test := range map[string]struct {
+		script      string
+		interrupted bool
+		want        error
+	}{
+		"works":       {"echo QEMU emulator version 1.0", false, nil},
+		"interrupted": {"echo QEMU emulator version 1.0", true, context.Canceled},
+		"broken":      {"exit 1", false, errNoQEMU},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newTestHarness(t)
+			t.Setenv("PATH", t.TempDir()) // Without apt-get, it is not possible to install another one.
+			program := privateQEMU(h.path("qemu", "root")).system
+			if err := os.MkdirAll(filepath.Dir(program), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(program, []byte("#!/bin/sh\n"+test.script+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if test.interrupted {
+				cancel()
+			}
+			if q, err := h.installQEMU(ctx); !errors.Is(err, test.want) || (q != nil) != (test.want == nil) {
+				t.Errorf("got %+v and the error %v, want the error %v", q, err, test.want)
+			}
+			if _, err := os.Stat(program); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
 
 func TestExtractTar(t *testing.T) {
 	var archive bytes.Buffer
