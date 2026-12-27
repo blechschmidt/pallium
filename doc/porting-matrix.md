@@ -437,7 +437,7 @@ of the row:
 | SBX-19 | A Unix socket proxy relays audio to the PulseAudio daemon of the calling user ([F34](#findings)) | `README.md:266`, `pallium/audio.py:119` | `pallium/audio.py` | `internal/audio` | `integration.TestAudio/proxy` | pass |
 | SBX-20 | As root, the application can run as another real user, which the property `user` selects ([F36](#findings)) | `README.md:287`, `pallium/profiles.py:113` | `pallium/profiles.py`, `pallium/sandbox.py` | `internal/sandbox` | `integration.TestRealUser` | pass |
 | SBX-21 | With gVisor, a program in any other namespace than the last one, which `--namespace` selects, runs without gVisor | `README.md:225`, `pallium/sandbox.py:635` | `pallium/sandbox.py` | `internal/netns`, `internal/session` | `integration.TestGVisorSandbox/namespace` | pass |
-| SBX-22 | Without `gui`, programs that see the files of the host can use the X11 server of the user, also if it requires a cookie ([F70](#findings)) | `doc/examples.md:130` | `pallium/sandbox.py` | `internal/gui` | `integration.TestGUI/default` | pass |
+| SBX-22 | Without `gui`, programs that see the files of the host can use the X11 server of the user, also if it requires a cookie ([F70](#findings)) | `doc/examples.md:130` | `pallium/sandbox.py` | `internal/gui` | `integration.TestGUI/default`, `integration.TestGUI/home` | pass |
 
 SBX-16 is not necessary: the Python version never uses these options, and in Go, pallium itself takes the place of
 `gvisor-init` ([F42](#findings)).

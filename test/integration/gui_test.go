@@ -168,6 +168,20 @@ func TestGUI(t *testing.T) {
 		}
 	})
 
+	t.Run("home", func(t *testing.T) {
+		// Usually, the cookies are in the home directory of the user who runs the programs, and no variable says so.
+		settings, home, name := "{}", os.Getenv("HOME"), currentUser(t)
+		if privileged() {
+			settings, home, name = fmt.Sprintf(`{"user": %q}`, d.account.Username), d.account.HomeDir, d.account.Username
+		}
+		path := filepath.Join(home, ".Xauthority")
+		d.run(t, "cp", "--no-clobber", os.Getenv("XAUTHORITY"), path)
+		t.Cleanup(func() { d.run(t, "rm", path) })
+		t.Setenv("XAUTHORITY", "") // This restores the variable at the end.
+		os.Unsetenv("XAUTHORITY")
+		d.showWindow(t, settings, name)
+	})
+
 	t.Run("expose", func(t *testing.T) {
 		check := d.newSessionCheck(t)
 		screen := d.display + ".1" // not the default one
