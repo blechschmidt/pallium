@@ -48,6 +48,9 @@ type Program struct {
 	// ExtraFiles are further files, starting with file descriptor 3. In contrast to the standard files, gVisor gets them as they
 	// are, with all consequences that the type stdio prevents.
 	ExtraFiles []*os.File
+
+	// socket replaces the program, see [Namespace.ServeOnGuest].
+	socket *GuestSocket
 }
 
 // User is the identity of a program.
@@ -70,10 +73,14 @@ type (
 		NoNewPrivileges bool
 		Umask           *int
 		Terminal        *terminal.Size
+		Socket          *socketInstruction `json:",omitempty"`
 
 		// ownTerminal says that the standard files are a terminal that belongs to the program. Clients cannot set it.
 		ownTerminal bool
 	}
+
+	// socketInstruction is a GuestSocket. The request does not need anything else then, except for the user.
+	socketInstruction struct{ Path, Target ipc.Bytes }
 
 	// signalRequest is any further message of a client.
 	signalRequest struct {
@@ -127,6 +134,9 @@ func startProgram(ctx context.Context, conn *ipc.Conn, program Program) (*Proces
 	request := programRequest{
 		Args: ipc.Convert[ipc.Bytes](program.Args), Env: ipc.Convert[ipc.Bytes](program.Env), Dir: ipc.Bytes(program.Dir),
 		OptionalDir: program.OptionalDir, User: program.User, NoNewPrivileges: program.NoNewPrivileges, Umask: program.Umask, Terminal: program.Terminal,
+	}
+	if socket := program.socket; socket != nil {
+		request.Socket = &socketInstruction{ipc.Bytes(socket.Path), ipc.Bytes(socket.Target)}
 	}
 	return requestProgram(ctx, conn, request, files, program.Terminal != nil)
 }

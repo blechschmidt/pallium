@@ -192,6 +192,9 @@ func (s *server) withAccessOf(user *User, f func() error) error {
 
 // start starts a program on the kernel of the host.
 func (s *server) start(request programRequest, files []*os.File) (_ *startedProgram, err error) {
+	if request.Socket != nil {
+		return nil, errOnlyOnGuest
+	}
 	directory, err := s.workingDirectory(request)
 	if err != nil {
 		return nil, err

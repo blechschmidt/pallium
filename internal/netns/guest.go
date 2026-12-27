@@ -173,6 +173,9 @@ type wrapper struct {
 }
 
 func (w *wrapper) start(request programRequest, files []*os.File) (_ *startedProgram, err error) {
+	if socket := request.Socket; socket != nil {
+		return w.serveSocket(GuestSocket{Path: string(socket.Path), Target: string(socket.Target)})
+	}
 	if w.request.Position != nil {
 		if _, err := files[0].Seek(*w.request.Position, io.SeekStart); err != nil {
 			return nil, err
