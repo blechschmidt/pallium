@@ -11,6 +11,10 @@
 // The wrapper adds a policy to the installation of the browser. Only the programs that it starts see this version, and what they
 // change in the directory of the installation is lost at the end. The Tor Browser also stores its profile there, so that it uses Tor
 // again when it is started in the usual way.
+//
+// To build the program, run this command in the directory of the repository:
+//
+//	go build ./extra/tor-browser/firefox_wrapper
 package main
 
 import (
