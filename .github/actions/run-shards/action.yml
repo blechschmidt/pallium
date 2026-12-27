@@ -1,0 +1,48 @@
+name: Run shards
+description: Runs shards of the integration tests in virtual machines. The action setup-vm must come first.
+
+inputs:
+  shards:
+    description: Names of shards and groups, separated by spaces
+    required: true
+  release:
+    description: Path of the bundle for the shards that test a release. They build one if there is none.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Run the tests
+      shell: bash
+      env:
+        SHARDS: ${{ inputs.shards }}
+        RELEASE: ${{ inputs.release }}
+      run: |
+        # shellcheck disable=SC2086 # These are several names.
+        vmtest run -logs logs -release "$RELEASE" $SHARDS
+
+    - name: Summarize the results
+      if: ${{ !cancelled() }}
+      shell: bash
+      run: |
+        shopt -s nullglob
+        results=(logs/*/result.json)
+        if [ ${#results[@]} = 0 ]; then
+          exit
+        fi
+        {
+          echo "| Shard | Result | Time | Passed | Failed | Skipped |"
+          echo "| --- | --- | ---: | ---: | ---: | ---: |"
+          jq --raw-output '"| \(.shard) | \(.status) | \(.seconds | round) s | \(.passed) | \(.failed) | \(.skipped) |"' "${results[@]}"
+          if failed=$(grep --no-filename --extended-regexp '^ *--- FAIL' logs/*/output.log); then
+            printf '\n```\n%s\n```\n' "$failed"
+          fi
+        } | tee -a "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload the logs
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: logs-${{ inputs.shards }}
+        path: logs
+        retention-days: 14

@@ -6,7 +6,8 @@ but not that of the computer on which you start the tests.
 
 The unit tests are next to the code. `go test ./...` runs them and skips the integration tests. Some tests of
 `internal/transfer` need the system call `openat2`, which some containers and services block. `go test -v` shows whether
-they were skipped.
+they were skipped. If a C compiler is installed, `GORACE=atexit_sleep_ms=0 go test -race ./...` also looks for data
+races. Without the variable, processes wait for a second before they end, which is too long for some tests.
 
 - [Running the tests](#running-the-tests)
 - [Adding tests](#adding-tests)
@@ -368,20 +369,33 @@ before each run.
 
 ## Continuous integration
 
-- GitHub's runners for Linux support KVM, but only root may use it at first. This rule allows it for everybody:
+[`run-tests.yml`](../.github/workflows/run-tests.yml) runs after each push:
 
-  ```sh
-  echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-  sudo udevadm control --reload-rules
-  sudo udevadm trigger --name-match=kvm
-  ```
+| Job | Content |
+|---|---|
+| Formatting, vet and unit tests | Also checks the modules, the shell scripts and the workflows, and looks for data races |
+| Other systems than Linux | The only thing that pallium does on macOS is to say that it does not work there |
+| Release | The workflow [`build.yml`](../.github/workflows/build.yml): builds the files of a release, starts each one on its architecture, which QEMU emulates, compares them with those that another system builds, uses Tor and gVisor on 64-bit ARM, and runs each shard of the group `distributions` in a job |
+| Disk image | Creates the [disk image](#updating-the-disk-image) if it has changed. The cache contains it for the following jobs and runs. |
+| Integration tests | One job for each other group |
+| Installation | The group `installation`, but only if somebody has started the workflow manually |
+| Result | Succeeds if all others do. Rules for branches can require this one. |
 
-- Set `PALLIUM_VM_ACCEL=kvm`, so that the job fails instead of becoming slow if KVM does not work.
-- Cache the directory `images` of `$PALLIUM_VM_CACHE` with the output of `vmtest key` as the cache key. The disk image
-  contains an SSH key that is valid only for the virtual machines.
-- `vmtest list -json` prints the names of the shards as a JSON array, for example for a job matrix. With `-groups`,
-  these are the names of the groups.
-- Upload the directory given with `vmtest run -logs <directory>` as an artifact.
+The summary of a run shows the results of the shards. Each job with virtual machines uploads their
+[logs](#running-the-tests), which stay available for two weeks.
+
+GitHub's runners support KVM. If it does not work on one of them, the job shows a warning and uses software emulation.
+Set `PALLIUM_VM_ACCEL` to `kvm` if it should fail instead.
+
+[`deploy.yml`](../.github/workflows/deploy.yml) uses the same `build.yml` for tags such as `v1.2.3`. If everything has
+succeeded, it creates attestations for the files and a draft of the release, which a maintainer has to publish. If
+somebody starts it manually for a branch, there is no draft, and the files are an artifact of the run.
+
+The workflows refer to the actions of others by commits, because tags can change. `actionlint` checks the workflows:
+
+```sh
+go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+```
 
 ## Testing the harness
 

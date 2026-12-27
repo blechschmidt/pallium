@@ -1,0 +1,40 @@
+name: Set up virtual machines
+description: Installs Go and vmtest, the harness of the integration tests, in the checked out repository.
+
+outputs:
+  image-key:
+    description: Identifies the disk image of the virtual machines
+    value: ${{ steps.harness.outputs.image-key }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+
+    # GitHub's runners support KVM, but only root may use it at first.
+    - name: Allow hardware virtualization
+      shell: bash
+      run: |
+        if [ -e /dev/kvm ]; then
+          echo 'KERNEL=="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload
+          sudo udevadm trigger --name-match=kvm --settle
+        fi
+
+    # The harness downloads QEMU.
+    - name: Install the harness
+      id: harness
+      shell: bash
+      run: |
+        go build -o "$RUNNER_TEMP/bin/vmtest" ./test/vm/cmd/vmtest
+        echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+        PATH=$RUNNER_TEMP/bin:$PATH
+        echo "image-key=$(vmtest key)" >> "$GITHUB_OUTPUT"
+        vmtest info | tee "$RUNNER_TEMP/info"
+        if ! grep --quiet '^Accelerator: *kvm' "$RUNNER_TEMP/info"; then
+          echo "::warning::This runner does not support hardware virtualization. The tests take up to ten times longer without it."
+        fi
+        df -h ~

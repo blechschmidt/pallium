@@ -1,46 +1,207 @@
+# See "Continuous integration" in test/README.md.
 name: Pallium Tests
+
 on: [push, workflow_dispatch]
+
+permissions:
+  contents: read
+
+# The tests of a commit stop as soon as there is a new one on the same branch.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  Run-Pallium-Tests:
-    runs-on: ubuntu-latest
+  check:
+    name: Formatting, vet and unit tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v3
-      - uses: actions/setup-go@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version: '>=1.18.0'
-      - name: Set up Python and Go
-        uses: actions/setup-python@v4
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          python-version: '3.10'
-      - name: Display environment info
-        run: id && go version
-      - name: Install dependencies
-        run: |
-          sudo ./install.sh --noconfirm --dependencies-only --test-dependencies
-          sudo apt-get -y install python3-seccomp openvpn tor nftables dnsmasq isc-dhcp-client socat
-          sudo systemctl disable dnsmasq.service
-      - name: Install pallium
-        run: sudo pip install -vvvv .
-      - name: Prepare environment
-        run: |
-          sudo systemctl stop systemd-resolved
-          sudo bash -c 'rm /etc/resolv.conf
-          echo "nameserver 1.1.1.1" > /etc/resolv.conf'
-          sudo iptables -P FORWARD ACCEPT
-          sudo ip6tables -P FORWARD ACCEPT
-      #- name: Setup upterm session
-      #  uses: lhotari/action-upterm@v1
+          go-version-file: go.mod
 
-      # cf. https://ubuntu.com/blog/ubuntu-23-10-restricted-unprivileged-user-namespaces
-      - name: Allow Unconfined NS
+      - name: Check the formatting
         run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_unconfined=0
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          gofmt -d . | tee "$RUNNER_TEMP/changes"
+          [ ! -s "$RUNNER_TEMP/changes" ]
 
-      - name: Run CLI tests
-        timeout-minutes: 30
-        run: cd tests && python test_cli.py -v
-      - name: Run sandbox tests
-        timeout-minutes: 30
-        run: cd tests && python test_sandbox.py -v
-      # The API tests need the servers of test/services, which run in the virtual machines of test/vm. See test/README.md.
+      - name: Check the modules
+        run: |
+          go mod tidy -diff
+          go mod verify
+
+      - name: Vet
+        run: |
+          go vet ./...
+          GOARCH=386 go vet ./...
+
+      - name: Check the scripts and workflows
+        run: |
+          git ls-files -z '*.sh' | xargs -0 shellcheck
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+      # The releases do not use cgo either.
+      - name: Run the unit tests
+        env:
+          CGO_ENABLED: 0
+        run: |
+          # Ubuntu only allows user namespaces for programs with an AppArmor profile.
+          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+          go test ./...
+
+      - name: Run the unit tests with the race detector
+        env:
+          # By default, every program waits for a second before it ends, which is too long for some tests.
+          GORACE: atexit_sleep_ms=0
+        run: go test -race ./...
+
+  other-systems:
+    name: Other systems than Linux
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Pallium only says that it does not work
+        run: |
+          go build -o pallium-for-macos ./cmd/pallium
+          status=0
+          output=$(./pallium-for-macos list 2>&1) || status=$?
+          echo "$output"
+          [ "$status $output" = "1 Incompatible operating system. Only Linux is supported." ]
+
+  release:
+    name: Release
+    uses: ./.github/workflows/build.yml
+
+  # The disk image contains all programs that the tests need. It takes a few minutes to create it, so it is stored for later runs.
+  image:
+    name: Disk image
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    outputs:
+      key: ${{ steps.vm.outputs.image-key }}
+      groups: ${{ steps.lists.outputs.groups }}
+      installations: ${{ steps.lists.outputs.installations }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-vm
+        id: vm
+
+      - name: List the tests
+        id: lists
+        run: |
+          {
+            # The group distributions belongs to the workflow build.yml.
+            echo "groups=$(vmtest list -json -groups | jq --compact-output '. - ["distributions"]')"
+            echo "installations=$(vmtest list -json installation)"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Look for the image
+        id: stored
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pallium-vm/images
+          key: vm-image-${{ steps.vm.outputs.image-key }}
+          lookup-only: true
+
+      - name: Create the image
+        if: steps.stored.outputs.cache-hit != 'true'
+        run: vmtest image
+
+      - name: Store the image
+        if: steps.stored.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pallium-vm/images
+          key: vm-image-${{ steps.vm.outputs.image-key }}
+
+      - name: Upload the logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-image
+          path: ~/.cache/pallium-vm/logs
+          retention-days: 14
+
+  integration:
+    name: Integration tests
+    needs: image
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.image.outputs.groups) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-vm
+
+      # If the image is not there anymore, the harness creates it.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pallium-vm/images
+          key: vm-image-${{ needs.image.outputs.key }}
+
+      - uses: ./.github/actions/run-shards
+        with:
+          shards: ${{ matrix.group }}
+
+  # These tests depend on the servers of the distributions, so somebody has to start them.
+  installation:
+    name: Installation
+    needs: image
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.image.outputs.installations) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-vm
+
+      - uses: ./.github/actions/run-shards
+        with:
+          shards: ${{ matrix.shard }}
+
+  # Rules for branches can require this job, whose name does not depend on the list of tests.
+  result:
+    name: Result
+    needs: [check, other-systems, release, image, integration, installation]
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Check the results of all jobs
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: |
+          jq --raw-output 'to_entries[] | "\(.key): \(.value.result)"' <<< "$JOBS"
+          jq --exit-status 'del(.installation | select(.result == "skipped")) | all(.result == "success")' <<< "$JOBS" > /dev/null
