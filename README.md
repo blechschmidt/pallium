@@ -336,7 +336,9 @@ configuration file of the pallium profile called `demo`, we use the `run` comman
 launches a shell inside. Inside the session, we use `curl` again to confirm that the traffic is now routed through Tor.
 In a second shell spawned by `tmux`, we demonstrate the use of the `shell` command, spawning a bash inside the session
 running on the left side. You can see that upon running `curl` inside the session in the right `tmux` panel, the
-connection establishment is logged on the left side.
+connection establishment is logged on the left side. The recording shows the Python version of pallium. The Go version
+only logs connections if you start it with `pallium --loglevel DEBUG run demo`, because the messages would disturb other
+programs in the terminal.
 
 ## GUI Commands and Audio
 

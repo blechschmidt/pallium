@@ -111,7 +111,7 @@ func (c *connections) connect(request connectionRequest, first *stack.PacketBuff
 		c.end(request.id)
 		return
 	}
-	forwarder := tcp.NewForwarder(c.stack, 0, 1, func(request *tcp.ForwarderRequest) { c.accept(request, outside) })
+	forwarder := tcp.NewForwarder(c.stack, 0, 1, func(request *tcp.ForwarderRequest) { c.accept(request, server, outside) })
 	if !forwarder.HandlePacket(request.id, first) { // The packet is invalid.
 		outside.Reset()
 		c.end(request.id)
@@ -136,7 +136,7 @@ func (c *connections) dial(server netip.AddrPort) (*relay.TCP, error) {
 }
 
 // accept establishes the connection to the program and passes the data on in both directions.
-func (c *connections) accept(request *tcp.ForwarderRequest, outside *relay.TCP) {
+func (c *connections) accept(request *tcp.ForwarderRequest, server netip.AddrPort, outside *relay.TCP) {
 	upload := c.uploads.Begin()
 	defer upload.End()
 	id := request.ID()
@@ -147,5 +147,6 @@ func (c *connections) accept(request *tcp.ForwarderRequest, outside *relay.TCP) 
 		outside.Reset()
 		return
 	}
+	slog.Debug("a program has connected to a server", "address", server)
 	upload.Run(stream, outside)
 }
