@@ -1,9 +1,11 @@
 package gui
 
 import (
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,6 +33,7 @@ const (
 
 	socketName   = "socket"
 	pixelsName   = "pixels"
+	ignoredName  = "apport-ignore.xml" // see ignoreErrors
 	clientSocket = clientDirectory + "/server/" + socketName
 
 	// The server writes the content of the windows to a file that the client can read. Xpra requires that it has at least the first
@@ -97,11 +100,39 @@ func (n *nested) createFiles(cookie []byte) (files, error) {
 				return files{}, err
 			}
 		}
+		if part.directory == f.client {
+			if err := ignoreErrors(filepath.Join(part.directory, ignoredName), n.path); err != nil {
+				return files{}, err
+			}
+		}
 		if err := handOver(part.directory, part.owner); err != nil {
 			return files{}, err
 		}
 	}
 	return f, nil
+}
+
+// ignoreErrors writes a file for apport, which is a part of Ubuntu and reports errors in Python programs. For this purpose, it
+// examines all packages that the program needs. If this is the client of Xpra, no window changes for many seconds, although most of the
+// errors do not matter otherwise. With the file, apport ignores them.
+func ignoreErrors(path, program string) error {
+	program, err := filepath.EvalSymlinks(program)
+	if err != nil {
+		return err
+	}
+	type ignored struct {
+		Program string `xml:"program,attr"`
+		// Changed says until which date of change this applies to the program, because a user may be interested in later versions.
+		Changed int64 `xml:"mtime,attr"`
+	}
+	content, err := xml.Marshal(struct {
+		XMLName xml.Name `xml:"apport"`
+		Ignored ignored  `xml:"ignore"`
+	}{Ignored: ignored{program, math.MaxInt64}})
+	if err != nil {
+		return err
+	}
+	return writeFile(path, content, nil)
 }
 
 // handOver gives a directory to a user, with everything in it. Until then, only the current user has access to the directory. If it
@@ -191,5 +222,11 @@ func (n *nested) clientEnvironment(f files) []string {
 	if len(n.cookie) > 0 {
 		access.Authority = filepath.Join(f.client, authorityName)
 	}
-	return sysutil.SetVariables(access.Environment(n.Owner.Environment(os.Environ())), append(xpraVariables(f.client), "GDK_BACKEND=x11")...)
+	return sysutil.SetVariables(access.Environment(n.Owner.Environment(os.Environ())), append(xpraVariables(f.client),
+		"GDK_BACKEND=x11",
+		// Version 3 adds its logo to the icon of each window. This fails with the current version of Pillow, for example on Ubuntu 24.04, so
+		// that the windows have no icon at all.
+		"XPRA_ICON_OVERLAY=0",
+		"APPORT_IGNORE_FILE="+filepath.Join(f.client, ignoredName),
+	)...)
 }

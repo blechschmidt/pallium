@@ -38,6 +38,9 @@ var (
 		{"idle-timeout", "0"}, {"server-idle-timeout", "0"}, {"use-display", "no"}, {"chdir", ""},
 		// The programs use the property "audio" instead.
 		{"audio", "no"}, {"pulseaudio", "no"}, {"speaker", "disabled"}, {"microphone", "disabled"},
+		// Although there is no sound, version 3 would delay the content of the windows for it. While an image waits, a change of its window
+		// can release its memory, which ends the server.
+		{"av-sync", "no"},
 		// Everything else would only be useful for a server on another computer, or give programs access to the host.
 		{"auth", "none"}, {"encryption", ""}, {"tcp-encryption", ""}, {"mdns", "no"}, {"html", "off"}, {"http", "no"},
 		{"ssh-upgrade", "no"}, {"ssl-upgrade", "no"}, {"websocket-upgrade", "no"}, {"systemd-run", "no"}, {"start-via-proxy", "no"},

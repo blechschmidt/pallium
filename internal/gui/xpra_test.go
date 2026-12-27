@@ -36,8 +36,13 @@ func TestCreateFiles(t *testing.T) {
 
 func testCreateFiles(t *testing.T, owner sandbox.Account) {
 	directory, isRoot := t.TempDir(), os.Getuid() == 0
+	program := filepath.Join(t.TempDir(), "<xpra>")
+	link := filepath.Join(t.TempDir(), "xpra")
+	if err := errors.Join(os.WriteFile(program, nil, 0o755), os.Symlink(program, link)); err != nil {
+		t.Fatal(err)
+	}
 	n := &nested{
-		Display: &Display{Settings: Settings{Root: isRoot, Owner: owner}, directory: directory}, cookie: []byte("of the user"),
+		Display: &Display{Settings: Settings{Root: isRoot, Owner: owner}, directory: directory}, path: link, cookie: []byte("of the user"),
 	}
 	f, err := n.createFiles([]byte("of the session"))
 	if err != nil {
@@ -45,7 +50,7 @@ func testCreateFiles(t *testing.T, owner sandbox.Account) {
 	}
 	want := map[string]fs.FileMode{
 		".": fs.ModeDir | 0o755, "etc": fs.ModeDir | 0o755,
-		"client": fs.ModeDir | 0o700, "client/xpra.conf": 0o600, "client/authority": 0o600,
+		"client": fs.ModeDir | 0o700, "client/xpra.conf": 0o600, "client/authority": 0o600, "client/apport-ignore.xml": 0o600,
 		"server": fs.ModeDir | 0o700, "server/xpra.conf": 0o600, "server/authority": 0o600,
 		"sockets": fs.ModeDir | 0o700, "sockets/x": fs.ModeDir | fs.ModeSticky | 0o777,
 	}
@@ -105,6 +110,12 @@ func testCreateFiles(t *testing.T, owner sandbox.Account) {
 				t.Errorf("the configuration of the %s does not contain %q:\n%s", part, option, content)
 			}
 		}
+	}
+
+	content, err := os.ReadFile(filepath.Join(directory, "client/apport-ignore.xml"))
+	escaped := strings.NewReplacer("<", "&lt;", ">", "&gt;").Replace(program)
+	if want := `<apport><ignore program="` + escaped + `" mtime="9223372036854775807"></ignore></apport>`; err != nil || string(content) != want {
+		t.Errorf("got the file %s for apport (%v), want %s", content, err, want)
 	}
 
 	n.cookie, n.directory = nil, t.TempDir() // The X server of the user does not need a cookie.
@@ -205,7 +216,8 @@ func TestClientEnvironment(t *testing.T) {
 		t.Helper()
 		got := slices.Sorted(slices.Values(n.clientEnvironment(files{client: "/session/client"})))
 		want = append(want, "DISPLAY=:0.1", "GDK_BACKEND=x11", "HOME=/home/jane", "TOKEN=secret", "XDG_SESSION_TYPE=x11",
-			"XPRA_OPAQUE_REGION=0", "XPRA_USER_CONF_DIRS=/session/client", "XPRA_USE_RENCODER=0", "XPRA_USE_RENCODEPLUS=0")
+			"XPRA_OPAQUE_REGION=0", "XPRA_USER_CONF_DIRS=/session/client", "XPRA_USE_RENCODER=0", "XPRA_USE_RENCODEPLUS=0",
+			"XPRA_ICON_OVERLAY=0", "APPORT_IGNORE_FILE=/session/client/apport-ignore.xml")
 		slices.Sort(want)
 		if !slices.Equal(got, want) {
 			t.Errorf("got %q, want %q", got, want)
