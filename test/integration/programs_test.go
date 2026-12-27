@@ -411,11 +411,12 @@ func TestExecutable(t *testing.T) {
 // TestRestrictions checks that pallium explains why it does not work on systems that restrict user namespaces.
 func TestRestrictions(t *testing.T) {
 	requireTester(t)
-	for _, test := range []struct{ name, value, want string }{
-		{"user/max_user_namespaces", "0", "cannot start the supervisor of the session: "},
-		{"user/max_user_namespaces", "2", "cannot create the namespaces: "}, // one for the supervisor and one for the first set
-		{"user/max_net_namespaces", "1", "user.max_net_namespaces"},
-		{"kernel/apparmor_restrict_unprivileged_userns", "1", "kernel.apparmor_restrict_unprivileged_userns=1"},
+	const increase = "set them to a higher number"
+	for _, test := range []struct{ name, value, want, solution string }{
+		{"user/max_user_namespaces", "0", "cannot start the supervisor of the session: ", increase},
+		{"user/max_user_namespaces", "2", "cannot create the namespaces: ", increase}, // one for the supervisor and one for the first set
+		{"user/max_net_namespaces", "1", "user.max_net_namespaces", increase},
+		{"kernel/apparmor_restrict_unprivileged_userns", "1", "kernel.apparmor_restrict_unprivileged_userns=1", "install the AppArmor profile"},
 	} {
 		t.Run(test.name+"="+test.value, func(t *testing.T) {
 			setting := strings.ReplaceAll(test.name, "/", ".")
@@ -429,8 +430,8 @@ func TestRestrictions(t *testing.T) {
 			frontEnd := startFrontEnd(t, newSessionConfig(t).script("true"), nil)
 			status, out := frontEnd.wait(), frontEnd.text()
 			t.Log(out)
-			if status != 1 || !strings.Contains(out, test.want) || !strings.Contains(out, "As root, set") {
-				t.Errorf("got the status %d, want 1 and a message that contains %q and a solution", status, test.want)
+			if status != 1 || !strings.Contains(out, test.want) || !strings.Contains(out, "As root, "+test.solution) {
+				t.Errorf("got the status %d, want 1 and a message that contains %q and the advice to %s", status, test.want, test.solution)
 			}
 			check.nothingRemains()
 		})
