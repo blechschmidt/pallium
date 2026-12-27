@@ -6,7 +6,8 @@ line option, configuration property and Python test, and also covers features th
 Use it to see what is still missing, where a feature comes from and which test proves that it works. A Python file may
 be deleted only when every row that names it has one of the final statuses.
 
-Sections: [Installation and distribution](#installation-and-distribution),
+Sections: [Complete runs of the integration tests](#complete-runs-of-the-integration-tests),
+[Installation and distribution](#installation-and-distribution),
 [Profiles, sessions and runtime behavior](#profiles-sessions-and-runtime-behavior), [Command line](#command-line),
 [Configuration properties](#configuration-properties), [Hops](#hops), [Sandbox behavior](#sandbox-behavior),
 [Networking behavior](#networking-behavior), [Bridge behavior](#bridge-behavior),
@@ -56,6 +57,41 @@ of the row:
 | T14 | Packaging, installation and CI |
 | T15 | Documentation, removal of the Python code and final review |
 | T16 | Own code in place of external helper programs |
+
+## Complete runs of the integration tests
+
+If a row has the status "pass" or "substituted" and names an integration test, this test passed in two complete runs of
+the suite on 2026-12-27, one directly after the other. All shards passed in both of them, and each test had the same
+result. The numbers do not include tests that only consist of other tests:
+
+| Group | Shards | First run | Second run |
+|---|---|---|---|
+| `cli-sandbox` | 6 | 535 passed, 2 skipped | 535 passed, 2 skipped |
+| `proxies-tor` | 4 | 175 passed, 2 skipped | 175 passed, 2 skipped |
+| `vpns` | 6 | 174 passed, 0 skipped | 174 passed, 0 skipped |
+| `bridge-routing` | 8 | 270 passed, 0 skipped | 270 passed, 0 skipped |
+| `gui-audio` | 7 | 60 passed, 2 skipped | 60 passed, 2 skipped |
+| **all** | 31 | 1214 passed, 6 skipped | 1214 passed, 6 skipped |
+
+- **Version:** The second run used commit `1d33ce2` for everything. The first one has three parts. After 20 shards with
+  commit `bf08ea3`, other programs on the computer needed its memory. 4 shards then ran with `8606695`, and the other 7
+  with `1d33ce2`, which contains a better version of the harness. The program and the integration tests are the same in
+  all three commits, and each shard has a virtual machine of its own, so the interruptions make no difference.
+- **Network:** No virtual machine could reach another computer, because QEMU blocks all of its connections.
+  `TestSmoke/network` in `test/vm` checks this from inside a machine.
+- **Reboot timer:** All tests that route the whole traffic of a machine belong to the shards `bridge` and `routing`.
+  They ran under `with-reboot-timer`, which was cancelled each time after a check of the connection. It never had to
+  restart a machine.
+- **Skipped tests:** These six tests only make sense for one kind of user. The scenario is tested for the other one:
+
+| Skipped test | Shard | Reason | Tested in |
+|---|---|---|---|
+| `TestExec/privileges` | `cli-root` | Root keeps its privileges in the session | `cli-user` |
+| `TestRuntimeDirectory/not_logged_in` | `cli-user` | Only root can use the account of another user | `cli-root` |
+| `TestSSH/tester/questions/executable_of_root` | `ssh` | Only root can run `ssh` as another user | `ssh`, as root |
+| `TestLeaks/tester/ppp` | `leaks` | A PPP hop requires root privileges | `leaks`, as root |
+| `TestGUI/no_server` | `gui-user` | Only root can remove the directory with the sockets of the X servers | `gui-root` |
+| `TestFirefoxWrapper/files_of_root` | `audio-user` | It is about a program that runs as root | `audio-root` |
 
 ## Installation and distribution
 
