@@ -34,6 +34,8 @@ type palliumClient struct {
 	logLevel string
 	// emptyRoot is the path of a mount namespace from newEmptyRoot if pallium runs in one.
 	emptyRoot string
+	// isThisMachine means that pallium runs on the virtual machine itself instead. See onThisMachine.
+	isThisMachine bool
 }
 
 // newPalliumClient starts a lab. The user of the client is root.
@@ -68,6 +70,9 @@ func (c palliumClient) command(args ...string) *exec.Cmd {
 
 // program returns a command that runs a program as the user who also runs pallium.
 func (c palliumClient) program(name string, args ...string) *exec.Cmd {
+	if c.isThisMachine {
+		return exec.Command(name, args...)
+	}
 	if c.account == nil {
 		return c.lab.Client.Command(context.Background(), name, args...)
 	}
@@ -120,10 +125,34 @@ func (c palliumClient) writeOwn(t *testing.T, name, content string) string {
 	return path
 }
 
+// configDir returns the directory with the profiles and the virtual users of the user.
+func (c palliumClient) configDir() string {
+	if c.account == nil {
+		return "/etc/pallium" // of the client
+	}
+	return filepath.Join(c.account.HomeDir, ".config/pallium")
+}
+
+// addProfile creates a profile that the user can select by its name until the end of the test, and returns its path.
+func (c palliumClient) addProfile(t *testing.T, name, content string) string {
+	t.Helper()
+	path := filepath.Join(c.configDir(), "profiles", name+".json")
+	runCommand(t, c.program("sh", "-ec", `mkdir -p "$(dirname "$0")"; cat > "$0"`, path), content).expect(t, 0, "", "")
+	t.Cleanup(func() { runCommand(t, c.program("rm", path), "").expect(t, 0, "", "") })
+	return path
+}
+
 // newProfile creates a profile with the given properties of the network, and returns its path. The command writes "ready"
 // and waits.
 func newProfile(t *testing.T, network string) string {
 	t.Helper()
+	var properties struct {
+		Bridge struct {
+			Routes []netip.Prefix `json:"routes"`
+		} `json:"bridge"`
+	}
+	json.Unmarshal([]byte(network), &properties) // Some profiles contain mistakes.
+	requireTimerFor(t, properties.Bridge.Routes)
 	path := filepath.Join(sharedDir(t), "profile.json")
 	writeFile(t, path, `{"network": `+network+`, "run": {"command": "echo ready; exec sleep 1120"}}`)
 	return path
@@ -474,7 +503,7 @@ func TestProfileBridge(t *testing.T) {
 	run("dhcp", func(t *testing.T) {
 		start(t, `"name": "vpn", "dhcp": true`)
 		m := newMachine(t)
-		c.shell(t, fmt.Sprintf("ip link add link vpn name vm0 type macvlan mode bridge; ip link set vm0 netns %d name eth0", m.set.PID()))
+		c.attach(t, "vpn", m)
 		if dns := m.configure(t); dns != public4 {
 			t.Errorf("the DHCP server announces the DNS server %q", dns)
 		}

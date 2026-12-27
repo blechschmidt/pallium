@@ -35,6 +35,24 @@ const (
 	`
 	sampleRate    = 44100
 	toneFrequency = 1000
+
+	// closeScript does the same as a window manager if the user closes a window. The argument is its ID.
+	closeScript = `
+import ctypes, sys
+x11 = ctypes.CDLL("libX11.so.6")
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XInternAtom.restype = ctypes.c_ulong
+class Message(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int), ("display", ctypes.c_void_p),
+                ("window", ctypes.c_ulong), ("message_type", ctypes.c_ulong), ("format", ctypes.c_int), ("data", ctypes.c_long * 5)]
+display, window = ctypes.c_void_p(x11.XOpenDisplay(None)), int(sys.argv[1], 0)
+protocols, close = (x11.XInternAtom(display, name, 0) for name in (b"WM_PROTOCOLS", b"WM_DELETE_WINDOW"))
+event = ctypes.create_string_buffer(192)
+message = Message(33, 0, 1, display, window, protocols, 32, (close, 0, 0, 0, 0))
+ctypes.memmove(event, ctypes.byref(message), ctypes.sizeof(message))
+x11.XSendEvent(display, ctypes.c_ulong(window), 0, ctypes.c_long(0), event)
+x11.XSync(display, 0)
+`
 )
 
 // desktop is that of the user tester. If the tests run as root, they call pallium in the same way as sudo does it for this
@@ -42,6 +60,8 @@ const (
 type desktop struct {
 	account    *user.User
 	credential *syscall.Credential // nil if the tests run as the user
+	// client is the computer with the desktop. If it is nil, this is the machine on which the tests run.
+	client *palliumClient
 	// directory contains the files of the servers. It belongs to the user.
 	directory string
 	// display and cookie are those of the X server, see startDisplay.
@@ -63,8 +83,23 @@ func newDesktop(t *testing.T) *desktop {
 	return d
 }
 
+// newDesktop returns the desktop of the user tester on the client of the lab, with an X server and PulseAudio. The test must not
+// need other ones.
+func (c palliumClient) newDesktop(t *testing.T) *desktop {
+	t.Helper()
+	c = c.asTester(t)
+	d := &desktop{account: c.account, credential: lookupTester(t), directory: c.ownDir(t), client: &c}
+	d.startDisplay(t, "-noreset") // Usually, a desktop always has other clients, so its server does not reset itself.
+	d.startSound(t)
+	d.configureXpra(t, "opengl = no\n") // Xpra would look for it for a long time.
+	return d
+}
+
 // command returns a command that runs a program as the user, outside of any session.
 func (d *desktop) command(name string, args ...string) *exec.Cmd {
+	if d.client != nil {
+		return d.client.program(name, args...)
+	}
 	cmd := exec.Command(name, args...)
 	cmd.Dir = "/"
 	if d.credential != nil {
@@ -95,7 +130,7 @@ func (d *desktop) run(t *testing.T, name string, args ...string) string {
 
 // startDisplay starts an X server that keeps its two screens in memory, and that requires a cookie. The environment variables
 // tell pallium and all other programs to use the first one.
-func (d *desktop) startDisplay(t *testing.T) {
+func (d *desktop) startDisplay(t *testing.T, options ...string) {
 	t.Helper()
 	d.cookie = make([]byte, 16)
 	rand.Read(d.cookie)
@@ -110,7 +145,10 @@ func (d *desktop) startDisplay(t *testing.T) {
 	}
 	defer read.Close()
 	// The server chooses its number. It accepts every cookie in the file.
-	cmd := d.command("Xvfb", "-displayfd", "3", "-screen", "0", "1280x800x24", "-screen", "1", "640x480x24", "-nolisten", "tcp", "-auth", addCookie("server", ":0"))
+	options = append([]string{
+		"-displayfd", "3", "-screen", "0", "1280x800x24", "-screen", "1", "640x480x24", "-nolisten", "tcp", "-auth", addCookie("server", ":0"),
+	}, options...)
+	cmd := d.command("Xvfb", options...)
 	startProcess(t, cmd, func(cmd *exec.Cmd) { cmd.ExtraFiles = []*os.File{write} })
 	write.Close()
 	read.SetReadDeadline(time.Now().Add(waitTime))
@@ -126,7 +164,7 @@ func (d *desktop) startDisplay(t *testing.T) {
 // socket returns the path of the socket of the X server.
 func (d *desktop) socket() string { return "/tmp/.X11-unix/X" + strings.TrimPrefix(d.display, ":") }
 
-// awaitWindow waits until a window with the given title appears on the display of the user, and returns its ID.
+// awaitWindow waits until a window with the given title is visible on the display of the user, and returns its ID.
 func (d *desktop) awaitWindow(f *frontEnd, title string) (id string) {
 	f.t.Helper()
 	f.whileRunning(func() error {
@@ -135,8 +173,15 @@ func (d *desktop) awaitWindow(f *frontEnd, title string) (id string) {
 			return err // for example because a window has disappeared meanwhile
 		}
 		for line := range strings.Lines(windows) {
-			if before, _, found := strings.Cut(line, `"`+title+`"`); found {
-				id = strings.TrimSpace(before)
+			before, _, found := strings.Cut(line, `"`+title+`"`)
+			if !found {
+				continue
+			}
+			id = strings.TrimSpace(before)
+			// Programs with GTK have another window with the same title, which never becomes visible.
+			if details, err := d.output("xwininfo", "-id", id); err != nil {
+				return err
+			} else if strings.Contains(details, "Map State: IsViewable") {
 				return nil
 			}
 		}
@@ -206,6 +251,10 @@ func (d *desktop) startSound(t *testing.T) *frontEnd {
 	// Without this, the daemon would ask systemd for a priority, which it does not get.
 	cmd := d.command("pulseaudio", "-n", "--daemonize=no", "--use-pid-file=no", "--exit-idle-time=-1", "--realtime=no", "--high-priority=no", "-F", path)
 	f := startProcess(t, cmd, nil)
+	t.Cleanup(func() {
+		f.cmd.Process.Signal(syscall.SIGTERM) // In contrast to a killed daemon, this one removes its socket.
+		f.wait()
+	})
 	f.whileRunning(func() error { _, err := d.output("pactl", "info"); return err })
 	return f
 }
@@ -219,6 +268,31 @@ func tone(duration time.Duration) []byte {
 	var data bytes.Buffer
 	binary.Write(&data, binary.NativeEndian, samples)
 	return data.Bytes()
+}
+
+// quit closes a window as the user would do it, until its program ends, which must be a success. Chromium asks whether it should
+// really end if it has not quite completed a download. The key Escape answers this question with no.
+func (d *desktop) quit(f *frontEnd, window string) {
+	f.t.Helper()
+	const answerTime = 15 * time.Second
+	for deadline := time.Now().Add(f.patience); time.Now().Before(deadline); {
+		_, err := d.output("python3", "-c", closeScript, window)
+		select {
+		case <-f.ended:
+			if status := f.wait(); status != 0 {
+				f.t.Errorf("the program has ended with the status %d", status)
+			}
+			return
+		case <-time.After(answerTime):
+			if err != nil {
+				f.t.Log(err)
+			}
+		}
+		if _, err := d.output("python3", "-c", typeScript, window, "\x1b"); err != nil {
+			f.t.Log(err)
+		}
+	}
+	f.t.Fatal("the program does not end although the user has closed its window")
 }
 
 // sound describes a recording.
@@ -263,6 +337,7 @@ func (d *desktop) expectTone(t *testing.T, duration time.Duration, play func()) 
 	t.Helper()
 	cmd := d.command("parec", append([]string{"--device=out.monitor", "--latency-msec=50"}, soundFormat...)...)
 	recorder := startProcess(t, cmd, nil)
+	recorder.patience = desktopTime
 	recorder.whileRunning(func() error {
 		if recorder.text() == "" {
 			return errors.New("the recording does not begin")

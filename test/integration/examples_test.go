@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,14 +12,210 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/blechschmidt/pallium/internal/terminal"
+	"github.com/blechschmidt/pallium/test/docs"
 	"github.com/blechschmidt/pallium/test/services"
 )
 
-// TestExamples checks the examples in doc/examples.md.
+// TestExamples checks examples that need neither the Tor network nor windows.
 func TestExamples(t *testing.T) {
 	c := newPalliumClient(t, services.OpenConnect)
+	t.Run("virtual_user", func(t *testing.T) { c.forEachUser(t, testVirtualUserExample) })
 	t.Run("wireshark", func(t *testing.T) { c.forEachUser(t, testWireshark) })
 	t.Run("openconnect", func(t *testing.T) { c.forEachUser(t, testOpenConnect) })
+}
+
+// testVirtualUserExample enters the documented commands in a terminal.
+func testVirtualUserExample(t *testing.T, c palliumClient) {
+	downloads := filepath.Join(c.ownDir(t), "Downloads")
+	runCommand(t, c.program("sh", "-c", `mkdir "$0"; touch "$0/file1" "$0/file2"`, downloads), "").expect(t, 0, "", "")
+	profile, err := docs.Profile("../..", "doc/examples.md: Virtual users", "/home/you/Downloads", downloads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.addProfile(t, "john", profile)
+	home := filepath.Join(c.configDir(), "virtuser/johndoe/home")
+	t.Cleanup(func() { runCommand(t, c.program("rm", "-r", filepath.Dir(home)), "").expect(t, 0, "", "") })
+
+	open := func() (*terminalUser, *frontEnd) {
+		t.Helper()
+		u := newTerminalUser(t, terminal.Size{Rows: 24, Columns: 80})
+		cmd := c.command("run", "john")
+		cmd.Env = append(cmd.Environ(), "SHELL=/bin/bash", "TERM=dumb")
+		return u, startProcess(t, cmd, u.use)
+	}
+	// The virtual user has the IDs of the user who runs pallium.
+	id, prompt := 0, "johndoe@pallium:~# "
+	if c.account != nil {
+		id, prompt = int(lookupTester(t).Uid), "johndoe@pallium:~$ "
+	}
+	u, f := open()
+	for _, step := range []struct{ command, output string }{
+		{"id", fmt.Sprintf("uid=%[1]d(johndoe) gid=%[1]d(johndoe) groups=%[1]d(johndoe)", id)},
+		{"pwd", "\r\n/home/johndoe\r\n"},
+		{"ls /mnt", "\r\nfile1  file2\r\n"},
+		{"touch /mnt/file3; echo mine > note; ls -d /home/*", "\r\n/home/johndoe\r\n"},
+	} {
+		u.expect(prompt)
+		u.enter(step.command + "\r")
+		u.expect(step.output)
+	}
+	u.expect(prompt)
+	u.enter("exit\r")
+	if status := f.wait(); status != 0 {
+		t.Errorf("got the status %d", status)
+	}
+
+	// The files of the virtual user are still there, both for the user and in the next session.
+	runCommand(t, c.program("sh", "-c", `ls "$0"; cat "$1/note"`, downloads, home), "").expect(t, 0, "file1\nfile2\nfile3\nmine\n", "")
+	u, f = open()
+	u.expect(prompt)
+	u.enter("cat note\r")
+	u.expect("\r\nmine\r\n")
+	u.enter("exit\r")
+	f.wait()
+	c.expectNoSession(t)
+}
+
+// checkTor is the command with which the documentation finds out whether a program uses Tor.
+const checkTor = "curl https://check.torproject.org/api/ip"
+
+// TestTorExamples checks the examples that need the Tor network. TestVMBehindTor contains the one with a virtual machine.
+func TestTorExamples(t *testing.T) {
+	c := newPalliumClient(t, services.Tor)
+	for name, test := range map[string]func(*testing.T, palliumClient){
+		"demo": testDemo, "command_line": testTorCommands, "go_program": testTorProgram,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c.forEachUser(t, func(t *testing.T, c palliumClient) {
+				c.expectRestored(t)
+				test(t, c)
+				c.expectNoSession(t)
+			})
+		})
+	}
+}
+
+// shellPrompt is the prompt of a shell from openShell. The shells in sessions have other ones.
+const shellPrompt = "outside> "
+
+// openShell opens a terminal in which the user works on the client, outside of any session. The caller has to wait for the prompt
+// before each command, because pallium passes everything that the user enters earlier on to the session.
+func (c palliumClient) openShell(t *testing.T, variables ...string) (*terminalUser, *frontEnd) {
+	t.Helper()
+	u := newTerminalUser(t, terminal.Size{Rows: 24, Columns: 80})
+	cmd := c.program("bash", "--norc")
+	cmd.Env = append(append(cmd.Environ(), "SHELL=/bin/bash", "TERM=dumb", "PS1="+shellPrompt), variables...)
+	return u, startProcess(t, cmd, u.use)
+}
+
+// leaveShell ends a shell from openShell.
+func leaveShell(t *testing.T, u *terminalUser, shell *frontEnd) {
+	t.Helper()
+	u.expect(shellPrompt)
+	u.enter("exit\r")
+	if status := shell.wait(); status != 0 {
+		t.Errorf("the shell has ended with the status %d", status)
+	}
+}
+
+// testDemo does the same as the recording that the README describes.
+func testDemo(t *testing.T, c palliumClient) {
+	profile := c.addProfile(t, "demo", `{"network": {"chain": [{"type": "tor"}]}}`)
+	left, leftShell := c.openShell(t)
+	left.expect(shellPrompt)
+	left.enter(checkTor + "\r")
+	left.expect(`"IsTor":false`)
+	left.expect(shellPrompt)
+	left.enter("cat " + profile + "\r")
+	left.expect(`{"type": "tor"}`)
+	left.expect(shellPrompt)
+	capture := c.lab.Capture(t) // The direct connection has ended.
+	left.enter("pallium --loglevel DEBUG run demo\r")
+	left.expect("Bootstrapped 100%")
+	left.enter(checkTor + "\r")
+	left.expect(`"IsTor":true`)
+
+	// The second terminal uses the session of the first one, where the connections are logged.
+	right, rightShell := c.openShell(t)
+	right.expect(shellPrompt)
+	right.enter("pallium shell demo\r" + checkTor + "\r")
+	right.expect(`"IsTor":true`)
+	right.enter("curl http://" + public4 + "\r")
+	right.expect(c.lab.Tor.Exit.IPv4.String())
+	left.expect(`a program has connected to a server address="` + public4 + `:80"`)
+	right.enter("exit\r")
+	leaveShell(t, right, rightShell)
+	left.enter("exit\r")
+	left.expect(shellPrompt)
+	c.expectOnlyTor(t, capture)
+	left.enter(checkTor + "\r")
+	left.expect(`"IsTor":false`)
+	leaveShell(t, left, leftShell)
+}
+
+// expectOnlyTor checks that the client has only exchanged packets with the Tor network.
+func (c palliumClient) expectOnlyTor(t *testing.T, capture *services.Capture) {
+	t.Helper()
+	var entries []netip.Addr
+	for _, entry := range c.lab.Tor.Entries {
+		entries = append(entries, entry.IPv4)
+	}
+	capture.CheckLeaksToAny(t, entries...)
+}
+
+// testTorCommands uses the installed profile and the command lines with a profile in the README.
+func testTorCommands(t *testing.T, c palliumClient) {
+	readme, installed := readFile(t, "../../README.md"), readFile(t, "../../extra/profiles/tor.json")
+	c.addProfile(t, "tor", installed)
+	capture := c.lab.Capture(t)
+	for command, isDocumented := range map[string]bool{
+		"pallium exec --one-shot tor " + checkTor:                              false,
+		`pallium exec '{"network": {"chain": [{"type": "tor"}]}}' ` + checkTor: true,
+	} {
+		if strings.Contains(readme, "\n"+command+"\n") != isDocumented {
+			t.Errorf("the documentation has changed: %s", command)
+		}
+		got := runCommand(t, c.program("sh", "-c", command), "")
+		if got.status != 0 || !strings.Contains(got.stdout, `"IsTor":true`) {
+			t.Errorf("%s: got %+v", command, got)
+		}
+	}
+
+	// The terminal remains the input of the shell.
+	const command = "generate-profile | pallium shell -"
+	if !strings.Contains(readme, "\n"+command+"\n") {
+		t.Errorf("the documentation has changed: %s", command)
+	}
+	programs := c.ownDir(t)
+	generator := filepath.Join(programs, "generate-profile")
+	runCommand(t, c.program("sh", "-c", `cat > "$0"; chmod 755 "$0"`, generator), "#!/bin/sh\necho '"+installed+"'\n").expect(t, 0, "", "")
+	u, shell := c.openShell(t, "PATH="+programs+":"+os.Getenv("PATH"))
+	u.expect(shellPrompt)
+	u.enter(command + "\r")
+	u.expect("Bootstrapped 100%")
+	u.enter("tty; " + checkTor + "\r")
+	u.expect("/dev/pts/")
+	u.expect(`"IsTor":true`)
+	u.enter("exit\r")
+	leaveShell(t, u, shell)
+	c.expectOnlyTor(t, capture)
+}
+
+// testTorProgram runs the program in the directory examples, which uses the Go package.
+func testTorProgram(t *testing.T, c palliumClient) {
+	got := runCommand(t, c.program("example-tor", "-onion", "http://"+c.lab.Tor.Onion), "")
+	lines := strings.Split(got.stdout, "\n")
+	for i, want := range []string{
+		"A Tor session is started. This may take a while ...", `"IsTor":true`, "Tor Project onion site status: 200", "Without Tor:", `"IsTor":false`, "",
+	} {
+		if i >= len(lines) || !strings.Contains(lines[i], want) || want == "" && lines[i] != "" {
+			t.Fatalf("line %d does not contain %q: %+v", i, want, got)
+		}
+	}
+	if got.status != 0 || !strings.Contains(got.stderr, "Bootstrapped 100%") {
+		t.Errorf("got the status %d and these messages: %s", got.status, got.stderr)
+	}
 }
 
 // testOpenConnect uses the profile in the comment of the script for openconnect. Only the server and the username are

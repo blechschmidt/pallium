@@ -499,11 +499,18 @@ type machine struct {
 
 func newMachine(t *testing.T) machine {
 	t.Helper()
-	set := createSet(t, netns.Config{})
+	set := createSet(t, netns.Config{EtcDir: sharedDir(t)}) // It has a resolv.conf of its own.
 	return machine{inSet(set), set}
 }
 
-// configure uses a DHCP client to configure the interface eth0, and returns the DNS servers.
+// attach connects a virtual machine with a bridge as the documentation recommends: the bridge is the "bridged adapter",
+// which virtualization software implements with a macvtap or a similar device.
+func (h host) attach(t *testing.T, bridge string, m machine) {
+	t.Helper()
+	h.shell(t, fmt.Sprintf("ip link add link %s name vm0 type macvlan mode bridge; ip link set vm0 netns %d name eth0", bridge, m.set.PID()))
+}
+
+// configure uses a DHCP client to configure the interface eth0 and the DNS servers, which it returns.
 func (m machine) configure(t *testing.T) string {
 	t.Helper()
 	// AppArmor would not allow the DHCP client to use other files than usual, so it needs another name.
@@ -514,6 +521,7 @@ func (m machine) configure(t *testing.T) string {
 			PREINIT) ip link set "$interface" up ;;
 			BOUND) ip address add "$new_ip_address/$new_subnet_mask" dev "$interface"
 				ip route add default via "$new_routers"
+				printf 'nameserver %s\n' $new_domain_name_servers > /etc/resolv.conf
 				echo "$new_domain_name_servers" > dns ;;
 			esac
 		END
@@ -535,13 +543,12 @@ func (m machine) waitForIPv6(t *testing.T) {
 	})
 }
 
-// testBridgeDHCP connects a virtual machine with the bridge as the documentation recommends: the bridge is the
-// "bridged adapter", which virtualization software implements with a macvtap or a similar device.
+// testBridgeDHCP connects a virtual machine with the bridge.
 func testBridgeDHCP(t *testing.T, lab *services.Lab, h host, config chainConfig) {
 	config.Bridge.Name, config.Bridge.DHCP = "torbr", true
 	c, _ := startChain(t, h, config)
 	m := newMachine(t)
-	h.shell(t, fmt.Sprintf("ip link add link torbr name vm0 type macvlan mode bridge; ip link set vm0 netns %d name eth0", m.set.PID()))
+	h.attach(t, "torbr", m)
 
 	dns := m.configure(t)
 	if want := network.OuterAddress(c.bridge.Networks[0]).String(); dns != want {
@@ -571,8 +578,7 @@ func testBridgeDNS(t *testing.T, lab *services.Lab, h host, config chainConfig) 
 	}
 	_, end := startChain(t, h, config)
 	m := newMachine(t)
-	const move = "ip link add link torbr name vm0 type macvlan mode bridge; ip link set vm0 netns %d name eth0"
-	h.shell(t, fmt.Sprintf(move, m.set.PID()))
+	h.attach(t, "torbr", m)
 	if got, want := m.configure(t), public4+" "+lab.WireGuard.DNS.IPv4.String(); got != want {
 		t.Errorf("the DHCP server announces %q instead of %q", got, want)
 	}
@@ -592,7 +598,7 @@ func testBridgeDNS(t *testing.T, lab *services.Lab, h host, config chainConfig) 
 	config.Bridge.DNS = []netip.Addr{netip.MustParseAddr("127.0.0.1"), lab.WireGuard.DNS.IPv4}
 	c, end := startChain(t, h, config)
 	m = newMachine(t)
-	h.shell(t, fmt.Sprintf(move, m.set.PID()))
+	h.attach(t, "torbr", m)
 	server4, server6 := network.OuterAddress(c.bridge.Networks[0]).String(), network.OuterAddress(c.bridge.Networks[1]).String()
 	if got := m.configure(t); got != server4 {
 		t.Errorf("the DHCP server announces the DNS server %q instead of %s", got, server4)
@@ -626,7 +632,7 @@ func testBridgeDNS(t *testing.T, lab *services.Lab, h host, config chainConfig) 
 	c, _ = startChain(t, h, config)
 	serveDNS(t, inSet(c.sets[1]), "127.0.0.1:53", lab.Web.IPv4)
 	m = newMachine(t)
-	h.shell(t, fmt.Sprintf(move, m.set.PID()))
+	h.attach(t, "torbr", m)
 	if out := query(m.host, "proxy.test @"+m.configure(t)); out != lab.Web.IPv4.String() {
 		t.Errorf("the DNS server has answered %q", out)
 	}

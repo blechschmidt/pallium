@@ -63,17 +63,21 @@ for character in sys.argv[2]:
         test.XTestFakeKeyEvent(display, key, is_pressed, ctypes.c_ulong(0))
     x11.XSync(display, 0)
 `
-	// opaqueScript shows a window with the title "opaque". Its program calls an area opaque that begins outside of the window.
-	opaqueScript = `
+	// propertiesScript shows a window with the title "properties", with an icon that has one color. Its program calls an area opaque that
+	// begins outside of the window.
+	propertiesScript = `
 import ctypes, time
 x11 = ctypes.CDLL("libX11.so.6")
 x11.XOpenDisplay.restype = ctypes.c_void_p
 x11.XDefaultRootWindow.restype = x11.XCreateSimpleWindow.restype = x11.XInternAtom.restype = ctypes.c_ulong
 display, number = ctypes.c_void_p(x11.XOpenDisplay(None)), ctypes.c_ulong
 window = number(x11.XCreateSimpleWindow(display, number(x11.XDefaultRootWindow(display)), 0, 0, 50, 50, 0, number(0), number(0)))
-region, cardinal = number(x11.XInternAtom(display, b"_NET_WM_OPAQUE_REGION", 0)), number(6)
-x11.XChangeProperty(display, window, region, cardinal, 32, 0, (ctypes.c_long * 4)(-1, -1, 50, 50), 4)
-x11.XStoreName(display, window, b"opaque")
+def set_property(name, *values):
+    atom, cardinal, array = number(x11.XInternAtom(display, name, 0)), number(6), (ctypes.c_long * len(values))(*values)
+    x11.XChangeProperty(display, window, atom, cardinal, 32, 0, array, len(values))
+set_property(b"_NET_WM_OPAQUE_REGION", -1, -1, 50, 50)
+set_property(b"_NET_WM_ICON", 16, 16, *[0xffc03020] * 16 * 16)
+x11.XStoreName(display, window, b"properties")
 x11.XMapWindow(display, window)
 x11.XSync(display, 0)
 time.sleep(1000)
@@ -108,7 +112,7 @@ func TestGUI(t *testing.T) {
 
 	check = d.newSessionCheck(t)
 	addProfile(t, "gui", `{
-		"sandbox": {"gui": true, "virtuser": "$tmp"},
+		"sandbox": {"gui": "xpra", "virtuser": "$tmp"},
 		"run": {"command": "xclock -title clock -background '#c03020' & echo ready; wait"}
 	}`)
 	f := d.startSession(t, "gui")
@@ -126,10 +130,19 @@ func TestGUI(t *testing.T) {
 		expectText(t, execIn(t, "gui", "cat /tmp/typed"), "typed\n")
 	})
 
-	t.Run("opaque", func(t *testing.T) { // Without a setting, this prevents some versions of Xpra from showing windows of Firefox.
-		f := startPallium(t, "exec", "gui", "python3", "-c", opaqueScript)
+	t.Run("properties", func(t *testing.T) {
+		f := startPallium(t, "exec", "gui", "python3", "-c", propertiesScript)
 		f.patience = desktopTime
-		d.awaitWindow(f, "opaque (pallium)")
+		// Without a setting, the opaque area prevents some versions of Xpra from showing windows of Firefox.
+		window := d.awaitWindow(f, "properties (pallium)")
+		// Some versions fail with the icon of each window if they add their logo to it.
+		f.whileRunning(func() error {
+			icon := d.run(t, "xprop", "-id", window, "-len", "100", "-notype", "32x", "_NET_WM_ICON") // only the beginning
+			if want := "_NET_WM_ICON = 0x10, 0x10, 0xffc03020, "; !strings.HasPrefix(icon, want) {
+				return fmt.Errorf("got the icon %q, want %q", icon, want)
+			}
+			return nil
+		})
 		f.end()
 	})
 

@@ -63,6 +63,13 @@
     "user": "root"
   },
   {
+    "name": "leaks",
+    "group": "proxies-tor",
+    "description": "Packets and DNS queries of every kind outside of a chain, and the examples with Tor: demo, command line and Go program",
+    "tests": "^(TestLeaks|TestTorExamples)$",
+    "user": "root"
+  },
+  {
     "name": "openvpn-root",
     "group": "vpns",
     "description": "Hops with OpenVPN, as root",
@@ -116,7 +123,7 @@
     "name": "routing",
     "group": "bridge-routing",
     "description": "All traffic of the virtual machine or of a lab client through a session, virtual machines at the bridge, and pallium without any other program",
-    "tests": "^(TestProfileBridge|TestWithoutPrograms)$",
+    "tests": "^(TestSystemRouting|TestVPNBridge|TestVMBehindTor|TestProfileBridge|TestWithoutPrograms)$",
     "user": "root",
     "reboot_timer": true
   },
@@ -189,5 +196,26 @@
     "description": "The same without root privileges",
     "tests": "^(TestAnalysis|TestAudio|TestFirefoxWrapper)$",
     "user": "tester"
+  },
+  {
+    "name": "hardened-browser",
+    "group": "gui-audio",
+    "description": "Example: Chromium on gVisor, with a permanent and a temporary virtual user",
+    "tests": "^TestHardenedBrowser$",
+    "user": "root"
+  },
+  {
+    "name": "browsers",
+    "group": "gui-audio",
+    "description": "Examples: Firefox behind a chain and next to another Firefox, Chromium with a connection to the provider of its own",
+    "tests": "^(TestNetworkChaining|TestSeparateBrowser|TestPPPBrowser)$",
+    "user": "root"
+  },
+  {
+    "name": "desktop",
+    "group": "gui-audio",
+    "description": "Examples: Zoom and Transmission",
+    "tests": "^(TestZoom|TestBitTorrent)$",
+    "user": "root"
   }
 ]

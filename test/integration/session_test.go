@@ -513,7 +513,7 @@ type frontEnd struct {
 	cmd    *exec.Cmd
 	output string // path of the file with the output
 	ended  chan struct{}
-	// patience limits how long the test waits for something that happens while the front end is running.
+	// patience limits how long the test waits for the end of the front end, or for something that happens before.
 	patience time.Duration
 }
 
@@ -593,7 +593,7 @@ func (f *frontEnd) wait() int {
 	f.t.Helper()
 	select {
 	case <-f.ended:
-	case <-time.After(waitTime):
+	case <-time.After(f.patience):
 		f.t.Fatal("the front end does not end")
 	}
 	return exitStatus(f.cmd.ProcessState.Sys().(syscall.WaitStatus))

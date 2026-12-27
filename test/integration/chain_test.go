@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/blechschmidt/pallium/internal/reexec"
 	"github.com/blechschmidt/pallium/internal/sysutil"
 	"github.com/blechschmidt/pallium/test/services"
+	"github.com/blechschmidt/pallium/test/vm/guard"
 )
 
 // chainConfig describes the network of a session with one hop. The hop has a set of namespaces, and the programs of the
@@ -170,9 +172,21 @@ func (c *chain) startTunnel(ctx context.Context, config tunnelConfig) error {
 	return nil
 }
 
+// requireTimerFor makes sure that a session cannot route everything to a bridge without the reboot timer. This also applies to the
+// client of a lab, because a mistake could affect the network of the virtual machine.
+func requireTimerFor(t *testing.T, routes []netip.Prefix) {
+	t.Helper()
+	if slices.ContainsFunc(routes, func(route netip.Prefix) bool { return route.Bits() == 0 }) {
+		guard.RequireRebootTimer(t)
+	}
+}
+
 // startChain starts a session, which ends at the end of the test or when the returned function is called.
 func startChain(t *testing.T, h host, config chainConfig) (c *chain, end func()) {
 	t.Helper()
+	if config.Bridge != nil {
+		requireTimerFor(t, config.Bridge.Routes)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), waitTime)
 	defer cancel()
 	cleanup := &sysutil.Cleanup{}
