@@ -250,7 +250,7 @@ func TestIdleTime(t *testing.T) {
 // Without enough memory, no shard runs, and only the first one waits.
 func TestNoMemory(t *testing.T) {
 	h := newTestHarness(t)
-	h.idle.update(false, time.Now().Add(-noMemoryTimeout))
+	h.idle.update(false, time.Now().Add(-h.patience))
 	for range 2 {
 		if s, err := h.acquireSlot(t.Context(), "a", reservation{CPUs: 1, Memory: 1 << 60}); err == nil || !strings.Contains(err.Error(), "too little free memory") {
 			t.Errorf("got the slot %v and the error %v", s, err)
@@ -264,6 +264,20 @@ func TestNoMemory(t *testing.T) {
 	s.release()
 	if idle := h.idle.update(false, time.Now()); idle != 0 {
 		t.Errorf("no machine has been running for %v", idle)
+	}
+}
+
+func TestPatience(t *testing.T) {
+	t.Setenv(CacheEnv, t.TempDir())
+	for value, want := range map[string]time.Duration{"": defaultPatience, "2h30m": 150 * time.Minute} {
+		t.Setenv(PatienceEnv, value)
+		if h, err := NewHarness(t.Logf); err != nil || h.patience != want {
+			t.Errorf("%q: got the harness %+v and the error %v, want %v", value, h, err, want)
+		}
+	}
+	t.Setenv(PatienceEnv, "long")
+	if _, err := NewHarness(t.Logf); err == nil || !strings.Contains(err.Error(), PatienceEnv) {
+		t.Errorf("got the error %v", err)
 	}
 }
 

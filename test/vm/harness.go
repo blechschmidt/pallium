@@ -5,16 +5,24 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // CacheEnv is the environment variable that overrides the location of the cache directory.
 const CacheEnv = "PALLIUM_VM_CACHE"
+
+// PatienceEnv is the variable that says how long the harness waits for memory while no virtual machine is running that could release some.
+// Other programs may need the memory only for a while. On a system with too little of it, however, waiting does not help.
+const PatienceEnv = "PALLIUM_VM_PATIENCE"
+
+const defaultPatience = 10 * time.Minute
 
 // A Harness creates virtual machines. Several of them, also in different processes, can use the same cache directory at
 // the same time.
 type Harness struct {
 	cacheDir string
 	logf     func(format string, args ...any)
+	patience time.Duration // see PatienceEnv
 	idle     idleTime
 }
 
@@ -35,7 +43,13 @@ func NewHarness(logf func(format string, args ...any)) (*Harness, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	return &Harness{cacheDir: dir, logf: logf}, nil
+	patience := defaultPatience
+	if value := os.Getenv(PatienceEnv); value != "" {
+		if patience, err = time.ParseDuration(value); err != nil {
+			return nil, fmt.Errorf("invalid value of %s: %w", PatienceEnv, err)
+		}
+	}
+	return &Harness{cacheDir: dir, logf: logf, patience: patience}, nil
 }
 
 // CacheDir returns the directory for downloads, images and running machines.

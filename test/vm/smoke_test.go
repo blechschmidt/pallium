@@ -54,7 +54,7 @@ func TestSmoke(t *testing.T) {
 	// reboot timer survives an interruption of the network.
 	t.Run("shards", func(t *testing.T) {
 		t.Parallel()
-		h := &Harness{cacheDir: h.cacheDir, logf: t.Logf}
+		h := &Harness{cacheDir: h.cacheDir, logf: t.Logf, patience: h.patience}
 		shards := []Shard{
 			{Name: "environment-root", Group: "smoke", Tests: "^TestEnvironment$", User: "root"},
 			{Name: "environment-user", Group: "smoke", Tests: "^TestEnvironment$", User: TestUser},
@@ -250,7 +250,7 @@ func startSmokeMachine(t *testing.T, h *Harness, image *Image, payload string, i
 		t.Fatal(err)
 	}
 	name := strings.ReplaceAll(filepath.Base(t.Name()), "_", "-")
-	h = &Harness{cacheDir: h.cacheDir, logf: t.Logf}
+	h = &Harness{cacheDir: h.cacheDir, logf: t.Logf, patience: h.patience}
 	m, err := h.startTestMachine(t.Context(), image, a, machineOptions{
 		name: name, cpus: defaultCPUs, memory: defaultMemory, internet: internet, logDir: t.TempDir(), timeout: 30 * time.Minute,
 	})

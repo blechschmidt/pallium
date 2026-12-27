@@ -19,10 +19,6 @@ type slot struct {
 	lock        *os.File // held as long as the machine may exist
 }
 
-// noMemoryTimeout is how long acquireSlot waits for memory if no virtual machine is running that could release some. Other
-// programs may need the memory only for a while.
-const noMemoryTimeout = 10 * time.Minute
-
 // idleTime measures for how long no virtual machine has been running.
 type idleTime struct {
 	mu    sync.Mutex
@@ -54,8 +50,9 @@ func (h *Harness) acquireSlot(ctx context.Context, name string, r reservation) (
 		switch {
 		case s != nil:
 			return s, nil
-		case idle > noMemoryTimeout:
-			return nil, fmt.Errorf("the system has too little free memory for a virtual machine: %s", refusal)
+		case idle > h.patience:
+			return nil, fmt.Errorf("the system has too little free memory for a virtual machine: %s (%s changes how long to wait for it)",
+				refusal, PatienceEnv)
 		case !waiting:
 			h.logf("[%s] Waiting for free resources before starting another virtual machine: %s", name, refusal)
 		}

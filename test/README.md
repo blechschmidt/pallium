@@ -72,6 +72,7 @@ These environment variables change the defaults:
 | `PALLIUM_VM_CACHE` | Directory for downloads, disk images and logs. The default is `~/.cache/pallium-vm`. |
 | `PALLIUM_VM_ACCEL` | `kvm` for hardware virtualization, `tcg` for software emulation. The default is `auto`: KVM if it works, and otherwise software emulation, which is up to ten times slower. |
 | `PALLIUM_VM_QEMU` | Path of `qemu-system-x86_64`. The program `qemu-img` must be in the same directory. |
+| `PALLIUM_VM_PATIENCE` | How long to wait for memory that other programs use, for example `2h`. If no virtual machine could run for this time, the harness gives up. The default is `10m`. |
 
 `vmtest info` shows what applies to your system. `vmtest clean` deletes the files of older versions from the cache.
 
@@ -308,8 +309,8 @@ fires, the system restarts without further warning.
   their number further. A virtual machine starts only if its whole memory is free and at least 1 GiB (or 10 % of the
   memory) remains for other programs. An eighth of the CPUs is left to other programs, too, and QEMU runs with low
   priority. This also works if several `vmtest` processes with the same cache directory run at the same time. The shards
-  with the longest time limits start first. If no virtual machine is running, and there is not enough memory for one
-  within ten minutes, the harness gives up.
+  with the longest time limits start first. If other programs need the memory for longer than ten minutes, the harness
+  gives up, unless `PALLIUM_VM_PATIENCE` says otherwise.
 
 ## Updating the disk image
 
