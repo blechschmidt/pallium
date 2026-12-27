@@ -89,6 +89,13 @@ func (d *dnsServers) record(query string) {
 	d.queries, d.asked[query] = append(d.queries, query), time.Now()
 }
 
+// recorded returns the queries so far.
+func (d *dnsServers) recorded() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.queries)
+}
+
 func (z zone) answer(id uint16, question dnsmessage.Question) *dnsmessage.Message {
 	answer := &dnsmessage.Message{
 		Header:    dnsmessage.Header{ID: id, Response: true, RecursionAvailable: true},
@@ -191,7 +198,7 @@ func TestNameServers(t *testing.T) {
 				}
 				time.Sleep(lookupTimeout) // The resolver ends its goroutines later.
 				var asked []string
-				for query := range slices.Chunk(test.servers.queries, 2) { // one for each IP version
+				for query := range slices.Chunk(test.servers.recorded(), 2) { // one for each IP version
 					slices.Sort(query)
 					server, _, _ := strings.Cut(query[0], " ")
 					name := strings.TrimSuffix(test.name, ".") + "."

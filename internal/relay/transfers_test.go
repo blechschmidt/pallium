@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -140,16 +141,18 @@ func TestTransfersWait(t *testing.T) {
 		waitFor(t, newStream(t, sender).Delivered)
 		sender.Close()
 		waitFor(t, from.Ended)
+		var clients sync.WaitGroup
+		defer clients.Wait()
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		go func() {
+		clients.Go(func() {
 			for ctx.Err() == nil {
 				attempt := transfers.Begin()
 				time.Sleep(completionPatience / 10)
 				attempt.End()
 				time.Sleep(completionPatience / 10)
 			}
-		}()
+		})
 		expect(t, transfers, false, completionPatience)
 	})
 	t.Run("slow receiver", func(t *testing.T) {

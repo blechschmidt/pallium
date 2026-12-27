@@ -133,6 +133,13 @@ func (l *lan6) WriteBatch(messages []ipv6.Message, flags int) (int, error) {
 	return 1, nil
 }
 
+// advertisements returns what the router has sent.
+func (l *lan6) advertisements() []string {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+	return slices.Clone(l.sent)
+}
+
 // linkLocal returns the address of the router, which it only gets after a moment.
 func (l *lan6) linkLocal() (netip.Addr, error) {
 	if time.Since(l.start) < 120*time.Millisecond {
@@ -195,18 +202,19 @@ func TestRouter(t *testing.T) {
 		}
 		wait(32*time.Second + minInterval - 1)
 		synctest.Wait()
-		if !slices.Equal(l.sent, want) {
-			t.Fatalf("got the advertisements\n%s", strings.Join(l.sent, "\n"))
+		if got := l.advertisements(); !slices.Equal(got, want) {
+			t.Fatalf("got the advertisements\n%s", strings.Join(got, "\n"))
 		}
 		wait(32*time.Second + maxInterval)
 		synctest.Wait()
-		if len(l.sent) <= len(want) {
+		sent := len(l.advertisements())
+		if sent <= len(want) {
 			t.Error("The router does not send any further advertisements.")
 		}
-		sent := len(l.sent)
 		stop()
-		if last := time.Since(l.start).String() + ": to ff02::1" + others + "0 s"; !slices.Equal(l.sent[sent:], []string{last}) {
-			t.Errorf("at the end, got the advertisements\n%s", strings.Join(l.sent[sent:], "\n"))
+		last := time.Since(l.start).String() + ": to ff02::1" + others + "0 s"
+		if got := l.advertisements()[sent:]; !slices.Equal(got, []string{last}) {
+			t.Errorf("at the end, got the advertisements\n%s", strings.Join(got, "\n"))
 		}
 	})
 }

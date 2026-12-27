@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,8 +21,10 @@ import (
 // recordingMounter takes the place of a set of namespaces and reports the targets of the mounts.
 type recordingMounter struct {
 	targets chan []string
-	err     error
 	done    chan struct{}
+
+	mu  sync.Mutex
+	err error
 }
 
 func newRecordingMounter() *recordingMounter {
@@ -37,7 +40,16 @@ func (m *recordingMounter) Mount(_ context.Context, mounts []netns.Mount) error 
 		targets = append(targets, mount.Target)
 	}
 	m.targets <- targets
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.err
+}
+
+// fail makes all further mounts fail.
+func (m *recordingMounter) fail(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.err = err
 }
 
 func (m *recordingMounter) Done() <-chan struct{} { return m.done }
@@ -75,7 +87,7 @@ func TestNameServiceGuard(t *testing.T) {
 	}
 	a.expect(t, first)
 	b.expect(t, first)
-	b.err = errors.New("the namespaces do not exist")
+	b.fail(errors.New("the namespaces do not exist"))
 	close(b.done)
 	if err := errors.Join(os.Remove(first), os.Mkdir(first, 0o755)); err != nil { // The service starts again.
 		t.Fatal(err)
@@ -103,9 +115,10 @@ func TestNameServiceGuard(t *testing.T) {
 
 func TestNameServiceGuardError(t *testing.T) {
 	guard, set := &nameServiceGuard{directories: []string{"/run/service"}}, newRecordingMounter()
-	set.err = errors.New("the reason")
-	if err := guard.hideFrom(t.Context(), set); err != set.err {
-		t.Errorf("got the error %v, want %v", err, set.err)
+	want := errors.New("the reason")
+	set.fail(want)
+	if err := guard.hideFrom(t.Context(), set); err != want {
+		t.Errorf("got the error %v, want %v", err, want)
 	}
 }
 
