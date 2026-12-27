@@ -2,6 +2,7 @@ package vm
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,7 +50,7 @@ type Result struct {
 	Shard string `json:"shard"`
 	Group string `json:"group,omitempty"`
 	Outcome
-	Seconds float64 `json:"seconds"` // including the wait for free resources and the start of the machine
+	Seconds float64 `json:"seconds"` // from the start of the machine to its end, without the wait for free resources
 	Passed  int     `json:"passed"`  // number of tests and subtests
 	Failed  int     `json:"failed"`
 	Skipped int     `json:"skipped"`
@@ -103,27 +105,47 @@ func (h *Harness) Run(ctx context.Context, shards []Shard, options RunOptions) (
 	output := &lineWriter{w: options.Output}
 	results := make([]Result, len(shards))
 	var wg sync.WaitGroup
-	for i, shard := range shards {
+	for _, i := range startOrder(shards) {
 		semaphore <- struct{}{}
+		shard, hasMachine := shards[i], make(chan struct{})
 		wg.Go(func() {
 			defer func() { <-semaphore }()
 			start := time.Now()
-			result := h.runShard(ctx, image, accelerator, payload, shard, options.LogDir, output)
-			result.Seconds = time.Since(start).Seconds()
+			result := h.runShard(ctx, image, accelerator, payload, shard, options.LogDir, output, sync.OnceFunc(func() {
+				start = time.Now()
+				close(hasMachine)
+			}))
+			duration := time.Since(start)
+			result.Seconds = duration.Seconds()
 			if err := os.WriteFile(filepath.Join(result.Dir, "result.json"), marshalIndent(result), 0o600); err != nil {
 				h.logf("[%s] %v", shard.Name, err)
 			}
 			h.logf("[%s] Result: %s in %v (%d passed, %d failed, %d skipped) %s", shard.Name, result.Status,
-				time.Since(start).Round(time.Second), result.Passed, result.Failed, result.Skipped, result.Message)
+				duration.Round(time.Second), result.Passed, result.Failed, result.Skipped, result.Message)
 			results[i] = result
 		})
+		<-hasMachine // The next shard must not get the resources first for which this one waits.
 	}
 	wg.Wait()
 	return results, nil
 }
 
-// runShard runs a shard in a new virtual machine.
-func (h *Harness) runShard(ctx context.Context, image *Image, a accelerator, payload string, shard Shard, logDir string, output *lineWriter) (result Result) {
+// startOrder returns the indexes of the shards in the order in which they start. The first ones are those with the longest time
+// limits. At the end, one of them would run for a long time while there is nothing left for the other machines.
+func startOrder(shards []Shard) []int {
+	order := make([]int, len(shards))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(shards[b].TimeoutSeconds, shards[a].TimeoutSeconds) })
+	return order
+}
+
+// runShard runs a shard in a new virtual machine. It calls the function once the machine exists, or if there will not be any.
+func (h *Harness) runShard(
+	ctx context.Context, image *Image, a accelerator, payload string, shard Shard, logDir string, output *lineWriter, hasMachine func(),
+) (result Result) {
+	defer hasMachine()
 	result = Result{Shard: shard.Name, Group: shard.Group, Outcome: Outcome{Status: Broken}, Dir: filepath.Join(logDir, shard.Name)}
 	fail := func(err error) Result {
 		result.Message = err.Error()
@@ -149,6 +171,7 @@ func (h *Harness) runShard(ctx context.Context, image *Image, a accelerator, pay
 		logDir:   result.Dir,
 		timeout:  timeouts.qemu,
 	})
+	hasMachine()
 	if err != nil {
 		return fail(err)
 	}

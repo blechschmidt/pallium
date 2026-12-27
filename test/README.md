@@ -49,7 +49,7 @@ into 1.) The summary at the end shows a directory with logs for each shard:
 
 | File | Content |
 |---|---|
-| `result.json` | The result, its explanation, the exit status of the tests, the duration and the number of tests |
+| `result.json` | The result, its explanation, the exit status of the tests, the number of tests, and the duration without the wait for free resources |
 | `output.log` | The output of the tests |
 | `journal.log` | The system log of the virtual machine, including the time before a restart |
 | `artifacts/` | The files that the tests have written to `$PALLIUM_TEST_ARTIFACTS` |
@@ -307,7 +307,9 @@ fires, the system restarts without further warning.
 - **Resources:** Several virtual machines run at the same time if the system has enough free resources. `-j` limits
   their number further. A virtual machine starts only if its whole memory is free and at least 1 GiB (or 10 % of the
   memory) remains for other programs. An eighth of the CPUs is left to other programs, too, and QEMU runs with low
-  priority. This also works if several `vmtest` processes with the same cache directory run at the same time.
+  priority. This also works if several `vmtest` processes with the same cache directory run at the same time. The shards
+  with the longest time limits start first. If no virtual machine is running, and there is not enough memory for one
+  within ten minutes, the harness gives up.
 
 ## Updating the disk image
 

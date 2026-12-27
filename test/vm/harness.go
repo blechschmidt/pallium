@@ -15,6 +15,7 @@ const CacheEnv = "PALLIUM_VM_CACHE"
 type Harness struct {
 	cacheDir string
 	logf     func(format string, args ...any)
+	idle     idleTime
 }
 
 // NewHarness returns a Harness that reports its progress with logf.

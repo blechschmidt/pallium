@@ -230,6 +230,50 @@ func TestSlots(t *testing.T) {
 	check(0)
 }
 
+// Memory can be missing for some time. This is only a reason to give up as long as there is no machine that could release some.
+func TestIdleTime(t *testing.T) {
+	var idle idleTime
+	begin := time.Now()
+	for _, step := range []struct {
+		minute    int
+		isRunning bool
+		want      int
+	}{
+		{0, false, 0}, {3, false, 3}, {4, true, 0}, {90, false, 0}, {99, false, 9}, {100, true, 0}, {101, true, 0}, {150, false, 0}, {161, false, 11},
+	} {
+		if got := idle.update(step.isRunning, begin.Add(time.Duration(step.minute)*time.Minute)); got != time.Duration(step.want)*time.Minute {
+			t.Errorf("minute %d: no machine has been running for %v, want %d minutes", step.minute, got, step.want)
+		}
+	}
+}
+
+// Without enough memory, no shard runs, and only the first one waits.
+func TestNoMemory(t *testing.T) {
+	h := newTestHarness(t)
+	h.idle.update(false, time.Now().Add(-noMemoryTimeout))
+	for range 2 {
+		if s, err := h.acquireSlot(t.Context(), "a", reservation{CPUs: 1, Memory: 1 << 60}); err == nil || !strings.Contains(err.Error(), "too little free memory") {
+			t.Errorf("got the slot %v and the error %v", s, err)
+		}
+	}
+	// This one still fits, and afterwards the time begins again.
+	s, err := h.acquireSlot(t.Context(), "a", reservation{CPUs: 1, Memory: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.release()
+	if idle := h.idle.update(false, time.Now()); idle != 0 {
+		t.Errorf("no machine has been running for %v", idle)
+	}
+}
+
+func TestStartOrder(t *testing.T) {
+	shards := []Shard{{TimeoutSeconds: 600}, {TimeoutSeconds: 1200}, {TimeoutSeconds: 600}, {TimeoutSeconds: 900}, {TimeoutSeconds: 1200}, {TimeoutSeconds: 600}}
+	if got, want := startOrder(shards), []int{1, 4, 3, 0, 2, 5}; !slices.Equal(got, want) {
+		t.Errorf("got the order %v, want %v", got, want)
+	}
+}
+
 func TestClean(t *testing.T) {
 	h := newTestHarness(t)
 	old := time.Now().Add(-24 * time.Hour)
@@ -279,7 +323,11 @@ func TestRunShardLogsInUse(t *testing.T) {
 	if err := errors.Join(os.Mkdir(filepath.Dir(log), 0o700), os.WriteFile(log, nil, 0o600)); err != nil {
 		t.Fatal(err)
 	}
-	result := h.runShard(t.Context(), &Image{}, tcg, "", Shard{Name: "a"}, logDir, &lineWriter{w: io.Discard})
+	continues := false
+	result := h.runShard(t.Context(), &Image{}, tcg, "", Shard{Name: "a"}, logDir, &lineWriter{w: io.Discard}, func() { continues = true })
+	if !continues {
+		t.Error("the other shards would wait forever")
+	}
 	if result.Status != Broken || !strings.Contains(result.Message, "another process") {
 		t.Errorf("result = %+v, want an error", result)
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -18,22 +19,45 @@ type slot struct {
 	lock        *os.File // held as long as the machine may exist
 }
 
-// noMemoryTimeout is how long acquireSlot waits for memory if no virtual machine is running that could release some.
-const noMemoryTimeout = time.Minute
+// noMemoryTimeout is how long acquireSlot waits for memory if no virtual machine is running that could release some. Other
+// programs may need the memory only for a while.
+const noMemoryTimeout = 10 * time.Minute
+
+// idleTime measures for how long no virtual machine has been running.
+type idleTime struct {
+	mu    sync.Mutex
+	since time.Time // zero if a machine is running, or if nobody has looked since then
+}
+
+// update returns the duration up to now. isRunning says whether a machine is running at the moment.
+func (t *idleTime) update(isRunning bool, now time.Time) time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if isRunning {
+		t.since = time.Time{}
+		return 0
+	}
+	if t.since.IsZero() {
+		t.since = now
+	}
+	return now.Sub(t.since)
+}
 
 // acquireSlot waits until the system has enough free resources for a virtual machine.
 func (h *Harness) acquireSlot(ctx context.Context, name string, r reservation) (*slot, error) {
-	start := time.Now()
 	for waiting := false; ; waiting = true {
 		s, refusal, running, err := h.tryAcquireSlot(ctx, name, r)
-		if s != nil || err != nil {
-			return s, err
+		if err != nil {
+			return nil, err
 		}
-		if running == 0 && time.Since(start) > noMemoryTimeout {
-			return nil, fmt.Errorf("the system is too small for the virtual machine: %s", refusal)
-		}
-		if !waiting {
-			h.logf("Waiting for free resources before starting another virtual machine: %s", refusal)
+		idle := h.idle.update(s != nil || running > 0, time.Now())
+		switch {
+		case s != nil:
+			return s, nil
+		case idle > noMemoryTimeout:
+			return nil, fmt.Errorf("the system has too little free memory for a virtual machine: %s", refusal)
+		case !waiting:
+			h.logf("[%s] Waiting for free resources before starting another virtual machine: %s", name, refusal)
 		}
 		select {
 		case <-ctx.Done():
