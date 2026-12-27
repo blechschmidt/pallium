@@ -6,6 +6,7 @@ dhclient
 dig
 dnsmasq
 ethtool
+firefox
 htpasswd
 ip
 iptables
@@ -16,7 +17,9 @@ ocserv
 openconnect
 openssl
 openvpn
+pacat
 pactl
+parecord
 ping
 pppd
 pppoe
@@ -37,7 +40,9 @@ tshark
 tun2socks
 wg
 xauth
+xclock
 xdpyinfo
 xpra
 xterm
+xwininfo
 Xvfb

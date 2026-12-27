@@ -451,10 +451,7 @@ func (c palliumClient) setPrograms(t *testing.T, scripts map[string]string) {
 	var paths []string
 	for name, script := range scripts {
 		path := filepath.Join(directory, name)
-		writeFile(t, path, "#!/bin/sh\n"+script+"\n")
-		if err := os.Chmod(path, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		writeProgram(t, path, script)
 		paths = append(paths, fmt.Sprintf("%q: %q", name, path))
 	}
 	t.Cleanup(func() { c.shell(t, "rm /etc/pallium/global.json") })

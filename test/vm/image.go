@@ -66,7 +66,7 @@ func ImageKey() string {
 	encoder := json.NewEncoder(hash)
 	encoder.Encode([]any{imageVersion, diskSize, baseImage})
 	for _, t := range tools {
-		encoder.Encode([]any{t.download, t.files})
+		encoder.Encode([]any{t.download, t.files, t.archive})
 	}
 	err := fs.WalkDir(provisionFiles, ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {

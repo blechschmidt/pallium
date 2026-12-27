@@ -220,11 +220,17 @@ const testProgram = "test-program"
 func addProgram(t *testing.T, script string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), testProgram)
+	writeProgram(t, path, script)
+	return path
+}
+
+// writeProgram creates a shell script that everybody can run.
+func writeProgram(t *testing.T, path, script string) {
+	t.Helper()
 	writeFile(t, path, "#!/bin/sh\n"+script+"\n")
 	if err := os.Chmod(path, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return path
 }
 
 func TestRun(t *testing.T) {

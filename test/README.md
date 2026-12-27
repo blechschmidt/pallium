@@ -67,8 +67,8 @@ These environment variables change the defaults:
 ## Adding tests
 
 The tests are in the package [`test/integration`](integration). They are compiled on the host and copied into the
-virtual machine, together with `extra` and `test/integration/testdata`. The programs `pallium`, `with-reboot-timer` and
-[`lab`](#the-service-lab) are in the `PATH`. Other files of the repository are not available.
+virtual machine, together with `extra` and `test/integration/testdata`. The programs `pallium`, `firefox_wrapper`,
+`with-reboot-timer` and [`lab`](#the-service-lab) are in the `PATH`. Other files of the repository are not available.
 
 [`shards.json`](integration/shards.json) assigns each test to at least one shard. Each shard gets its own virtual
 machine, in which its tests run one after another. `go test ./test/vm` reports tests that do not belong to any shard.
@@ -127,6 +127,17 @@ These functions help to test code that uses namespaces, see [`doc/architecture.m
 | `cable` | Connects two hosts with a pair of network interfaces that udev leaves alone |
 | `loopbackTest` | Sends packets through a link and checks that none of them reaches the loopback interface at its other end. Extend `TestHostLoopback` if something new connects sessions with the host. |
 | `host.expectRestored` | Checks at the end of the test that the interfaces, addresses, routes, firewall rules and network parameters of the host are the same as before |
+
+The virtual machine has neither a screen nor a sound card. These functions replace them:
+
+| Function | Purpose |
+|---|---|
+| `newDesktop` | Returns the desktop of the user `tester`. If the test runs as root, pallium is called as if this user had used `sudo`. |
+| `desktop.startDisplay` | Starts an X server that keeps its screen in memory, and that requires a cookie |
+| `desktop.showWindow` | Checks that a window of a program in a certain sandbox appears on this screen, and that nothing remains of the session |
+| `desktop.awaitWindow`, `desktop.awaitColor` | Wait until a window with a certain title, or an area with a certain color, appears on it |
+| `desktop.startSound` | Starts a PulseAudio daemon that discards all sound, but lets others record it |
+| `desktop.expectTone` | Checks that a program plays a certain tone through this daemon |
 
 ## The service lab
 

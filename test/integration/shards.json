@@ -66,6 +66,30 @@
     "user": "root"
   },
   {
+    "name": "gui-root",
+    "description": "Programs with windows: nested X server, browser, direct access and errors, called with sudo",
+    "tests": "^TestGUI$",
+    "user": "root"
+  },
+  {
+    "name": "gui-user",
+    "description": "The same without root privileges",
+    "tests": "^TestGUI$",
+    "user": "tester"
+  },
+  {
+    "name": "audio-root",
+    "description": "Programs with sound, and the wrapper for Firefox, called with sudo",
+    "tests": "^(TestAnalysis|TestAudio|TestFirefoxWrapper)$",
+    "user": "root"
+  },
+  {
+    "name": "audio-user",
+    "description": "The same without root privileges",
+    "tests": "^(TestAnalysis|TestAudio|TestFirefoxWrapper)$",
+    "user": "tester"
+  },
+  {
     "name": "namespaces-root",
     "description": "Namespaces, mounts, programs, terminals and joining sessions, as root",
     "tests": "^(TestNamespaces|TestNetworkAccess|TestMounts|TestRootMount|TestResolvConfOverlay|TestCreateCancelled|TestPrivileged|TestPrograms|TestJoin|TestTerminal|TestSignals)$",

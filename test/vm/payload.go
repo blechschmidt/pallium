@@ -34,6 +34,7 @@ var payloadPrograms = []struct {
 	{"pallium", []string{"build", "./cmd/pallium"}},
 	{"with-reboot-timer", []string{"build", "./test/vm/cmd/with-reboot-timer"}},
 	{"lab", []string{"build", "./test/services/cmd/lab"}},
+	{"firefox_wrapper", []string{"build", "./extra/tor-browser/firefox_wrapper"}},
 	{"integration.test", []string{"test", "-c", "./test/integration"}},
 }
 

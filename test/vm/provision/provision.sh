@@ -76,6 +76,9 @@ install_packages() {
 install_tools() {
   step "installing the pinned programs"
   curl -fsS --retry 5 "$seed_url/tools.tar" | tar -x --no-same-owner -C /
+  tar -xf "$here/firefox.tar.xz" --no-same-owner -C /usr/lib
+  rm "$here/firefox.tar.xz"
+  ln -s ../lib/firefox/firefox /usr/bin/firefox
 }
 
 configure_system() {

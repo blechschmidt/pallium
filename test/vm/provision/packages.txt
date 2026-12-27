@@ -35,8 +35,12 @@ tcpdump
 tshark
 
 # GUI and audio
+libasound2t64       # used by Firefox
+libgtk-3-0t64       # used by Firefox
 pulseaudio
 pulseaudio-utils
+python3-gi-cairo    # used by the client of Xpra, which cannot draw anything without it
+python3-pil         # used by the client of Xpra for the icons of windows
 x11-apps
 x11-utils
 xauth

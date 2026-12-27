@@ -12,8 +12,8 @@ var baseImage = download{
 	SHA256: "ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2",
 }
 
-// tools are the programs that Ubuntu does not contain. The checksums of tun2socks and gVisor are those that the projects
-// publish. slirpnetstack does not publish any, so this is the checksum of the file at the time when it was added.
+// tools are the programs that Ubuntu does not contain. The checksums of tun2socks, gVisor and Firefox are those that the
+// projects publish. slirpnetstack does not publish any, so this is the checksum of the file at the time when it was added.
 var tools = []tool{
 	{
 		download: download{
@@ -45,6 +45,14 @@ var tools = []tool{
 			"gvisor-bin/runsc-metric-server":     "gvisor-bin/runsc-metric-server",
 			"gvisor-bin/runsc-netgofer":          "gvisor-bin/runsc-netgofer",
 		},
+	},
+	{
+		// The package of Ubuntu only installs a snap, which does not work without snapd.
+		download: download{
+			URL:    "https://archive.mozilla.org/pub/firefox/releases/153.9.0esr/linux-x86_64/en-US/firefox-153.9.0esr.tar.xz",
+			SHA256: "59d3245692ab4522bac50a8fe06d55e5783f95fe0bae9416bc93b113d3d8bc99",
+		},
+		archive: "firefox.tar.xz",
 	},
 }
 

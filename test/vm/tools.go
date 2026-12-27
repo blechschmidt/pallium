@@ -19,6 +19,8 @@ type tool struct {
 	// files maps the names of files in the archive to names in /usr/local/bin of the guest. If the download is not an
 	// archive, the only key is "".
 	files map[string]string
+	// archive is the name of the whole download in guestDir, if provision.sh has to extract it. Then, there are no files.
+	archive string
 }
 
 // toolDownloads returns the downloads of the variable tools.
@@ -65,6 +67,16 @@ func (t tool) copyFiles(archive *tar.Writer, download string) error {
 	if err != nil {
 		return err
 	}
+	write := func(name string, mode, size int64, r io.Reader) error {
+		if err := archive.WriteHeader(&tar.Header{Name: strings.TrimPrefix(name, "/"), Mode: mode, Size: size}); err != nil {
+			return err
+		}
+		_, err := io.Copy(archive, r)
+		return err
+	}
+	if t.archive != "" {
+		return write(path.Join(guestDir, t.archive), 0o644, info.Size(), f)
+	}
 	missing := make(map[string]bool)
 	for name := range t.files {
 		missing[name] = true
@@ -75,12 +87,7 @@ func (t tool) copyFiles(archive *tar.Writer, download string) error {
 			return nil
 		}
 		delete(missing, name)
-		header := &tar.Header{Name: "usr/local/bin/" + target, Mode: 0o755, Size: size}
-		if err := archive.WriteHeader(header); err != nil {
-			return err
-		}
-		_, err := io.Copy(archive, r)
-		return err
+		return write("/usr/local/bin/"+target, 0o755, size, r)
 	}
 	switch {
 	case strings.HasSuffix(t.URL, ".zip"):

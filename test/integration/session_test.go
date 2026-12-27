@@ -168,7 +168,12 @@ func shellAs(t *testing.T, start starter, user *netns.User, script string) strin
 // eventually waits until a function returns nil.
 func eventually(t *testing.T, check func() error) {
 	t.Helper()
-	for deadline := time.Now().Add(waitTime); ; time.Sleep(pollInterval) {
+	eventuallyWithin(t, waitTime, check)
+}
+
+func eventuallyWithin(t *testing.T, limit time.Duration, check func() error) {
+	t.Helper()
+	for deadline := time.Now().Add(limit); ; time.Sleep(pollInterval) {
 		err := check()
 		if err == nil {
 			return
@@ -507,6 +512,8 @@ type frontEnd struct {
 	cmd    *exec.Cmd
 	output string // path of the file with the output
 	ended  chan struct{}
+	// patience limits how long the test waits for something that happens while the front end is running.
+	patience time.Duration
 }
 
 // script returns the configuration for a front end that runs a shell script in the second set, as root there.
@@ -535,7 +542,7 @@ func startProcess(t *testing.T, cmd *exec.Cmd, change func(*exec.Cmd)) *frontEnd
 		t.Fatal(err)
 	}
 	defer output.Close()
-	f := &frontEnd{t: t, cmd: cmd, output: output.Name(), ended: make(chan struct{})}
+	f := &frontEnd{t: t, cmd: cmd, output: output.Name(), ended: make(chan struct{}), patience: waitTime}
 	f.cmd.Stdout, f.cmd.Stderr = output, output
 	if change != nil {
 		change(f.cmd)
@@ -589,7 +596,7 @@ func (f *frontEnd) wait() int {
 // whileRunning waits until a function returns nil. The front end must not end before that.
 func (f *frontEnd) whileRunning(check func() error) {
 	f.t.Helper()
-	eventually(f.t, func() error {
+	eventuallyWithin(f.t, f.patience, func() error {
 		select {
 		case <-f.ended:
 			f.t.Fatalf("the front end has ended with the status %d", f.wait())

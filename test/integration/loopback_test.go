@@ -177,6 +177,12 @@ func (a *arrivals) add(event string) {
 	a.events = append(a.events, event)
 }
 
+func (a *arrivals) clear() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.events = nil
+}
+
 func (a *arrivals) list() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
