@@ -61,7 +61,7 @@ func (d *Display) admit(ctx context.Context, server display, cookie []byte, clea
 				return err
 			}
 			defer c.close()
-			return c.changeHosts(ctx, action, userHost(uid))
+			return c.changeAccess(ctx, action, uid)
 		})
 	}
 	id := sha256.Sum256([]byte(server.socket())) // The path itself could be too long for the name of a file.

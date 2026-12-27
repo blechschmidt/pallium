@@ -27,8 +27,12 @@ type xServer struct {
 	// resets is the number of connections that the server closes at the beginning, as if it reset itself.
 	resets int
 
-	hosts []host
-	open  bool // Everybody can connect.
+	hosts []host // those who can connect without a cookie
+}
+
+type host struct {
+	family  byte
+	address string
 }
 
 var order = binary.NativeEndian
@@ -97,15 +101,6 @@ func (s *xServer) answer(conn net.Conn, opcode, detail byte, data []byte) error 
 			s.hosts = append(s.hosts, h)
 		}
 		return nil
-	case 110: // ListHosts
-		if !s.open {
-			reply[1] = 1
-		}
-		for _, h := range s.hosts {
-			reply = order.AppendUint16(append(reply, h.family, 0), uint16(len(h.address)))
-			reply = append(reply, pad([]byte(h.address))...)
-		}
-		order.PutUint32(reply[4:], uint32(len(reply)-32)/4)
 	default:
 		return errors.New("unknown request")
 	}
@@ -327,60 +322,48 @@ func TestDial(t *testing.T) {
 	}
 }
 
-func TestHosts(t *testing.T) {
-	other := host{family: 0, address: "\xc0\x00\x02\x01"}
+func TestChangeAccess(t *testing.T) {
 	event, further := make([]byte, 32), make([]byte, 32+8)
 	event[0] = 12
 	further[0] = eventGeneric
 	order.PutUint32(further[4:], 2)
-	// start returns a connection to a server.
-	start := func(s *xServer) *client {
-		t.Helper()
-		socket := filepath.Join(t.TempDir(), "X0")
-		s.listen(t, socket)
-		c, err := connect(t.Context(), display{path: socket}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { c.close() })
-		return c
+	fromClient := slices.Clone(further)
+	fromClient[0] |= 0x80
+	for name, test := range map[string]struct {
+		server xServer
+		want   string // an error
+	}{
+		"list":        {xServer{hosts: []host{{0, "\xc0\x00\x02\x01"}}}, ""},
+		"events":      {xServer{before: slices.Concat(event, further, fromClient)}, ""},
+		"no right":    {xServer{code: errorAccess}, "request: permission denied"},
+		"other error": {xServer{code: 2, before: further}, "the server reports the error 2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			socket, original := filepath.Join(t.TempDir(), "X0"), slices.Clone(test.server.hosts)
+			test.server.listen(t, socket)
+			c, err := connect(t.Context(), display{path: socket}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.close()
+			for action, want := range [][]host{hostInsert: append(slices.Clone(original), host{5, "localuser\x00#1000"}), hostDelete: original} {
+				err := c.changeAccess(t.Context(), byte(action), 1000)
+				if test.want != "" {
+					if err == nil || err.Error() != test.want {
+						t.Fatalf("got the error %v, want %q", err, test.want)
+					}
+					return
+				}
+				if err != nil || !slices.Equal(test.server.hosts, want) {
+					t.Fatalf("got the list %q (%v), want %q", test.server.hosts, err, want)
+				}
+			}
+		})
 	}
-	check := func(c *client, wantEnabled bool, want ...host) {
-		t.Helper()
-		if got, enabled, err := c.hosts(t.Context()); err != nil || !slices.Equal(got, want) || enabled != wantEnabled {
-			t.Errorf("got the hosts %q (enabled: %v, error: %v), want %q (enabled: %v)", got, enabled, err, want, wantEnabled)
-		}
-	}
-	jane := userHost(1000)
-	if want := (host{5, "localuser\x00#1000"}); jane != want {
-		t.Errorf("got the entry %q for a user, want %q", jane, want)
-	}
-	c := start(&xServer{hosts: []host{other}, before: slices.Concat(event, further)})
-	check(c, true, other)
-	if err := c.changeHosts(t.Context(), hostInsert, jane); err != nil {
-		t.Error(err)
-	}
-	check(c, true, other, jane)
-	if err := c.changeHosts(t.Context(), hostDelete, jane); err != nil {
-		t.Error(err)
-	}
-	check(c, true, other)
-	check(start(&xServer{open: true}), false)
-	incomplete := make([]byte, responseSize+8)
-	incomplete[0] = responseReply
-	order.PutUint32(incomplete[4:], 2)
-	order.PutUint16(incomplete[responseSize+2:], 5)
-	if hosts, _, err := (&client{answerWith(t, incomplete, false)}).hosts(t.Context()); err == nil || err.Error() != "the list of hosts is incomplete" {
-		t.Errorf("got %q (%v) from an incomplete list", hosts, err)
-	}
-	order.PutUint32(incomplete[4:], responseLimit/4+1)
-	if _, _, err := (&client{answerWith(t, incomplete, false)}).hosts(t.Context()); err == nil || err.Error() != "the answer of the server is too long" {
-		t.Errorf("got the error %v for a huge list", err)
-	}
-	for code, want := range map[byte]string{errorAccess: "request: permission denied", 2: "the server reports the error 2"} {
-		err := start(&xServer{code: code}).changeHosts(t.Context(), hostInsert, jane)
-		if err == nil || err.Error() != want {
-			t.Errorf("got the error %v for the code %d, want %q", err, code, want)
+	for _, answer := range [][]byte{nil, further[:36]} { // The server ends.
+		err := (&client{answerWith(t, answer, true)}).changeAccess(t.Context(), hostInsert, 1000)
+		if err != io.EOF {
+			t.Errorf("got the error %v after %d bytes", err, len(answer))
 		}
 	}
 }

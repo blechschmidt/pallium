@@ -35,7 +35,6 @@ const (
 
 	requestGetInputFocus = 43
 	requestChangeHosts   = 109
-	requestListHosts     = 110
 
 	hostInsert = 0
 	hostDelete = 1
@@ -46,8 +45,6 @@ const (
 	responseError = 0
 	responseReply = 1
 	eventGeneric  = 35 // the only event with a variable size
-	// responseLimit is the maximum number of bytes that follow. A server could announce far more than there is memory.
-	responseLimit = 1 << 20
 
 	errorAccess = 10
 )
@@ -182,82 +179,37 @@ func (c *client) hold() {
 	go io.Copy(io.Discard, c.conn) // The server informs every client about some events, for example about another keyboard layout.
 }
 
-// request sends a request without an answer, or with one, which it returns. In both cases, the server has carried out the request.
-func (c *client) request(ctx context.Context, opcode, detail byte, data []byte, hasReply bool) ([]byte, error) {
+// changeAccess adds a user of the computer on which the server runs to the list of those who can connect without a cookie, or removes
+// them. As soon as it returns, the server has done so.
+func (c *client) changeAccess(ctx context.Context, action byte, uid int) error {
 	defer limit(ctx, c.conn)()
-	data = pad(data)
-	message := []byte{opcode, detail}
-	message = binary.NativeEndian.AppendUint16(message, uint16(1+len(data)/4))
+	user := "localuser\x00#" + strconv.Itoa(uid)
+	data := binary.NativeEndian.AppendUint16([]byte{familyServerInterpreted, 0}, uint16(len(user)))
+	data = pad(append(data, user...))
+	message := binary.NativeEndian.AppendUint16([]byte{requestChangeHosts, action}, uint16(1+len(data)/4))
 	message = append(message, data...)
-	if !hasReply {
-		// The server answers in the same order. If there is an error, it comes before the answer to this harmless request.
-		message = append(message, requestGetInputFocus, 0)
-		message = binary.NativeEndian.AppendUint16(message, 1)
-	}
+	// There is no answer to this request. If there is an error, it comes before the answer to a second, harmless request.
+	message = binary.NativeEndian.AppendUint16(append(message, requestGetInputFocus, 0), 1)
 	if _, err := c.conn.Write(message); err != nil {
-		return nil, err
+		return err
 	}
 	for {
 		response := make([]byte, responseSize)
 		if _, err := io.ReadFull(c.conn, response); err != nil {
-			return nil, err
+			return err
 		}
-		if response[0] == responseReply || response[0]&^0x80 == eventGeneric {
-			size := binary.NativeEndian.Uint32(response[4:]) // in units of four bytes
-			if size > responseLimit/4 {
-				return nil, errors.New("the answer of the server is too long")
+		switch kind := response[0]; {
+		case kind == responseReply:
+			return nil
+		case kind == responseError && response[1] == errorAccess:
+			return os.NewSyscallError("request", unix.EACCES)
+		case kind == responseError:
+			return fmt.Errorf("the server reports the error %d", response[1])
+		case kind&^0x80 == eventGeneric:
+			further := 4 * int64(binary.NativeEndian.Uint32(response[4:]))
+			if _, err := io.CopyN(io.Discard, c.conn, further); err != nil {
+				return err
 			}
-			further := make([]byte, 4*size)
-			if _, err := io.ReadFull(c.conn, further); err != nil {
-				return nil, err
-			}
-			response = append(response, further...)
-		}
-		switch response[0] {
-		case responseReply:
-			return response, nil
-		case responseError:
-			if response[1] == errorAccess {
-				return nil, os.NewSyscallError("request", unix.EACCES)
-			}
-			return nil, fmt.Errorf("the server reports the error %d", response[1])
 		}
 	}
-}
-
-// host is an entry of the list of those who can connect to a server without a cookie.
-type host struct {
-	family  byte
-	address string
-}
-
-// userHost returns the entry for a user of the computer on which the server runs.
-func userHost(uid int) host {
-	return host{familyServerInterpreted, "localuser\x00#" + strconv.Itoa(uid)}
-}
-
-// changeHosts adds an entry to the list, or removes it.
-func (c *client) changeHosts(ctx context.Context, action byte, h host) error {
-	data := binary.NativeEndian.AppendUint16([]byte{h.family, 0}, uint16(len(h.address)))
-	_, err := c.request(ctx, requestChangeHosts, action, append(data, h.address...), false)
-	return err
-}
-
-// hosts returns the list. If the access control is not enabled, everybody can connect, whatever the list contains.
-func (c *client) hosts(ctx context.Context) (hosts []host, enabled bool, err error) {
-	reply, err := c.request(ctx, requestListHosts, 0, nil, true)
-	if err != nil {
-		return nil, false, err
-	}
-	enabled = reply[1] != 0
-	for entries := reply[responseSize:]; len(entries) >= 4; {
-		length := int(binary.NativeEndian.Uint16(entries[2:]))
-		size := 4 + length + -length&3
-		if size > len(entries) {
-			return nil, false, errors.New("the list of hosts is incomplete")
-		}
-		hosts = append(hosts, host{entries[0], string(entries[4 : 4+length])})
-		entries = entries[size:]
-	}
-	return hosts, enabled, nil
 }
