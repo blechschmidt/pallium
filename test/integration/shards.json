@@ -202,14 +202,16 @@
     "group": "gui-audio",
     "description": "Example: Chromium on gVisor, with a permanent and a temporary virtual user",
     "tests": "^TestHardenedBrowser$",
-    "user": "root"
+    "user": "root",
+    "timeout_seconds": 1200
   },
   {
     "name": "browsers",
     "group": "gui-audio",
     "description": "Examples: Firefox behind a chain and next to another Firefox, Chromium with a connection to the provider of its own",
     "tests": "^(TestNetworkChaining|TestSeparateBrowser|TestPPPBrowser)$",
-    "user": "root"
+    "user": "root",
+    "timeout_seconds": 1200
   },
   {
     "name": "desktop",

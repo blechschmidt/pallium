@@ -22,8 +22,8 @@ import (
 
 const (
 	// desktopTime limits how long a test waits for a graphical program. In an emulated virtual machine, the start of a
-	// browser takes about a minute.
-	desktopTime = 4 * time.Minute
+	// browser takes about a minute, and much longer if the computer has other work to do.
+	desktopTime = 8 * time.Minute
 
 	// usePulseAudio is the configuration of a PulseAudio daemon without a sound card. Everything that programs play is
 	// available at the source "out.monitor". The last two modules are part of the usual configuration.

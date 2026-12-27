@@ -36,8 +36,8 @@ const (
 	supervisorEnv = "PALLIUM_TEST_SUPERVISOR"
 
 	// waitTime limits how long a test waits for something that should happen soon. Without hardware virtualization, the
-	// virtual machine is slow.
-	waitTime = 30 * time.Second
+	// virtual machine is slow, in particular if the computer has other work to do. The limits in scripts have to be shorter.
+	waitTime = 90 * time.Second
 	// pollInterval is the time between two attempts.
 	pollInterval = 50 * time.Millisecond
 

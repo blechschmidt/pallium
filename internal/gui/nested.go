@@ -29,8 +29,8 @@ import (
 const (
 	// interval is the time between two attempts to connect to the nested server.
 	interval = 100 * time.Millisecond
-	// serverTimeout limits the start of the server. On a slow computer, it takes many seconds.
-	serverTimeout = time.Minute
+	// serverTimeout limits the start of the server. On a slow computer that is busy, it can take a minute.
+	serverTimeout = 2 * time.Minute
 	// clientTimeout is the time after which the programs start, although the client has not said that it shows windows.
 	clientTimeout = 30 * time.Second
 	// clientGrace is the time that the client has to end.
