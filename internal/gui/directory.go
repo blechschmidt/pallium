@@ -2,6 +2,7 @@ package gui
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"syscall"
@@ -21,9 +22,14 @@ const lockTimeout = 5 * time.Second
 // the mounts that the other sessions have there.
 func keepDirectory(ctx context.Context, path string, root bool, cleanup *sysutil.Cleanup) error {
 	isNew := false
-	directory, err := openShared(ctx, path, func() (*os.File, error) {
-		isNew = makeDirectory(path, fs.ModeSticky|0o777) == nil
-		return os.OpenFile(path, os.O_RDONLY|unix.O_DIRECTORY, 0)
+	directory, err := openShared(ctx, path, func() (directory *os.File, err error) {
+		for range 10 { // Another session can remove the directory between the two calls, but hardly ever several times.
+			isNew = makeDirectory(path, fs.ModeSticky|0o777) == nil
+			if directory, err = os.OpenFile(path, os.O_RDONLY|unix.O_DIRECTORY, 0); !errors.Is(err, fs.ErrNotExist) {
+				break
+			}
+		}
+		return directory, err
 	})
 	if err != nil {
 		return err

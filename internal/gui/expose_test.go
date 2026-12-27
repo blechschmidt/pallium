@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -66,6 +68,39 @@ func TestShareAccess(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("many sessions", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x11")
+		var listed atomic.Bool
+		check := func() error {
+			if !listed.Load() {
+				return refusedError{"No protocol specified"}
+			}
+			return nil
+		}
+		change := func(_ context.Context, action byte) error {
+			listed.Store(action == hostInsert)
+			return nil
+		}
+		var sessions sync.WaitGroup
+		for range 4 {
+			sessions.Go(func() {
+				for range 200 {
+					cleanup := new(sysutil.Cleanup)
+					if err := shareAccess(t.Context(), path, check, change, cleanup); err != nil || !listed.Load() {
+						t.Errorf("no access during a session (%v)", err)
+					}
+					if err := cleanup.Run(); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+		}
+		sessions.Wait()
+		if _, err := os.Lstat(path); !errors.Is(err, unix.ENOENT) || listed.Load() {
+			t.Errorf("the server still accepts the user: %v, or the file still exists (%v)", listed.Load(), err)
+		}
+	})
 
 	t.Run("errors", func(t *testing.T) {
 		directory := t.TempDir()

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -120,6 +121,27 @@ func TestKeepDirectory(t *testing.T) {
 		end := newSession(t, path, true)
 		check(t, path, usual)
 		end()
+		check(t, path, 0)
+	})
+
+	t.Run("many sessions", func(t *testing.T) { // The directory never disappears during one of them.
+		path := filepath.Join(t.TempDir(), "x")
+		var sessions sync.WaitGroup
+		for range 4 {
+			sessions.Go(func() {
+				for range 1000 {
+					cleanup := new(sysutil.Cleanup)
+					err := keepDirectory(t.Context(), path, false, cleanup)
+					if _, statErr := os.Stat(path); err != nil || statErr != nil {
+						t.Errorf("got the errors %v and %v", err, statErr)
+					}
+					if err := cleanup.Run(); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+		}
+		sessions.Wait()
 		check(t, path, 0)
 	})
 
