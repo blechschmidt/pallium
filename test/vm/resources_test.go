@@ -1,6 +1,8 @@
 package vm
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +63,27 @@ func TestMeasureCapacity(t *testing.T) {
 	t.Logf("%+v", c)
 	if c.cpus < 1 || c.memory < 64*mib || c.freeMemory <= 0 || c.freeMemory > c.memory || c.busyCPUs < 0 {
 		t.Errorf("implausible capacity: %+v", c)
+	}
+}
+
+// TestEstimateMemory compares the estimate with what the kernel says.
+func TestEstimateMemory(t *testing.T) {
+	values, err := readValues("/proc/meminfo")
+	if err != nil {
+		t.Skip(err)
+	}
+	if _, err := os.Stat(filepath.Join(cgroupRoot, "memory.current")); err == nil {
+		t.Skip("the statistics are those of a container, not of the system")
+	}
+	total, free, err := estimateMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The kernel also counts memory of its own that it can release, and subtracts a reserve, which is small compared with
+	// reservedMemory.
+	available, tolerance := values["MemAvailable"]*1024, 256*mib+total/50
+	if total != values["MemTotal"]*1024 || free > available+tolerance || free < available-values["SReclaimable"]*1024-tolerance {
+		t.Errorf("got %d of %d bytes, want values similar to %v", free, total, values)
 	}
 }
 

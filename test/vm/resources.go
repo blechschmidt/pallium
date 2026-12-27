@@ -93,8 +93,12 @@ func systemMemory() (total, free int64, err error) {
 	if values, err := readValues("/proc/meminfo"); err == nil && values["MemAvailable"] > 0 {
 		return values["MemTotal"] * 1024, values["MemAvailable"] * 1024, nil
 	}
-	// A hardened service cannot read /proc/meminfo. The system call does not count the page cache as free, although the
-	// kernel can drop it at any time. The part that was not used recently is in the statistics of the root control group.
+	return estimateMemory()
+}
+
+// estimateMemory does the same as systemMemory in a hardened service, which cannot read /proc/meminfo. It uses approximately the same
+// definition of available memory as the kernel.
+func estimateMemory() (total, free int64, err error) {
 	var info unix.Sysinfo_t
 	if err := unix.Sysinfo(&info); err != nil {
 		return 0, 0, fmt.Errorf("sysinfo: %w", err)
@@ -102,9 +106,15 @@ func systemMemory() (total, free int64, err error) {
 	unit := int64(info.Unit)
 	free = int64(info.Freeram) * unit
 	if values, err := readValues(filepath.Join(cgroupRoot, "memory.stat")); err == nil {
-		free += values["inactive_file"]
+		free += pageCache(values)
 	}
 	return int64(info.Totalram) * unit, free, nil
+}
+
+// pageCache returns how much memory only contains copies of files, according to the statistics of a control group. The kernel can drop
+// them at any time, so this memory is available. This also applies to the ones that were used recently (active).
+func pageCache(statistics map[string]int64) int64 {
+	return statistics["active_file"] + statistics["inactive_file"]
 }
 
 // cgroupMemory returns the memory limit of the control group of this process and how much of it is free. ok is false if
@@ -130,7 +140,7 @@ func cgroupMemory() (limit, free int64, ok bool) {
 			continue // "max" means that there is no limit
 		}
 		if values, err := readValues(filepath.Join(dir, "memory.stat")); err == nil {
-			current -= values["inactive_file"]
+			current -= pageCache(values)
 		}
 		limit, free, ok = min(limit, groupLimit), min(free, max(0, groupLimit-current)), true
 	}
