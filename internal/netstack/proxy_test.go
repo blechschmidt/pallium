@@ -539,7 +539,8 @@ var (
 	testQuery = netip.AddrPortFrom(proxiedServers["IPv4"], dnsPort)
 )
 
-// newTestFlows returns flows that use a proxy, but no device.
+// newTestFlows returns flows that use a proxy, but no device. They end before the proxy does. Otherwise, an attempt to connect to it could
+// fail during a later test, whose log would then contain the message.
 func newTestFlows(t *testing.T, p *testProxy) *flows {
 	t.Helper()
 	p.t = t
@@ -548,7 +549,9 @@ func newTestFlows(t *testing.T, p *testProxy) *flows {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.stack.Close)
-	return newFlows(s)
+	f := newFlows(s)
+	t.Cleanup(f.associations.Close)
+	return f
 }
 
 // TestLateQuery checks that the user also gets to know about a query that a program sends when its association has already
@@ -563,7 +566,7 @@ func TestLateQuery(t *testing.T) {
 			a.fail(reason)
 		}
 		return a, err
-	}, func(*relay.Flow[*association]) error { return nil })
+	}, func(flow *relay.Flow[*association]) error { return f.receiveFromProxy(testFlow, flow) })
 	if err != nil {
 		t.Fatal(err)
 	}
