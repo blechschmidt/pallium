@@ -28,14 +28,15 @@ import (
 const (
 	pageTitle = "Example page"
 	pageURL   = "http://" + services.WebName + "/page"
-	// pageContent is a page with the color pageColor. It plays a tone as soon as the test permits it, and then starts a download.
+	// pageContent is a page with the color pageColor. It plays a tone as soon as the test permits it, and then starts a download. If it
+	// has a problem, it opens another page, because the browser possibly does not permit it to send anything itself.
 	pageContent = `<!DOCTYPE html>
 <title>` + pageTitle + `</title>
 <body style="background: #20a040">
 <audio id="tone" src="/tone.wav" preload="auto"></audio>
 <script>
 const tone = document.getElementById("tone")
-const report = reason => fetch("/problem?" + encodeURIComponent(reason))
+const report = reason => location = "/problem?" + encodeURIComponent(reason)
 tone.onerror = () => report(tone.error.message)
 tone.onended = () => location = "/file"
 document.cookie = "visited=yes; max-age=1000000"
@@ -193,7 +194,12 @@ func (c palliumClient) configureChromium(t *testing.T, page string) {
 	c.configure(t, "/etc/chromium/policies/managed/test.json", string(content))
 	// Without the first option, the browser would show another page first. Without the second one, its processes would give up before
 	// they are connected with each other, on gVisor in an emulated machine.
-	c.configure(t, "/etc/chromium.d/test", `CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-first-run --ipc-connection-timeout=600"`+"\n")
+	//
+	// Of the two addresses of the website, Chromium counts only that with IPv6 as part of the local network, because it is reserved for
+	// documentation. If the page came with IPv4, for example because the connection with IPv6 took too long, it could not send any
+	// further request with IPv6. The last option says that the address is a public one.
+	c.configure(t, "/etc/chromium.d/test", fmt.Sprintf("CHROMIUM_FLAGS=\"$CHROMIUM_FLAGS --no-first-run --ipc-connection-timeout=600 "+
+		"--ip-address-space-overrides=[%s]:80=public\"\n", c.lab.Web.IPv6))
 }
 
 // startExample starts the profile with the given name like a user, who also ends its program.
@@ -262,6 +268,7 @@ func TestHardenedBrowser(t *testing.T) {
 		w.expectTone(f, d)
 		expectCookies(t, "")
 		f.whileRunning(func() error { return expectDownload(downloads) })
+		c.pallium(t, "exec", "persistent", "sh", "-c", "whoami; dmesg | grep -c 'Starting gVisor'").expect(t, 0, "browser\n1\n", "")
 		d.quit(f, window)
 		// The next session has the same data.
 		f = start(t, "persistent")
@@ -364,11 +371,12 @@ func TestSeparateBrowser(t *testing.T) {
 	proxy := c.lab.SOCKS
 	chain := chainOf(socksHop(c.lab, proxy.IPv4).with("dns", []string{public4}))
 
-	directory := c.ownDir(t)
-	cmd := c.program("firefox")
-	cmd.Env = append(cmd.Environ(), "HOME="+directory)
+	// All browsers have the same home directory, unless pallium provides another one.
+	t.Cleanup(func() {
+		runCommand(t, c.program("sh", "-c", "cd; rm -rf .mozilla .cache/mozilla .config/mozilla"), "").expect(t, 0, "", "")
+	})
 	w.startVisit()
-	outside := startProcess(t, cmd, nil)
+	outside := startProcess(t, c.program("firefox"), nil)
 	outside.patience = desktopTime
 	d.awaitWindow(outside, pageTitle+" — Mozilla Firefox")
 	w.await(outside, "/permission")
@@ -380,9 +388,7 @@ func TestSeparateBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd = c.command("exec", "--one-shot", string(network), "firefox", "http://"+services.WebName+"/text")
-	cmd.Env = append(cmd.Environ(), "HOME="+directory)
-	inside := startProcess(t, cmd, nil)
+	inside := startProcess(t, c.command("exec", "--one-shot", string(network), "firefox", "http://"+services.WebName+"/text"), nil)
 	inside.patience = desktopTime
 	if status := inside.wait(); status != 0 {
 		t.Errorf("got the status %d", status)
