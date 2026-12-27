@@ -14,6 +14,13 @@
     "user": "tester"
   },
   {
+    "name": "installer",
+    "group": "cli-sandbox",
+    "description": "install.sh on imaginary computers with various package managers",
+    "tests": "^TestInstallScript$",
+    "user": "root"
+  },
+  {
     "name": "sandbox-root",
     "group": "cli-sandbox",
     "description": "Virtual users, rules for the file system, other users, namespaces, terminals, and what remains of a session, as root",

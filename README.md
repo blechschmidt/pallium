@@ -83,9 +83,18 @@ Having cloned pallium, it can be installed using the included installation scrip
 sudo ./install.sh
 ```
 
-The installation script needs to be run as root and will try to automatically install the dependencies for the most
-common use cases of pallium (Tor, tun2socks, slirp4netns). It will use your package manager to upgrade your system and
-install the dependencies. For security reasons, you will be asked to confirm each installation step.
+The installation script needs to be run as root. It compiles pallium and installs it as `/usr/local/bin/pallium`. For
+this, it downloads Go temporarily if it is not installed. The script also tries to automatically install the
+dependencies for the most common use cases of pallium: Tor and gVisor. It will use your package manager to upgrade your
+system and install the dependencies. For security reasons, you will be asked to confirm each installation step.
+
+| Option                | Effect                                                                                                                                                            |
+|-----------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `--noconfirm`         | The script does not ask any questions.                                                                                                                            |
+| `--dependencies-only` | Installs only Tor and gVisor.                                                                                                                                     |
+| `--no-dependencies`   | Installs only pallium.                                                                                                                                            |
+| `--test-dependencies` | Also installs what the [integration tests](/test/README.md) need: Go and QEMU.                                                                                    |
+| `--binary`            | Downloads the latest release and verifies its checksum, instead of compiling pallium. This also works without root privileges, with the directory `~/.local/bin`. |
 
 ### Manual Installation
 Alternatively, pallium can be compiled by executing the following command in the project folder, which creates the

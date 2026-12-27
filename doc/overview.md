@@ -584,9 +584,11 @@ are necessary to use gVisor:
 gVisor does not determine which files the programs can access. Only a [virtual user](#virtual-users) or the property
 [`paths`](#file-system) does. Without them, programs on gVisor can access all of your files.
 
-gVisor consists of the program `runsc` and, in newer releases, the directory `gvisor-bin` next to it. The
-[installation guide of gVisor](https://gvisor.dev/docs/user_guide/install/) explains how to get them. `runsc` has to be a
-statically linked program, as the official releases are, and the version of Linux has to be at least 5.3.
+gVisor consists of the program `runsc` and, in newer releases, the directory `gvisor-bin` next to it. They are
+[part of the releases of pallium](/README.md#binary-download) whose names contain `bundle`, and `install.sh` installs
+them. Otherwise, the [installation guide of gVisor](https://gvisor.dev/docs/user_guide/install/) explains how to get
+them. `runsc` has to be a statically linked program, as the official releases are, and the version of Linux has to be at
+least 5.3.
 
 Some things are different on gVisor:
 

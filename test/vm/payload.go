@@ -41,7 +41,7 @@ var payloadPrograms = []struct {
 
 // payloadFiles are the files and directories of the repository that are copied, if they exist. The tests take the profiles
 // of the examples from the documentation.
-var payloadFiles = []string{"README.md", "doc", "extra", "test/integration/testdata"}
+var payloadFiles = []string{"README.md", "doc", "extra", "install.sh", "test/integration/testdata"}
 
 // buildPayload compiles the programs and collects all files in a new directory. repository is the root directory of the
 // module.

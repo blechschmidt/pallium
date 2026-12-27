@@ -18,8 +18,8 @@ var userNamespaceSettings = []struct {
 	name, value, advice string
 }{
 	{"kernel/unprivileged_userns_clone", "0", "set it to 1"},
-	{"kernel/apparmor_restrict_unprivileged_userns", "1", "set it to 0, or install an AppArmor profile that allows " +
-		"pallium to create user namespaces"},
+	{"kernel/apparmor_restrict_unprivileged_userns", "1", "install the AppArmor profile that is part of the installation " +
+		"instructions of pallium, or set the parameter to 0"},
 }
 
 // ExplainStartError adds the probable reason and a solution to the error of cmd.Start if the process should have got new
