@@ -272,7 +272,7 @@ of the row:
 | CFG-37 | `"skeleton": false` creates an empty home | `pallium/virtuser.py:27`, `tests/test_cli.py:109` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/sandbox` | `integration.TestVirtualUser/no_skeleton`, `TestPrepareHome` | pass |
 | CFG-38 | `virtuser` with the value `$tmp`: the home exists only in memory, and also contains the skeleton ([F38](#findings)) | `doc/overview.md:119` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/sandbox` | `integration.TestVirtualUser/temporary` | pass |
 | CFG-39 | `gui` with `true` | `README.md:262` | `pallium/sandbox.py`, `pallium/xpra.py` | `internal/gui` | `integration.TestGUI/xpra` | pass |
-| CFG-40 | `gui` with `"xpra"`, the same as `true` | `pallium/sandbox.py:445` | `pallium/sandbox.py`, `pallium/xpra.py` | `internal/gui` | `TestParseSandbox/gui` | pass |
+| CFG-40 | `gui` with `"xpra"`, the same as `true` | `pallium/sandbox.py:445` | `pallium/sandbox.py`, `pallium/xpra.py` | `internal/config`, `internal/gui` | `TestParseSandbox/gui` | pass |
 | CFG-41 | `gui` with `"expose"`: make the X11 socket of the host available ([F43](#findings)) | `pallium/sandbox.py:448` | `pallium/sandbox.py` | `internal/gui` | `integration.TestGUI/expose` | pass |
 | CFG-42 | `audio` ([F34](#findings)) | `README.md:262` | `pallium/sandbox.py`, `pallium/audio.py` | `internal/audio` | `integration.TestAudio` | pass |
 | CFG-43 | `gvisor` | `README.md:112` | `pallium/sandbox.py` | `internal/gvisor`, `internal/netns`, `internal/sandbox` | `integration.TestGVisor/kernel` | pass |
