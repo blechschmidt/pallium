@@ -68,6 +68,14 @@ func openGuestFiles(installation *gvisor.Installation) (_ *guestFiles, err error
 	if installation == nil {
 		return nil, nil
 	}
+	// runsc needs this system call. All others that are necessary for gVisor are older, or part of the kernel of Red Hat Enterprise
+	// Linux 8, which does not have this one.
+	process, err := unix.PidfdOpen(os.Getpid(), 0)
+	if err == nil {
+		unix.Close(process)
+	} else if errors.Is(err, unix.ENOSYS) {
+		return nil, fmt.Errorf("gVisor requires Linux 5.3 or later: %w", err)
+	}
 	f := new(guestFiles)
 	defer func() {
 		if err != nil {
@@ -93,9 +101,6 @@ func (f *guestFiles) close() { closeAll([]*os.File{f.runsc, f.null, f.companions
 // cloneMount returns a second mount of a file or directory. It does not have a place yet.
 func cloneMount(path string, flags uint) (*os.File, error) {
 	fd, err := unix.OpenTree(unix.AT_FDCWD, path, unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC|flags)
-	if errors.Is(err, unix.ENOSYS) {
-		return nil, fmt.Errorf("gVisor requires Linux 5.2 or later: %w", err)
-	}
 	if err != nil {
 		return nil, &fs.PathError{Op: "open_tree", Path: path, Err: err}
 	}

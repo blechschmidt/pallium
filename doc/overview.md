@@ -586,7 +586,7 @@ gVisor does not determine which files the programs can access. Only a [virtual u
 
 gVisor consists of the program `runsc` and, in newer releases, the directory `gvisor-bin` next to it. The
 [installation guide of gVisor](https://gvisor.dev/docs/user_guide/install/) explains how to get them. `runsc` has to be a
-statically linked program, as the official releases are, and the version of Linux has to be at least 5.2.
+statically linked program, as the official releases are, and the version of Linux has to be at least 5.3.
 
 Some things are different on gVisor:
 
