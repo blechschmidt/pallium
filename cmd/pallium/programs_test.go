@@ -20,6 +20,8 @@ import (
 // programs" in doc/architecture.md.
 var programUses = map[string]string{
 	"internal/cli/debug.go: sysutil.LookupTool":        "shows whether the optional programs exist",
+	"internal/gui/nested.go: exec.Command":             "starts the client of Xpra, only if a profile asks for a nested X server",
+	"internal/gui/nested.go: sysutil.LookupTool":       "looks for xpra, only if a profile asks for a nested X server",
 	"internal/gvisor/gvisor.go: sysutil.LookupTool":    "looks for runsc, only if a profile asks for gVisor",
 	"internal/netns/launch.go: syscall.Exec":           "becomes what the user wants to run, after it has disabled user namespaces",
 	"internal/netns/server.go: syscall.ForkExec":       "starts what the user wants to run in a session, and runsc if this is to happen on gVisor",

@@ -20,6 +20,7 @@ import (
 
 	"github.com/blechschmidt/pallium/extra/licensing"
 	"github.com/blechschmidt/pallium/internal/config"
+	"github.com/blechschmidt/pallium/internal/gui"
 	"github.com/blechschmidt/pallium/internal/gvisor"
 	"github.com/blechschmidt/pallium/internal/hops"
 	"github.com/blechschmidt/pallium/internal/network"
@@ -31,7 +32,7 @@ import (
 )
 
 // externalPrograms contains the programs that pallium needs for some of its features.
-var externalPrograms = append(append(slirp.Tools(), tunnel.Programs()...), gvisor.Program)
+var externalPrograms = slices.Concat(slirp.Tools(), tunnel.Programs(), []string{gvisor.Program, gui.Program})
 
 // namespaceSettings are files that limit the use of user namespaces. Most systems have only some of them.
 var namespaceSettings = []string{

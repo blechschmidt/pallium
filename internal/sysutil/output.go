@@ -214,5 +214,8 @@ func StartProgram(
 // Name returns the name of the program for error messages.
 func (p *Program) Name() string { return p.name }
 
+// Limit is [Output.Limit] for the output of the program.
+func (p *Program) Limit(size int) { p.output.Limit(size) }
+
 // Wait waits until the program has ended, and returns the reason. It never returns nil.
 func (p *Program) Wait() error { return p.output.Explain(p.name, p.Process.Wait(), "") }
