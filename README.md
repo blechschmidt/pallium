@@ -96,6 +96,13 @@ system and install the dependencies. For security reasons, you will be asked to 
 | `--test-dependencies` | Also installs what the [integration tests](/test/README.md) need: Go and QEMU.                                                                                    |
 | `--binary`            | Downloads the latest release and verifies its checksum, instead of compiling pallium. This also works without root privileges, with the directory `~/.local/bin`. |
 
+The following command removes what the script has installed, but neither the packages of your distribution nor the
+profiles in `/etc/pallium`:
+
+```shell
+sudo rm -rf /usr/local/bin/pallium /usr/local/lib/pallium /var/cache/pallium /etc/bash_completion.d/pallium /etc/apparmor.d/pallium
+```
+
 ### Manual Installation
 Alternatively, pallium can be compiled by executing the following command in the project folder, which creates the
 executable `dist/bin/pallium`. This requires [Go](https://go.dev/dl/) 1.21 or later, which downloads the version that

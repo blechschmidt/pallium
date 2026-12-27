@@ -358,6 +358,7 @@ func TestInstallScript(t *testing.T) {
 		}
 	})
 	t.Run("apparmor", testAppArmorInstallation)
+	t.Run("removal", testRemoval)
 	t.Run("python_version", testPythonVersion)
 	t.Run("binary", testInstallBinary)
 	t.Run("failures", testInstallationFailures)
@@ -650,6 +651,22 @@ func testAppArmorInstallation(t *testing.T) {
 		c.expectCalls(compilation)
 		c.expectFiles(palliumFiles...)
 	})
+}
+
+// testRemoval checks that the command in the README removes everything that the script has installed, except for the profile.
+func testRemoval(t *testing.T) {
+	match := regexp.MustCompile(`\n\x60\x60\x60shell\nsudo (rm -rf .*)\n`).FindStringSubmatch(readFile(t, "../../README.md"))
+	if match == nil {
+		t.Fatal("the README does not explain how to remove pallium")
+	}
+	c := newComputer(t, debian, "apt-get")
+	c.restrictUserNamespaces()
+	c.succeed("--noconfirm")
+	if _, err := os.Stat(c.path("etc/apparmor.d/pallium")); err != nil {
+		t.Error(err)
+	}
+	runCommand(t, c.command("/bin/sh", "-c", match[1]), "").expect(t, 0, "", "")
+	c.expectFiles("-rw------- /etc/pallium/profiles/tor.json")
 }
 
 // testPythonVersion checks that the new program remains when the former version of pallium has been removed.
