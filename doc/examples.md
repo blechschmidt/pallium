@@ -149,6 +149,14 @@ isolation features. The X11 socket of the host as well as all other files are th
 application namespace. If the X11 server requires a cookie from your `.Xauthority` file, this also works, although the
 session has another host name.
 
+If the program ends with the message `Failed to open display`, the reason is its AppArmor profile, which exists on Ubuntu
+since version 24.04, for example. It prevents Transmission from using the X11 server out of a session
+([details](/README.md#windows)). As the profile does not protect anything otherwise, you can turn it off:
+```sh
+sudo ln -s /etc/apparmor.d/transmission /etc/apparmor.d/disable/
+sudo apparmor_parser -R /etc/apparmor.d/transmission
+```
+
 ## Running a virtual machine behind Tor
 Due to a network bridge being created in the default network namespace, this profile requires superuser privileges.
 Therefore, it is placed in `/etc/pallium/profiles` instead of `~/.config/pallium/profiles` and pallium needs to be run

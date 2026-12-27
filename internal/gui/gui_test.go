@@ -285,7 +285,7 @@ func TestKeepCookies(t *testing.T) {
 		"no home directory":         {session, own, nil, ""},
 		"name of the host":          {hostname, own, []string{home}, ""},
 		"files of the sandbox":      {session, sandbox.Account{OwnFiles: true}, []string{home}, ""},
-		"another user":              {session, sandbox.Account{User: &netns.User{UID: 1}}, []string{home}, ""},
+		"no access":                 {session, sandbox.Account{User: &netns.User{UID: 1}}, []string{home}, ""},
 		"only other computers":      {session, own, []string{home, "XAUTHORITY=" + path("other")}, ""},
 		"independent of the name":   {session, own, []string{home, "XAUTHORITY=" + path("universal")}, ""},
 		"missing file":              {session, own, []string{home, "XAUTHORITY=" + path("missing")}, ""},

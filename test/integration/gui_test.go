@@ -47,7 +47,7 @@ for prefix in "", "\0":
         print(error.strerror)
 `
 	// typeScript presses keys as if the user had done it. Its arguments are the ID of the window, and a text that only consists of
-	// lowercase letters and newlines.
+	// lowercase letters and control characters, such as "\r" for the key Return.
 	typeScript = `
 import ctypes, sys, time
 x11, test = ctypes.CDLL("libX11.so.6"), ctypes.CDLL("libXtst.so.6")
@@ -57,7 +57,8 @@ x11.XSetInputFocus(display, ctypes.c_ulong(int(sys.argv[1], 0)), 1, ctypes.c_ulo
 x11.XSync(display, 0)
 time.sleep(1)
 for character in sys.argv[2]:
-    key = x11.XKeysymToKeycode(display, ctypes.c_ulong(0xff0d if character == "\n" else ord(character))) & 0xff
+    code = ord(character)
+    key = x11.XKeysymToKeycode(display, ctypes.c_ulong(code if code >= 32 else 0xff00 | code)) & 0xff
     for is_pressed in 1, 0:
         test.XTestFakeKeyEvent(display, key, is_pressed, ctypes.c_ulong(0))
     x11.XSync(display, 0)
@@ -93,7 +94,7 @@ http.server.HTTPServer(("127.0.0.1", 8000), Handler).serve_forever()' &
 func TestGUI(t *testing.T) {
 	d := newDesktop(t)
 	d.startDisplay(t)
-	d.configureXpra(t)
+	d.configureXpra(t, xpraConfiguration)
 	// Without other clients, the server resets itself after each session, which does not affect the next one. A program that the server
 	// starts for this does not belong to a session.
 	check := d.newSessionCheck(t)
@@ -121,7 +122,7 @@ func TestGUI(t *testing.T) {
 		terminal := startPallium(t, "exec", "gui", "xterm", "-title", "terminal", "-e", "sh", "-c",
 			`while read line; do if [ "$line" = typed ]; then echo "$line" > /tmp/typed; exit; fi; done`)
 		terminal.patience = desktopTime
-		d.enterUntilEnd(terminal, d.awaitWindow(terminal, "terminal (pallium)"), "typed\n")
+		d.enterUntilEnd(terminal, d.awaitWindow(terminal, "terminal (pallium)"), "typed\r")
 		expectText(t, execIn(t, "gui", "cat /tmp/typed"), "typed\n")
 	})
 
@@ -149,6 +150,9 @@ func TestGUI(t *testing.T) {
 		// the name of the host.
 		d.showWindow(t, "{}", currentUser(t))
 		d.showWindow(t, `{"gvisor": true}`, currentUser(t))
+		if privileged() { // The programs run as the user to whom the display belongs.
+			d.showWindow(t, fmt.Sprintf(`{"user": %q}`, d.account.Username), d.account.Username)
+		}
 	})
 
 	t.Run("expose", func(t *testing.T) {
@@ -238,9 +242,9 @@ func TestGUI(t *testing.T) {
 }
 
 // configureXpra creates the configuration file of the user.
-func (d *desktop) configureXpra(t *testing.T) {
+func (d *desktop) configureXpra(t *testing.T, content string) {
 	t.Helper()
-	d.run(t, "sh", "-ec", `mkdir -p "$HOME/.config/xpra"; echo "$0" > "$HOME/.config/xpra/xpra.conf"`, xpraConfiguration)
+	d.run(t, "sh", "-ec", `mkdir -p "$HOME/.config/xpra"; echo "$0" > "$HOME/.config/xpra/xpra.conf"`, content)
 	t.Cleanup(func() { d.run(t, "sh", "-c", `rm -r "$HOME/.config/xpra"`) })
 }
 

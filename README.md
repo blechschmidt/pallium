@@ -376,6 +376,11 @@ Some things are still shared:
   except for options that would weaken the isolation or start further programs.
 - **The screen itself.** A window can look like that of another program, or cover the whole screen without a title.
 
+AppArmor can prevent single programs from showing windows in a session, with any value of the property and also without it.
+They end with a message such as `Failed to open display`. This concerns programs that have an AppArmor profile of their
+own: it only permits connections to an X11 server whose socket is in the file system of the program, but a session has
+another one. On Ubuntu 24.04, examples are Evince and [Transmission](/doc/examples.md#running-a-bittorrent-client-behind-a-vpn).
+
 With `"gui": "expose"`, the programs use your X11 server directly. This does not need Xpra, starts faster and permits
 hardware acceleration, but there is no isolation: the programs can record everything on your screen and everything that
 you type, and they can control your other windows. Only use it for programs that you trust.

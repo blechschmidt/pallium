@@ -80,15 +80,19 @@ func Start(ctx context.Context, settings Settings, cleanup *sysutil.Cleanup) (*D
 // keepCookies makes the X servers of the user accept programs as usual if these see the files of the host. In the authority file, most
 // cookies belong to the name of the computer, which is another one in a session. The programs find the same cookies for both names.
 func (d *Display) keepCookies() error {
-	path := authorityFile(os.Environ())
-	if d.Programs.OwnFiles || d.Programs.User != nil || !filepath.IsAbs(path) {
+	path := authorityFile(d.Programs.Environment(os.Environ()))
+	if d.Programs.OwnFiles || !filepath.IsAbs(path) {
 		return nil // Either the programs have no access to the file, or it is not always the same one.
 	}
 	hostname, err := os.Hostname()
 	if err != nil {
 		return err
 	}
-	entries, err := readAuthority(path)
+	var entries []authorization
+	err = d.Programs.Act(func() (err error) { // Another user than the current one possibly has no access to the file.
+		entries, err = readAuthority(path)
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -105,7 +109,7 @@ func (d *Display) keepCookies() error {
 		content = append(content, entry.encode()...)
 	}
 	authority := filepath.Join(d.directory, authorityName)
-	if err := writeFile(authority, content, nil); err != nil {
+	if err := writeFile(authority, content, d.Programs.User); err != nil {
 		return err
 	}
 	return d.cover(authority, path)
