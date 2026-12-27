@@ -195,6 +195,60 @@ func TestCreateConfig(t *testing.T) {
 	}
 }
 
+func TestCacheDir(t *testing.T) {
+	for name, test := range map[string]struct {
+		system system
+		want   string
+	}{
+		"root":           {system{uid: 0, home: "/home/jane", cache: "/home/jane/cache"}, "/var/cache/pallium"},
+		"default":        {system{uid: 1000, home: "/home/jane"}, "/home/jane/.cache/pallium"},
+		"XDG_CACHE_HOME": {system{uid: 1000, home: "/home/jane", cache: "/data"}, "/data/pallium"},
+		"relative":       {system{uid: 1000, home: "/home/jane", cache: "data"}, "/home/jane/.cache/pallium"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if dirs, err := findDirs(test.system); err != nil || dirs.Cache() != test.want {
+				t.Errorf("got (%q, %v), want %q", dirs.Cache(), err, test.want)
+			}
+		})
+	}
+}
+
+func TestCreateCache(t *testing.T) {
+	defer syscall.Umask(syscall.Umask(0o077))
+	uid, root := os.Getuid(), t.TempDir()
+	mode := os.FileMode(0o700)
+	if uid == 0 {
+		mode = 0o755
+	}
+	dirs := Dirs{cache: filepath.Join(root, "parent", "pallium"), uid: uid}
+	for range 2 { // The second time, it exists.
+		if err := dirs.CreateCache(); err != nil {
+			t.Fatal(err)
+		}
+		if info, err := os.Stat(dirs.cache); err != nil || info.Mode() != os.ModeDir|mode {
+			t.Errorf("got %v (%v), want the permissions %v", info, err, mode)
+		}
+	}
+
+	expect := func(dirs Dirs, want string) {
+		t.Helper()
+		if err := dirs.CreateCache(); err == nil || err.Error() != want {
+			t.Errorf("got the error %v, want %s", err, want)
+		}
+	}
+	expect(Dirs{cache: dirs.cache, uid: uid + 1},
+		fmt.Sprintf("cannot use the directory for the cache: %s belongs to the user with the ID %d", dirs.cache, uid))
+	if err := os.Chmod(dirs.cache, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	expect(dirs, "cannot use the directory for the cache: other users can write to "+dirs.cache)
+	if err := os.WriteFile(filepath.Join(root, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expect(Dirs{cache: filepath.Join(root, "file", "pallium"), uid: uid},
+		"cannot create the directory for the cache: mkdir "+root+"/file: not a directory")
+}
+
 func TestRuntimeDir(t *testing.T) {
 	t.Run("root", func(t *testing.T) {
 		dirs, err := findDirs(system{uid: 0, runtime: t.TempDir(), sharedMemory: "/dev/shm"})
@@ -329,12 +383,13 @@ func TestFindDirs(t *testing.T) {
 	uid := unprivileged(t)
 	home, runtime := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", home+"/cache")
 	t.Setenv("XDG_RUNTIME_DIR", runtime)
 	if err := os.Chmod(runtime, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	dirs, err := FindDirs()
-	want := Dirs{config: home + "/.config/pallium", runtime: runtime + "/pallium", uid: uid}
+	want := Dirs{config: home + "/.config/pallium", cache: home + "/cache/pallium", runtime: runtime + "/pallium", uid: uid}
 	if err != nil || dirs != want {
 		t.Errorf("got (%+v, %v), want %+v", dirs, err, want)
 	}

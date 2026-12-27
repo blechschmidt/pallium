@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -19,6 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/blechschmidt/pallium/extra/licensing"
+	"github.com/blechschmidt/pallium/internal/bundle"
 	"github.com/blechschmidt/pallium/internal/config"
 	"github.com/blechschmidt/pallium/internal/gui"
 	"github.com/blechschmidt/pallium/internal/gvisor"
@@ -208,7 +210,16 @@ func (p *process) describeSystem([]string) error {
 		}
 	}
 	for _, name := range externalPrograms {
+		if _, replaced := global.Programs[name]; !replaced {
+			if program := bundle.Find(name); program != nil {
+				add(name, "part of pallium, in "+program.Directory(p.dirs.Cache())+" as soon as a session needs it", nil)
+				continue
+			}
+		}
 		path, err := sysutil.LookupTool(name, global.Programs)
+		if _, replaced := global.Programs[name]; !replaced && errors.Is(err, exec.ErrNotFound) {
+			path, err = "not installed", nil // This is only a problem for profiles that need the program.
+		}
 		add(name, path, err)
 	}
 	sessions, err := session.All(context.Background(), p.dirs)

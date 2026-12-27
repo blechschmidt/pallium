@@ -9,8 +9,10 @@ import (
 	"log/slog"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/blechschmidt/pallium/internal/hops"
@@ -20,7 +22,8 @@ import (
 )
 
 const (
-	tor = "tor"
+	// Tor is the name of the program.
+	Tor = "tor"
 	// controlFD is the first of the files that Tor gets in addition to the standard ones.
 	controlFD = 3
 	// torInterval is the time between two questions whether Tor can connect to servers.
@@ -72,7 +75,8 @@ func torCommand(path, directory string, hop *hops.Tor, onion []netip.Prefix) []s
 
 // startTor runs Tor, which sends the traffic of the next hop through the Tor network.
 func (c Config) startTor(ctx context.Context, hop *hops.Tor, pool *network.Pool, cleanup *sysutil.Cleanup) (*Tunnel, error) {
-	path, err := sysutil.LookupTool(cmp.Or(hop.Program, tor), c.Programs)
+	name := cmp.Or(hop.Program, Tor)
+	path, err := sysutil.LookupTool(name, c.Programs)
 	if err != nil {
 		return nil, err
 	}
@@ -109,8 +113,12 @@ func (c Config) startTor(ctx context.Context, hop *hops.Tor, pool *network.Pool,
 		return nil, err
 	}
 	defer outputFile.Close()
-	program, err := c.startProgram(ctx, tor, netns.Program{
-		Args: torCommand(path, directory, hop, onion), Env: user.env, Dir: c.workingDirectory(user), User: user.user,
+	args, env := torCommand(path, directory, hop, onion), user.env
+	if name == Tor && c.TorDirectory != "" {
+		args, env = useBundledTor(c.TorDirectory, args, env)
+	}
+	program, err := c.startProgram(ctx, Tor, netns.Program{
+		Args: args, Env: env, Dir: c.workingDirectory(user), User: user.user,
 		ExtraFiles: []*os.File{controlFile},
 	}, output, outputFile)
 	if c.Root && errors.Is(err, fs.ErrPermission) { // for example because it is in the home directory of another user
@@ -144,6 +152,34 @@ func (c Config) startTor(ctx context.Context, hop *hops.Tor, pool *network.Pool,
 		t.Resolver = torResolver
 	}
 	return t, nil
+}
+
+// torDefaults is a file with default values that the administrator of the system can create.
+const torDefaults = "/etc/tor/torrc-defaults"
+
+// useBundledTor adapts the command and the environment of Tor to the one that is part of pallium. The arguments of the user still
+// take precedence.
+//
+// Its libraries can have the same names as those of the system, but belong to other versions. The paths that it and its libraries
+// use by default are those of the computer on which the Tor Project has built them. They must have no effect on other computers.
+func useBundledTor(directory string, args, env []string) ([]string, []string) {
+	libraries, defaults := filepath.Join(directory, "lib"), torDefaults
+	if _, err := os.Stat(defaults); err != nil {
+		defaults = os.DevNull
+	}
+	paths := []string{
+		"--defaults-torrc", defaults, "--GeoIPFile", filepath.Join(directory, "geoip"), "--GeoIPv6File", filepath.Join(directory, "geoip6"),
+	}
+	args = slices.Concat(args[:1], paths, args[1:])
+
+	search := libraries
+	for _, entry := range env {
+		if others, ok := strings.CutPrefix(entry, "LD_LIBRARY_PATH="); ok && others != "" {
+			search += ":" + others // One of them, zlib, comes from the system.
+		}
+	}
+	return args, sysutil.SetVariables(env, "LD_LIBRARY_PATH="+search, "OPENSSL_CONF="+os.DevNull, "OPENSSL_ENGINES="+libraries,
+		"OPENSSL_MODULES="+libraries)
 }
 
 // awaitCircuit waits until Tor can connect to servers. If this takes too long, Tor starts again with other relays.

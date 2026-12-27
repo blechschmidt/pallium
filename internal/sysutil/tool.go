@@ -20,8 +20,8 @@ var (
 )
 
 // LookupTool returns the absolute path of an external program that pallium needs. The replacements come from the global
-// configuration. They map the names of programs to other names or paths. Programs that come with pallium, see [bundle], take
-// precedence over those of the system, because pallium has been tested with them.
+// configuration. They map the names of programs to other names or paths. Programs that have been installed together with
+// pallium, see [companions], take precedence over those of the system, because pallium has been tested with them.
 //
 // If the program does not exist, the error satisfies errors.Is(err, exec.ErrNotFound) or errors.Is(err,
 // fs.ErrNotExist).
@@ -29,7 +29,7 @@ func LookupTool(name string, replacements map[string]string) (string, error) {
 	program, replaced := replacements[name]
 	if !replaced {
 		program = name
-		if directory := bundle(); directory != "" && !strings.Contains(name, "/") {
+		if directory := companions(); directory != "" && !strings.Contains(name, "/") {
 			if path, err := exec.LookPath(filepath.Join(directory, name)); err == nil {
 				return path, nil
 			}
@@ -54,13 +54,13 @@ func LookupTool(name string, replacements map[string]string) (string, error) {
 	}
 }
 
-// bundle returns the directory with the programs that come with pallium, or an empty string if there is none. If pallium is
-// /usr/bin/pallium, this is /usr/lib/pallium.
+// companions returns the directory with the programs that have been installed together with pallium, or an empty string if there
+// is none. If pallium is /usr/bin/pallium, this is /usr/lib/pallium.
 //
 // Nobody can use this to make pallium start another program. The directories must belong to root or to the owner of pallium,
 // who could just as well replace pallium itself, and no other user must be able to change them. Otherwise, this would be
 // possible if pallium were in a subdirectory of /tmp, for example.
-func bundle() string {
+func companions() string {
 	executable, err := ownExecutable()
 	if err != nil {
 		return ""

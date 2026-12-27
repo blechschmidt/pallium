@@ -59,9 +59,12 @@ type (
 		Homes ipc.Bytes
 		// ConfigDir contains the whole configuration of pallium.
 		ConfigDir ipc.Bytes
-		// Programs comes from the global configuration.
-		Programs map[string]string
-		LogLevel slog.Level
+		// Programs contains the paths of external programs: those from the global configuration, and those of programs that are
+		// part of pallium.
+		Programs map[string]ipc.Bytes
+		// TorDirectory is the directory of the program "tor" in Programs if it is part of pallium.
+		TorDirectory ipc.Bytes
+		LogLevel     slog.Level
 		// Quiet hides the output of the programs that hops use, unless a hop has a setting of its own.
 		Quiet bool
 		// CaptureDir is a directory for recordings of all packets. If it is empty, there are none.
@@ -76,6 +79,14 @@ type (
 		State state
 	}
 )
+
+func (p plan) programs() map[string]string {
+	programs := make(map[string]string, len(p.Programs))
+	for name, path := range p.Programs {
+		programs[name] = string(path)
+	}
+	return programs
+}
 
 // supervise is the main function of the supervisor.
 func supervise(parent context.Context, p plan, resources *supervisor.Session) error {
@@ -122,7 +133,7 @@ func runSession(ctx context.Context, end context.CancelCauseFunc, p plan, resour
 	slog.Debug("the session starts", "index", index, "directory", string(directory))
 	restrictions, err := sandbox.New(ctx, sandbox.Settings{
 		Config: p.Config.Sandbox, Root: p.Root, Account: p.Account, Homes: string(p.Homes), ConfigDir: string(p.ConfigDir),
-		Programs: p.Programs,
+		Programs: p.programs(),
 	})
 	if err != nil {
 		return err

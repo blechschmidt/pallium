@@ -40,8 +40,10 @@ type Config struct {
 	Root bool
 	// Quiet hides the output of programs and messages about problems.
 	Quiet bool
-	// Programs contains the paths of external programs from the global configuration.
+	// Programs contains the paths of external programs from the global configuration, and of those that are part of pallium.
 	Programs map[string]string
+	// TorDirectory is the directory of the program [Tor] in Programs if it is part of pallium. Otherwise, it is empty.
+	TorDirectory string
 	// User is the user who has started the session. The current process always sees itself as root.
 	User security.User
 	// TrustedFiles are the result of the function with the same name in the front end.
@@ -96,7 +98,7 @@ type Servers struct {
 }
 
 // Programs returns the names of the external programs that hops use. Which ones are necessary depends on the profile.
-func Programs() []string { return []string{openVPN, pppd, ssh, tor, tun2socks} }
+func Programs() []string { return []string{openVPN, pppd, ssh, Tor, tun2socks} }
 
 // Reserved returns the networks that a hop uses itself or that are behind its tunnel, as far as this is known before its start.
 // No link of the session must use them. The start of the hop reports the error if there is a problem with its configuration.

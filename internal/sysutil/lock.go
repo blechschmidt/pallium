@@ -33,10 +33,15 @@ func TryLock(file *os.File) (bool, error) {
 	return tryFlock(file, unix.LOCK_EX)
 }
 
-// LockShared waits until it has a shared lock on a file. Several processes can have one at the same time, but only while
-// none of them has an exclusive lock.
+// TryLockShared tries to get a shared lock on a file. Several processes can have one at the same time, but only while none of
+// them has an exclusive lock.
+func TryLockShared(file *os.File) (bool, error) {
+	return tryFlock(file, unix.LOCK_SH)
+}
+
+// LockShared waits until it has a shared lock on a file.
 func LockShared(ctx context.Context, file *os.File) error {
-	return waitForLock(ctx, func() (bool, error) { return tryFlock(file, unix.LOCK_SH) })
+	return waitForLock(ctx, func() (bool, error) { return TryLockShared(file) })
 }
 
 // waitForLock calls a function until it reports success. Waiting in the kernel could not be cancelled.

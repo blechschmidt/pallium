@@ -51,7 +51,7 @@ func connectDesktop(ctx context.Context, p plan, directory Dir, cleanup *sysutil
 	}
 	d.display, err = gui.Start(ctx, gui.Settings{
 		Mode: settings.GUI, Root: p.Root, Owner: owner, Programs: p.Account, GVisor: settings.GVisor,
-		Directory: string(directory), RuntimeDir: string(p.RuntimeDir), Hostname: settings.Hostname, Tools: p.Programs,
+		Directory: string(directory), RuntimeDir: string(p.RuntimeDir), Hostname: settings.Hostname, Tools: p.programs(),
 	}, cleanup)
 	if err != nil {
 		return nil, err

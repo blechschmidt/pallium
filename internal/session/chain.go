@@ -255,7 +255,8 @@ func (c *chain) startHop(ctx context.Context, index int, hop hops.Hop, link netw
 			Link: link, Provided: c.provided, Available: c.available, NoUDP: c.noUDP, DNS: dns.ParseResolvConf(c.resolvConf),
 		},
 		Next: nextName, Versions: c.versions, KillSwitch: killSwitch,
-		Root: c.Root, Quiet: quiet, Programs: c.Programs, User: c.User, TrustedFiles: c.TrustedFiles, Ask: c.ask, Input: c.input,
+		Root: c.Root, Quiet: quiet, Programs: c.programs(), TorDirectory: string(c.TorDirectory), User: c.User,
+		TrustedFiles: c.TrustedFiles, Ask: c.ask, Input: c.input,
 		ChangeServers: p.change,
 	}, c.pool, c.cleanup)
 	if err != nil {
@@ -459,7 +460,7 @@ func (c *chain) createLink(ctx context.Context, index int) (network.Link, error)
 // of the resulting link is empty.
 func (c *chain) connectSlirp(ctx context.Context, set network.End) (network.Link, error) {
 	settings := slirp.Config{
-		Backend: c.Config.Network.SlirpBackend, Programs: c.Programs, Set: set, Versions: c.versions,
+		Backend: c.Config.Network.SlirpBackend, Programs: c.programs(), Set: set, Versions: c.versions,
 		OutboundInterface: c.Config.Network.OutboundInterface, Root: c.Root, Servers: dns.ParseResolvConf(c.resolvConf),
 	}
 	if settings.OutboundInterface == "" {

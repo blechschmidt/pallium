@@ -21,6 +21,7 @@ const (
 // Dirs knows the directories in which pallium keeps its files. They depend on the user.
 type Dirs struct {
 	config  string
+	cache   string
 	runtime string
 	uid     int
 }
@@ -30,6 +31,7 @@ func FindDirs() (Dirs, error) {
 	return findDirs(system{
 		uid:          os.Getuid(),
 		home:         os.Getenv("HOME"),
+		cache:        os.Getenv("XDG_CACHE_HOME"),
 		runtime:      os.Getenv("XDG_RUNTIME_DIR"),
 		runtimeOfAll: "/run/user",
 		sharedMemory: "/dev/shm",
@@ -47,6 +49,7 @@ func FindDirs() (Dirs, error) {
 type system struct {
 	uid          int
 	home         string // the variable HOME
+	cache        string // the variable XDG_CACHE_HOME
 	runtime      string // the variable XDG_RUNTIME_DIR
 	runtimeOfAll string // contains the runtime directories of the logged-in users, named by user ID
 	sharedMemory string // a directory in memory in which all users can create files
@@ -57,7 +60,7 @@ type system struct {
 
 func findDirs(s system) (Dirs, error) {
 	if s.uid == 0 {
-		return Dirs{config: "/etc/pallium", runtime: "/run/pallium"}, nil
+		return Dirs{config: "/etc/pallium", cache: "/var/cache/pallium", runtime: "/run/pallium"}, nil
 	}
 	home := s.home
 	if !filepath.IsAbs(home) {
@@ -67,7 +70,13 @@ func findDirs(s system) (Dirs, error) {
 				"absolute path: %w", err)
 		}
 	}
-	return Dirs{config: filepath.Join(home, ".config", appName), runtime: findRuntime(s), uid: s.uid}, nil
+	cache := s.cache
+	if !filepath.IsAbs(cache) {
+		cache = filepath.Join(home, ".cache")
+	}
+	return Dirs{
+		config: filepath.Join(home, ".config", appName), cache: filepath.Join(cache, appName), runtime: findRuntime(s), uid: s.uid,
+	}, nil
 }
 
 // findRuntime determines the runtime directory of a user without root privileges.
@@ -151,6 +160,34 @@ func (d Dirs) ProfileNames() ([]string, error) {
 	}
 	slices.Sort(names) // The extension affects the order of the entries.
 	return names, nil
+}
+
+// Cache returns the directory for files that pallium can create again at any time. It does not have to exist.
+func (d Dirs) Cache() string { return d.cache }
+
+// CreateCache creates the directory for the cache, unless it exists. As with the directory for the configuration, everybody can
+// read that of root.
+//
+// The cache contains programs. Therefore, the method returns an error if another user could have written to the directory.
+func (d Dirs) CreateCache() error {
+	mode := fs.FileMode(0o700)
+	if d.uid == 0 {
+		mode = 0o755
+	}
+	err := os.MkdirAll(filepath.Dir(d.cache), mode)
+	if err == nil {
+		err = os.Mkdir(d.cache, mode)
+	}
+	if err == nil {
+		err = os.Chmod(d.cache, mode) // The umask can remove permissions.
+	}
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("cannot create the directory for the cache: %w", err)
+	}
+	if err := checkOwnDirectory(d.cache, d.uid); err != nil {
+		return fmt.Errorf("cannot use the directory for the cache: %w", err)
+	}
+	return nil
 }
 
 // Runtime returns the directory for the state of running sessions. It creates the directory if it does not exist.

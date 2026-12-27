@@ -78,8 +78,8 @@ func TestLookupTool(t *testing.T) {
 	}
 }
 
-// TestLookupBundledTool checks the search for programs that come with pallium.
-func TestLookupBundledTool(t *testing.T) {
+// TestLookupCompanion checks the search for programs that have been installed together with pallium.
+func TestLookupCompanion(t *testing.T) {
 	directory := t.TempDir()
 	for name, mode := range map[string]fs.FileMode{
 		"usr/bin/pallium": 0o755, "usr/lib/pallium/runsc": 0o755, "usr/lib/pallium/plain": 0o644, "usr/lib/pallium/tor": 0o755,

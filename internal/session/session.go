@@ -35,6 +35,7 @@ type Session struct {
 	index      int
 	state      state
 	supervisor *supervisor.Supervisor // nil if another process has started the session
+	programs   bundled
 }
 
 // Options change how a session starts.
@@ -64,7 +65,7 @@ type Question = supervisor.Question
 // The context applies only to the setup. If the setup fails, nothing is left of the session. The error is
 // [ErrAlreadyRunning] if the profile already has a session, and [ErrStopped] if another process has stopped the session
 // before it was complete.
-func Start(ctx context.Context, dirs config.Dirs, profile *config.Profile, options Options) (*Session, error) {
+func Start(ctx context.Context, dirs config.Dirs, profile *config.Profile, options Options) (_ *Session, err error) {
 	root := security.IsRoot()
 	if err := checkSupport(profile.Config, root); err != nil {
 		return nil, &config.InvalidError{Path: profile.Path(), Err: err}
@@ -94,7 +95,7 @@ func Start(ctx context.Context, dirs config.Dirs, profile *config.Profile, optio
 	}
 	p.RuntimeDir, p.Location = ipc.Bytes(runtimeDir), ipc.Bytes(profile.Location())
 	p.CaptureDir, p.CanAsk = ipc.Bytes(options.CaptureDir), options.Ask != nil
-	p.Another, p.Root, p.Programs, p.LogLevel = options.Another, root, global.Programs, logging.CurrentLevel()
+	p.Another, p.Root, p.LogLevel = options.Another, root, logging.CurrentLevel()
 	p.User = security.User{UID: os.Getuid(), GID: os.Getgid()}
 	if p.Owner, err = security.RealUser(); err != nil {
 		return nil, err
@@ -114,13 +115,26 @@ func Start(ctx context.Context, dirs config.Dirs, profile *config.Profile, optio
 	if p.Quiet = options.Quiet || profile.Config.Run.Quiet; p.Quiet {
 		p.LogLevel = max(p.LogLevel, slog.LevelWarn)
 	}
+	p.Programs = make(map[string]ipc.Bytes)
+	for name, path := range global.Programs {
+		p.Programs[name] = ipc.Bytes(path)
+	}
+	programs, err := p.useBundle(ctx, dirs, profile.Config.Network.Chain)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			programs.close()
+		}
+	}()
 	var info information
 	s, err := supervisor.Start(ctx, supervisorRole, p, &info, supervisor.Dialog{Ask: options.Ask, Input: options.Input})
 	if err != nil {
 		return nil, identify(err)
 	}
 	directory := NewProfileDir(runtimeDir, profile.Location()).Session(info.Index)
-	return &Session{directory: directory, index: info.Index, state: info.State, supervisor: s}, nil
+	return &Session{directory: directory, index: info.Index, state: info.State, supervisor: s, programs: programs}, nil
 }
 
 // newPlan returns a plan with the configuration. It returns an error if the supervisor would get a different one.
@@ -397,4 +411,7 @@ func (s *Session) Done() <-chan struct{} { return s.supervisor.Done() }
 // Close ends the session, together with its programs, and waits until nothing is left of it. The current process must
 // have started the session. If the session has already ended for another reason, Close returns that, for example
 // [ErrStopped].
-func (s *Session) Close() error { return identify(s.supervisor.Stop(endTimeout)) }
+func (s *Session) Close() error {
+	defer s.programs.close()
+	return identify(s.supervisor.Stop(endTimeout))
+}

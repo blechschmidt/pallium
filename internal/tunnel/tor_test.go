@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"sync"
 	"testing"
@@ -44,6 +45,32 @@ func TestTorCommand(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if got := torCommand("/usr/bin/tor", "/data", &test.hop, test.networks); !slices.Equal(got, test.want) {
 				t.Errorf("got %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestUseBundledTor(t *testing.T) {
+	const directory = "/cache/tor"
+	defaults := "/dev/null"
+	if _, err := os.Stat("/etc/tor/torrc-defaults"); err == nil {
+		defaults = "/etc/tor/torrc-defaults"
+	}
+	wantArgs := []string{
+		directory + "/tor", "--defaults-torrc", defaults, "--GeoIPFile", directory + "/geoip", "--GeoIPv6File", directory + "/geoip6",
+		"--ignore-missing-torrc", "--GeoIPFile", "/own",
+	}
+	openSSL := []string{"OPENSSL_CONF=/dev/null", "OPENSSL_ENGINES=" + directory + "/lib", "OPENSSL_MODULES=" + directory + "/lib"}
+	for name, test := range map[string]struct{ env, want []string }{
+		"unset":   {[]string{"A=1"}, []string{"A=1", "LD_LIBRARY_PATH=/cache/tor/lib"}},
+		"empty":   {[]string{"LD_LIBRARY_PATH=", "A=1"}, []string{"A=1", "LD_LIBRARY_PATH=/cache/tor/lib"}},
+		"set":     {[]string{"LD_LIBRARY_PATH=/a:/b", "A=1"}, []string{"A=1", "LD_LIBRARY_PATH=/cache/tor/lib:/a:/b"}},
+		"OpenSSL": {[]string{"OPENSSL_CONF=/etc/own.cnf"}, []string{"LD_LIBRARY_PATH=/cache/tor/lib"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			args, env := useBundledTor(directory, []string{directory + "/tor", "--ignore-missing-torrc", "--GeoIPFile", "/own"}, test.env)
+			if want := slices.Concat(test.want, openSSL); !slices.Equal(args, wantArgs) || !slices.Equal(env, want) {
+				t.Errorf("got the arguments %q and the environment %q, want %q and %q", args, env, wantArgs, want)
 			}
 		})
 	}
