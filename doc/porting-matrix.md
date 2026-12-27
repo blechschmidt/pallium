@@ -73,10 +73,10 @@ result. The numbers do not include tests that only consist of other tests:
 | `gui-audio` | 7 | 60 passed, 2 skipped | 60 passed, 2 skipped |
 | **all** | 31 | 1214 passed, 6 skipped | 1214 passed, 6 skipped |
 
-- **Version:** The second run used commit `1d33ce2` for everything. The first one has three parts. After 20 shards with
-  commit `bf08ea3`, other programs on the computer needed its memory. 4 shards then ran with `8606695`, and the other 7
-  with `1d33ce2`, which contains a better version of the harness. The program and the integration tests are the same in
-  all three commits, and each shard has a virtual machine of its own, so the interruptions make no difference.
+- **Version:** The first run used commit `1d33ce2` and the second one `461bc9b`, which only adds this section. Nothing
+  interrupted them. An earlier run on the same day had the same result, but it has three parts, because other programs on
+  the computer needed its memory for a while: 20 shards ran with commit `bf08ea3`, 4 with `8606695` and 7 with `1d33ce2`.
+  These commits only differ in the test harness and in unit tests.
 - **Network:** No virtual machine could reach another computer, because QEMU blocks all of its connections.
   `TestSmoke/network` in `test/vm` checks this from inside a machine.
 - **Reboot timer:** All tests that route the whole traffic of a machine belong to the shards `bridge` and `routing`.
