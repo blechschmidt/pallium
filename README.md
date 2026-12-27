@@ -103,6 +103,7 @@ please consult [the docs](./doc/overview.md).
 
 Pallium can also be used programmatically through its Python interface. Examples can be found in the `examples` folder.
 Go programs can use the package [`pkg/pallium`](/pkg/pallium) in order to start sessions and to run programs in them.
+The program in [`examples/tor`](/examples/tor/main.go) shows this.
 
 
 ## Examples
