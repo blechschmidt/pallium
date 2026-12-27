@@ -252,10 +252,44 @@ func (d *desktop) runWindow(t *testing.T, sandbox, user string) {
 	start := time.Now()
 	f := startPallium(t, "exec", fmt.Sprintf(`{"sandbox": %s}`, sandbox), "sh", "-c", "whoami; exec xclock -title window 2> /dev/null")
 	f.patience = desktopTime
-	d.awaitWindow(f, map[bool]string{true: "window (pallium)", false: "window"}[strings.Contains(sandbox, `"gui": true`)])
+	title, isNested := "window", strings.Contains(sandbox, `"gui": true`)
+	if isNested {
+		title += " (pallium)"
+	}
+	d.awaitWindow(f, title)
 	t.Logf("%s: the window has appeared after %v", sandbox, time.Since(start).Round(time.Millisecond))
+	if isNested {
+		d.checkXpra(t)
+	}
 	f.end()
 	expectText(t, f.text(), user+"\n")
+}
+
+// checkXpra checks both parts of Xpra in the only session. The client has the identity of the user to whom the display belongs. The
+// server has it as well, but never runs as root. If it is the same user, the two parts share the memory with the content of the windows.
+func (d *desktop) checkXpra(t *testing.T) {
+	t.Helper()
+	owner := strconv.Itoa(os.Getuid())
+	if privileged() {
+		owner = os.Getenv("SUDO_UID")
+	}
+	for part, isOwner := range map[string]bool{"attach": true, "start": owner != "0"} {
+		process := "/proc/" + strings.TrimSpace(d.run(t, "pgrep", "--oldest", "--full", "xpra "+part))
+		status, err := os.ReadFile(process + "/status")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(status), "\nUid:\t"+owner+"\t"+owner+"\t"); got != isOwner {
+			t.Errorf("xpra %s runs as the owner %s of the display: %v, want %v", part, owner, got, isOwner)
+		}
+		memory, err := os.ReadFile(process + "/maps")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := strings.Contains(string(memory), "/pixels"), owner != "0"; got != want {
+			t.Errorf("xpra %s shares memory with the other part: %v, want %v", part, got, want)
+		}
+	}
 }
 
 // testHostSocket checks that the programs in a session with a nested X server have no access to the display of the user. The

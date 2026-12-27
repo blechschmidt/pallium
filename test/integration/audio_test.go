@@ -38,7 +38,10 @@ func TestAudio(t *testing.T) {
 	if privileged() { // Nobody else can select a user.
 		t.Run("other_user", func(t *testing.T) {
 			d.testSound(t, `{"audio": true, "user": "nobody"}`, "nobody")
+			// The daemon knows its user by the identity as well. Here, the cookie of the user is not that of the daemon.
+			configuration := strings.TrimSpace(d.run(t, "sh", "-ec", `cd "$HOME/.config/pulse"; mv cookie original; head --bytes=256 /dev/zero > cookie; pwd`))
 			d.testSound(t, `{"audio": true, "user": "nobody", "virtuser": {"name": "$tmp", "skeleton": false}}`, "tmp")
+			d.run(t, "mv", configuration+"/original", configuration+"/cookie")
 		})
 	}
 	t.Run("gvisor", func(t *testing.T) {

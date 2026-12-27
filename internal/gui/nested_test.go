@@ -10,6 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/blechschmidt/pallium/internal/netns"
 )
 
 func TestStep(t *testing.T) {
@@ -57,6 +62,55 @@ func TestPin(t *testing.T) {
 		if err := pin(path(name), path("pinned "+name)); err == nil || !strings.HasSuffix(err.Error(), want) {
 			t.Errorf("%s: got the error %v, want %q", name, err, want)
 		}
+	}
+}
+
+// TestAttach checks the start of the client. Shell scripts take its place, and a socket that of the server.
+func TestAttach(t *testing.T) {
+	directory := t.TempDir()
+	path := func(name string) string { return filepath.Join(directory, name) }
+	attach := func(script string) (*nested, error) {
+		t.Helper()
+		if err := os.WriteFile(path("xpra"), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		n := &nested{ // The client has the identity of the current process.
+			Display: &Display{Settings: Settings{Root: true}, directory: directory}, path: path("xpra"),
+			server: &serverProgram{Process: new(netns.Process)},
+		}
+		return n, n.attach(t.Context(), files{private: path("server"), client: path("client")})
+	}
+	if err := os.Mkdir(path("server"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// As with Xpra, the file exists before the server accepts connections. The client must not start earlier.
+	server, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(server)
+	if err := unix.Bind(server, &unix.SockaddrUnix{Name: path("server/socket")}); err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(2*interval, func() { unix.Listen(server, 1) })
+	n, err := attach(`{ echo "$@"; pwd; ls -d /proc/self/fd/3/server; } > "${0%/*}/seen" 2>&1; echo "Attached to the server"; exec sleep 1000`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.client.Stop(clientGrace)
+	conn, _, err := unix.Accept(server)
+	if err != nil {
+		t.Fatalf("the client has started before the server accepted connections: %v", err)
+	}
+	unix.Close(conn)
+	const want = "attach socket:///proc/self/fd/3/server/socket\n/\n/proc/self/fd/3/server\n"
+	if seen, err := os.ReadFile(path("seen")); err != nil || string(seen) != want {
+		t.Errorf("the client has seen %q (%v), want %q", seen, err, want)
+	}
+
+	_, err = attach("echo 'the reason' >&2; exit 5")
+	if want := "The client of Xpra has ended: exit status 5\nthe reason"; err == nil || err.Error() != want {
+		t.Errorf("got the error %v, want %q", err, want)
 	}
 }
 

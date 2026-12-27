@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/vishvananda/netlink"
 
@@ -557,9 +558,14 @@ func startProcess(t *testing.T, cmd *exec.Cmd, change func(*exec.Cmd)) *frontEnd
 	t.Cleanup(func() {
 		f.cmd.Process.Kill()
 		<-f.ended
-		if t.Failed() {
-			t.Logf("The front end has written:\n%s", f.text())
+		if !t.Failed() {
+			return
 		}
+		text := f.text()
+		if !utf8.ValidString(text) || strings.Contains(text, "\x00") { // for example a recording of sound
+			text = fmt.Sprintf("%d bytes that are not text", len(text))
+		}
+		t.Logf("The front end has written:\n%s", text)
 	})
 	return f
 }
