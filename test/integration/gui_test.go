@@ -215,6 +215,7 @@ func TestGUI(t *testing.T) {
 		addProfile(t, "listed", `{"sandbox": {"gui": "expose", "user": "nobody"}, "run": {"command": "xclock -title listed & echo ready; wait"}}`)
 		f := d.startSession(t, "listed")
 		d.awaitWindow(f, "listed")
+		other := d.startSession(t, "--new-session", "listed")
 		nobody, err := user.Lookup("nobody")
 		if err != nil {
 			t.Fatal(err)
@@ -223,6 +224,11 @@ func TestGUI(t *testing.T) {
 			t.Errorf("got the list %s", during)
 		}
 		f.end()
+		// The other session needs the same entry.
+		if got := pallium(t, "exec", "-s", "1", "listed", "xset", "q"); got.status != 0 {
+			t.Errorf("the programs of the other session have no access any more: %+v", got)
+		}
+		other.end()
 		expectText(t, d.run(t, "xhost"), list)
 	})
 

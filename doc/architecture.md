@@ -167,6 +167,7 @@ owner can write to it.
 /run/pallium/
 ├─ sessions.lock                      locked while a directory of a session is created, removed or examined
 ├─ network.lock, network-<ID>.json    see "Network of the host"
+├─ x11-<ID>-<user ID>                 see "Direct access"
 └─ profile_pm<hash>/                  one per profile. The hash is that of its location, such as file:///etc/…/tor.json
    └─ session_<index>/                one per session
       ├─ lock                         locked as long as the supervisor runs
@@ -1236,8 +1237,12 @@ only its socket. This requires a server with a socket in the file system: other 
 name, belong to the network of the host.
 
 If the programs run as another user, pallium first tries whether this user has access with the cookie. If not, it adds
-the user to the access list of the server, and removes them at the end of the session. On gVisor, it is gVisor itself
-that connects to the server, so its user counts.
+the user to the access list of the server. On gVisor, it is gVisor itself that connects to the server, so its user counts.
+
+Several sessions can need the same entry in this list. While they run, all of them have a shared lock on the file
+`x11-<ID>-<user ID>` in the runtime directory. The ID is a hash of the path of the socket. The last session removes the
+entry together with the file. If the file is empty, no session has added the entry, so it stays. If a session has been
+killed, the next one with the same file removes the entry at its end.
 
 ### Sound
 

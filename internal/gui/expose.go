@@ -2,10 +2,12 @@ package gui
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 
 	"golang.org/x/sys/unix"
 
@@ -39,7 +41,7 @@ func (d *Display) expose(ctx context.Context, cleanup *sysutil.Cleanup) error {
 }
 
 // admit makes sure that the programs can use the display, although they run as another user than its owner. If the server only
-// accepts certain users, it has to accept this one as well for the duration of the session.
+// accepts certain users, it has to accept this one as well until no session needs it any more.
 func (d *Display) admit(ctx context.Context, server display, cookie []byte, cleanup *sysutil.Cleanup) error {
 	programs := d.Programs
 	if d.GVisor { // gVisor itself opens the connections of the programs.
@@ -49,13 +51,8 @@ func (d *Display) admit(ctx context.Context, server display, cookie []byte, clea
 	if programs.User != nil {
 		uid = programs.User.UID
 	}
-	err := programs.Act(func() error { return try(ctx, server, cookie) })
-	var refused refusedError
-	switch {
-	case err == nil:
-		return nil
-	case !errors.As(err, &refused):
-		return fmt.Errorf("the user of the programs has no access to the X display %s: %w%s", server, err, nestedAdvice)
+	check := func() error {
+		return programs.Act(func() error { return try(ctx, server, cookie) })
 	}
 	change := func(ctx context.Context, action byte) error {
 		return d.Owner.Act(func() error {
@@ -67,16 +64,46 @@ func (d *Display) admit(ctx context.Context, server display, cookie []byte, clea
 			return c.changeHosts(ctx, action, userHost(uid))
 		})
 	}
-	if err := change(ctx, hostInsert); err != nil {
-		return fmt.Errorf("cannot give the user of the programs access to the X display %s: %w", server, err)
+	id := sha256.Sum256([]byte(server.socket())) // The path itself could be too long for the name of a file.
+	state := filepath.Join(d.RuntimeDir, fmt.Sprintf("x11-%x-%d", id, uid))
+	if err := shareAccess(ctx, state, check, change, cleanup); err != nil {
+		return fmt.Errorf("the user of the programs has no access to the X display %s: %w%s", server, err, nestedAdvice)
+	}
+	return nil
+}
+
+// shareAccess changes the access list of an X server with the given function if the check shows that this is necessary. Several
+// sessions can need the same entry. As long as they run, they have a lock on the file at the path, and the last one removes the entry
+// together with the file. If the file is empty, the entry does not come from pallium.
+func shareAccess(ctx context.Context, path string, check func() error, change func(ctx context.Context, action byte) error,
+	cleanup *sysutil.Cleanup) error {
+	state, err := openShared(ctx, path, func() (*os.File, error) {
+		return os.OpenFile(path, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW, 0o600)
+	})
+	if err != nil {
+		return err
 	}
 	cleanup.Add(func() error {
-		if err := change(context.Background(), hostDelete); err != nil {
-			slog.Debug("the X server has possibly ended", "error", err)
+		defer state.Close()
+		if alone, err := sysutil.TryLock(state); err != nil || !alone {
+			return err
 		}
-		return nil
+		if info, err := state.Stat(); err != nil || info.Size() > 0 {
+			if err := change(context.Background(), hostDelete); err != nil {
+				slog.Debug("the X server has possibly ended", "error", err)
+			}
+		}
+		return os.Remove(path)
 	})
-	return nil
+	var refused refusedError
+	if err := check(); !errors.As(err, &refused) {
+		return err
+	}
+	// This comes first. If the session is killed, the next one removes the entry.
+	if _, err := state.WriteString("added"); err != nil {
+		return err
+	}
+	return change(ctx, hostInsert)
 }
 
 // connect connects to an X server with a cookie, which can be nil.

@@ -327,9 +327,9 @@ func currentUser(t *testing.T) string {
 }
 
 // startSession runs a profile like startWaiting, but has more patience.
-func (d *desktop) startSession(t *testing.T, profile string) *frontEnd {
+func (d *desktop) startSession(t *testing.T, args ...string) *frontEnd {
 	t.Helper()
-	f := startPallium(t, "run", profile)
+	f := startPallium(t, append([]string{"run"}, args...)...)
 	f.patience = desktopTime
 	t.Cleanup(f.end)
 	f.waitForText("ready\n")
