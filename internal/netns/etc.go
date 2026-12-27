@@ -37,7 +37,7 @@ func newEtc(directory string, userNamespace bool) (*etc, error) {
 	if directory == "" {
 		return e, nil
 	}
-	err := mountEtc(directory, userNamespace)
+	err := mountOverlay(etcDirectory, etcDirectory, directory, userNamespace)
 	if err == nil {
 		e.directory, err = openPath(etcDirectory)
 	}
@@ -56,23 +56,6 @@ func (e *etc) addMounts(mounts []Mount) {
 			e.pinned[filepath.Clean(m.Source)] = true
 		}
 	}
-}
-
-// mountEtc makes changes to /etc go to another directory, which must contain two empty ones for this purpose.
-func mountEtc(directory string, userNamespace bool) error {
-	options := "index=off,lowerdir=" + etcDirectory +
-		",upperdir=" + escapeOverlayPath(filepath.Join(directory, upperName)) +
-		",workdir=" + escapeOverlayPath(filepath.Join(directory, workName))
-	if userNamespace {
-		// The kernel stores information in extended attributes, for example that a directory has been replaced. In a user
-		// namespace, it can use only those of the user.
-		err := mount("overlay", etcDirectory, "overlay", 0, "userxattr,"+options)
-		if !errors.Is(err, unix.EINVAL) {
-			return err
-		}
-		// Some distributions allowed overlays in user namespaces before Linux 5.11 introduced the option.
-	}
-	return mount("overlay", etcDirectory, "overlay", 0, options)
 }
 
 // escapeOverlayPath escapes the characters that have a special meaning in the options of an overlay.
