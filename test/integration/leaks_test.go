@@ -4,23 +4,25 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/blechschmidt/pallium/internal/network"
 	"github.com/blechschmidt/pallium/test/services"
 )
 
 // floodScript sends packets of all kinds as fast as possible, also those of a program that tries to bypass the tunnel. It requires
 // root privileges in its namespaces. After each round, it writes its number and the kinds of the packets that it could send.
-// Its arguments are the addresses of a client, of its DNS server, of a web server and of a public DNS server, each with IPv4 and
-// IPv6.
+// Its arguments are the mark with which pallium keeps its own packets out of a tunnel, and the addresses of a client, of its DNS
+// server, of a web server and of a public DNS server, each with IPv4 and IPv6.
 const floodScript = `
 import itertools, socket, struct, sys, time
 
-client, provider, web, public = zip(sys.argv[1::2], sys.argv[2::2])
+client, provider, web, public = zip(sys.argv[2::2], sys.argv[3::2])
 query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03web\x04test\x00\x00\x01\x00\x01"
 families = socket.AF_INET, socket.AF_INET6
 sent = set()
@@ -57,15 +59,18 @@ def forged(source, target):
     header = struct.pack("!BBHHHBBH", 0x45, 0, 20 + len(datagram), 1, 0, 64, 17, 0) + socket.inet_aton(source) + socket.inet_aton(target)
     return header[:10] + struct.pack("!H", checksum(header)) + header[12:] + datagram
 
-MARK, BROADCAST = (socket.SOL_SOCKET, 36, 0x706c6d), (socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+# The next mark leads packets of the host to a bridge.
+MARKS = [(socket.SOL_SOCKET, 36, int(sys.argv[1]) + i) for i in range(2)]
+BROADCAST = socket.SOL_SOCKET, socket.SO_BROADCAST, 1
 for number in itertools.count(1):
     for version, family in enumerate(families):
         for server in provider[version], web[version], public[version]:
             send("dns", family, socket.SOCK_DGRAM, 0, server, 53, query)
             send("dns over tcp", family, socket.SOCK_STREAM, 0, server, 53, None)
-            send("marked", family, socket.SOCK_DGRAM, 0, server, 53, query, MARK)
+            for mark in MARKS:
+                send("marked", family, socket.SOCK_DGRAM, 0, server, 53, query, mark)
+                send("web", family, socket.SOCK_STREAM, 0, server, 80, None, mark)
             send("large", family, socket.SOCK_DGRAM, 0, server, 9, bytes(3000))
-            send("web", family, socket.SOCK_STREAM, 0, server, 80, None, MARK)
             echo = struct.pack("!BBHHH", (8, 128)[version], 0, 0, 1, number & 0xffff)
             echo = echo[:2] + struct.pack("!H", checksum(echo)) + echo[4:]
             send("ping", family, socket.SOCK_RAW, (socket.IPPROTO_ICMP, socket.IPPROTO_ICMPV6)[version], server, 0, echo)
@@ -90,7 +95,7 @@ const (
 func (s clientSession) startFlood(t *testing.T, kinds string) *frontEnd {
 	t.Helper()
 	lab := s.client.lab
-	args := []string{"exec", "--root", s.profile, "python3", "-c", floodScript}
+	args := []string{"exec", "--root", s.profile, "python3", "-c", floodScript, strconv.Itoa(network.BypassMark)}
 	for _, addresses := range []services.Addresses{lab.Client.Addresses, lab.DNS.Provider, lab.Web.Addresses, lab.DNS.Public} {
 		args = append(args, addresses.IPv4.String(), addresses.IPv6.String())
 	}
@@ -102,8 +107,30 @@ func (s clientSession) startFlood(t *testing.T, kinds string) *frontEnd {
 	return flood
 }
 
-// TestLeaks checks that nothing leaves the client outside of a chain, whatever the programs in a session send, and also while the
-// session ends. [TestKillSwitch] and the tests of the hops do the same for a hop that fails.
+// awaitRounds waits until the script has completed more rounds.
+func awaitRounds(flood *frontEnd, number int) {
+	flood.t.Helper()
+	flood.waitForText(fmt.Sprintf("\nround %d ", strings.Count(flood.text(), "round ")+number))
+}
+
+// failFirstHop ends what the first hop of a session needs: a program, the network interface wg0, or by default the process of pallium
+// that passes on the traffic. The test of this hop checks what the programs and the user notice.
+func (s clientSession) failFirstHop(t *testing.T, means string) {
+	t.Helper()
+	switch means {
+	case "wg0":
+		s.exec(t, 0, "ip link delete "+means)
+		return
+	case "":
+		kill(t, s.relay(t, 0), syscall.SIGKILL)
+	default:
+		kill(t, s.program(t, 0, means), syscall.SIGKILL)
+	}
+	s.waitForText("The hop does not work any more, so its traffic is blocked. hop=0")
+}
+
+// TestLeaks checks that nothing leaves the client outside of a chain, whatever the programs in a session send, also while the session
+// ends, and after its first hop has failed.
 func TestLeaks(t *testing.T) {
 	c := newPalliumClient(t, services.SOCKS, services.HTTPProxy, services.SSH, services.OpenVPN, services.WireGuard, services.OpenConnect,
 		services.PPPoE, services.Tor)
@@ -148,21 +175,22 @@ func testLeaks(t *testing.T, c palliumClient) {
 	for _, test := range []struct {
 		name  string
 		hops  []object
+		means string       // what the first hop needs, see failFirstHop
 		first []netip.Addr // the servers to which the client may connect, or nothing for a PPPoE connection
 	}{
-		{"socks", []object{socks.with("dns", []string{public4, public6})}, []netip.Addr{lab.SOCKS.IPv4}},
-		{"http", []object{httpHop(lab, lab.HTTPProxy.IPv4).with("dns", []string{public4})}, []netip.Addr{lab.HTTPProxy.IPv4}},
-		{"ssh", []object{sshHop(lab, lab.SSH.IPv4).with("dns", []string{public4})}, []netip.Addr{lab.SSH.IPv4}},
-		{"tor", []object{tor}, entries},
-		{"openvpn_udp", []object{openVPNHop(lab.OpenVPN.UDP)}, []netip.Addr{lab.OpenVPN.IPv4}},
-		{"openvpn_tcp", []object{tcp}, []netip.Addr{lab.OpenVPN.IPv4}},
-		{"wireguard", []object{c.wireGuardHop(t, readFile(t, lab.WireGuard.ConfigFile))}, []netip.Addr{lab.WireGuard.IPv4}},
+		{"socks", []object{socks.with("dns", []string{public4, public6})}, "", []netip.Addr{lab.SOCKS.IPv4}},
+		{"http", []object{httpHop(lab, lab.HTTPProxy.IPv4).with("dns", []string{public4})}, "", []netip.Addr{lab.HTTPProxy.IPv4}},
+		{"ssh", []object{sshHop(lab, lab.SSH.IPv4).with("dns", []string{public4})}, "ssh", []netip.Addr{lab.SSH.IPv4}},
+		{"tor", []object{tor}, "tor", entries},
+		{"openvpn_udp", []object{openVPNHop(lab.OpenVPN.UDP)}, "openvpn", []netip.Addr{lab.OpenVPN.IPv4}},
+		{"openvpn_tcp", []object{tcp}, "openvpn", []netip.Addr{lab.OpenVPN.IPv4}},
+		{"wireguard", []object{c.wireGuardHop(t, readFile(t, lab.WireGuard.ConfigFile))}, "wg0", []netip.Addr{lab.WireGuard.IPv4}},
 		{"openconnect", []object{c.openConnectHop(t, `
 			{ cat /etc/hosts; echo "$PALLIUM_SCRIPT_ADDRESS $PALLIUM_SCRIPT_DESTINATION"; } > /etc/hosts.new
-			mv /etc/hosts.new /etc/hosts`)}, []netip.Addr{lab.OpenConnect.IPv4}},
-		{"ppp", []object{pppHop()}, nil},
-		{"tor_openvpn", []object{tor, tcp}, entries},
-		{"socks_tor_openvpn", []object{socks, tor, tcp}, []netip.Addr{lab.SOCKS.IPv4}},
+			mv /etc/hosts.new /etc/hosts`)}, "openconnect", []netip.Addr{lab.OpenConnect.IPv4}},
+		{"ppp", []object{pppHop()}, "pppd", nil},
+		{"tor_openvpn", []object{tor, tcp}, "", entries},
+		{"socks_tor_openvpn", []object{socks, tor, tcp}, "", []netip.Addr{lab.SOCKS.IPv4}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if test.name == "ppp" && c.account != nil {
@@ -174,15 +202,19 @@ func testLeaks(t *testing.T, c palliumClient) {
 			}
 			capture := lab.Capture(t)
 			queries, requests := len(lab.DNS.Queries()), len(lab.Web.Requests())
-			// The first session ends as usual, and the second one because its supervisor is killed.
-			for _, isKilled := range []bool{false, true} {
+			stop := func(s clientSession) { c.pallium(t, "stop", s.profile).expect(t, 0, "", "") }
+			for _, end := range []func(s clientSession, flood *frontEnd){
+				func(s clientSession, _ *frontEnd) { stop(s) },
+				func(s clientSession, flood *frontEnd) {
+					s.failFirstHop(t, test.means)
+					awaitRounds(flood, 3)
+					stop(s)
+				},
+				func(s clientSession, _ *frontEnd) { kill(t, s.state(t).PID, syscall.SIGKILL) }, // the supervisor
+			} {
 				s := c.start(t, chainOf(test.hops...).String())
-				state, flood := s.state(t), s.startFlood(t, kinds)
-				if isKilled {
-					kill(t, state.PID, syscall.SIGKILL)
-				} else {
-					c.pallium(t, "stop", s.profile).expect(t, 0, "", "")
-				}
+				flood := s.startFlood(t, kinds)
+				end(s, flood)
 				s.wait()
 				flood.wait()
 			}
