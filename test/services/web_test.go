@@ -74,6 +74,19 @@ func get(t *testing.T, client *http.Client, url string, status int) string {
 	return string(content)
 }
 
+func TestWebServerWithFurtherPages(t *testing.T) {
+	t.Parallel()
+	s, client := startWeb(t)
+	s.Handle("GET /page/{name}", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "page ", r.PathValue("name")) })
+	if got := get(t, client, "http://web.test/page/one", http.StatusOK); got != "page one" {
+		t.Errorf("got %q", got)
+	}
+	requests := s.Requests()
+	if len(requests) != 1 || requests[0].URL != "http://web.test/page/one" || requests[0].Method != http.MethodGet {
+		t.Errorf("the server has noted these requests: %v", requests)
+	}
+}
+
 func TestWebServerReturnsTheAddress(t *testing.T) {
 	t.Parallel()
 	s, client := startWeb(t)

@@ -28,14 +28,14 @@ type Packet struct {
 	Protocol uint8
 	// Type is the type of an ICMP message.
 	Type uint8
-	// Refused is the datagram because of which the packet has been sent, if it is an ICMP message that nobody listens at the
-	// port.
+	// Refused is the packet that has been answered with this one, if it is an ICMP message that nobody listens at the port, or
+	// a TCP reset.
 	Refused Datagram
 	// Length is the length of the whole frame.
 	Length int
 }
 
-// A Datagram is identified by its addresses.
+// A Datagram is identified by its addresses. It can also belong to a TCP connection.
 type Datagram struct{ Source, Destination netip.AddrPort }
 
 var protocolNames = map[uint8]string{
@@ -142,6 +142,10 @@ func (p *Packet) decodeTransport(source, destination netip.Addr, content []byte)
 		p.decodeRefusal(content)
 	}
 	p.Source, p.Destination = netip.AddrPortFrom(source, sourcePort), netip.AddrPortFrom(destination, destinationPort)
+	const tcpFlags, tcpReset = 13, 4
+	if p.Protocol == unix.IPPROTO_TCP && len(content) > tcpFlags && content[tcpFlags]&tcpReset != 0 {
+		p.Refused = Datagram{p.Destination, p.Source}
+	}
 }
 
 // decodeRefusal reads an ICMP message that nobody listens at a port. It contains the beginning of the datagram.

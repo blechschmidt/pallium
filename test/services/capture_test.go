@@ -45,6 +45,9 @@ func TestFindLeaks(t *testing.T) {
 		Sent: true, Protocol: unix.IPPROTO_ICMP, Type: 3, Destination: netip.AddrPortFrom(wireGuardAddresses.IPv4, 0),
 		Refused: Datagram{late.Source, late.Destination},
 	}
+	lateSegment := Packet{Protocol: unix.IPPROTO_TCP, Source: netip.AddrPortFrom(hop, 1080), Destination: received.Source}
+	reset := Packet{Sent: true, Protocol: unix.IPPROTO_TCP, Source: received.Source, Destination: lateSegment.Source, Refused: Datagram{lateSegment.Source, lateSegment.Destination}}
+	connection := Packet{Sent: true, Protocol: unix.IPPROTO_TCP, Source: received.Source, Destination: lateSegment.Source}
 	overPPP := sent(resolver, 53)
 	overPPP.Interface, overPPP.PPP = "eth1", true
 
@@ -63,6 +66,9 @@ func TestFindLeaks(t *testing.T) {
 		"refusal of a datagram":         {[]Packet{late, refusal, refusal}, nil, nil},
 		"refusal without a datagram":    {[]Packet{refusal}, nil, []string{"1 packets", "icmp"}},
 		"refusal of an earlier request": {[]Packet{sent(wireGuardAddresses.IPv4, 51820), late, refusal}, nil, []string{"1 packets", "udp"}},
+		"reset":                         {[]Packet{lateSegment, reset, reset}, nil, nil},
+		"reset without a segment":       {[]Packet{reset}, nil, []string{"1 packets", "tcp"}},
+		"reset of an own connection":    {[]Packet{connection, lateSegment, reset}, nil, []string{"1 packets", "tcp"}},
 		// Unknown protocols could contain anything.
 		"unknown protocol": {
 			[]Packet{{Sent: true, EtherType: unix.ETH_P_IPX}}, nil, []string{"1 packets", "ethertype 0x8137"}},

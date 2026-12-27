@@ -98,6 +98,7 @@ var (
 	}
 	torExitAddresses  = newAddresses("198.51.100.76", "2001:db8:198::76")
 	torOnionAddresses = newAddresses("198.51.100.77", "2001:db8:198::77")
+	peerAddresses     = newAddresses("198.51.100.90", "2001:db8:198::90")
 )
 
 // setUpRouter turns a machine into the one that connects the networks. It stands for the internet and the provider of

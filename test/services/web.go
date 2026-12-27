@@ -34,10 +34,12 @@ const (
 //	/api/ip        whether the address belongs to the Tor network, like https://check.torproject.org/api/ip
 //	/download/<n>  n bytes
 //	/upload        the number of bytes that the client has sent
+//
+// Tests can add further pages with [WebServer.Handle].
 type WebServer struct {
 	Addresses
 
-	handler http.Handler
+	handler *http.ServeMux
 	issuer  *authority
 	running sync.WaitGroup
 
@@ -125,6 +127,11 @@ type zeros struct{}
 func (zeros) Read(buffer []byte) (int, error) {
 	clear(buffer)
 	return len(buffer), nil
+}
+
+// Handle adds a page. The pattern is one for [http.ServeMux], and must not exist yet.
+func (s *WebServer) Handle(pattern string, handler http.HandlerFunc) {
+	s.handler.HandleFunc(pattern, handler)
 }
 
 // Requests returns all requests so far.

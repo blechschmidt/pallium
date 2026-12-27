@@ -34,6 +34,9 @@ const (
 // All contains all services.
 var All = []Service{SOCKS, HTTPProxy, SSH, OpenVPN, WireGuard, OpenConnect, PPPoE, Tor}
 
+// Peer is the computer that [Lab.AddPeer] adds. It does not offer any service, but [Lab.CaptureServer] can record its packets.
+const Peer Service = "peer"
+
 const (
 	// startTimeout limits the time in which a lab has to start. Without hardware virtualization, the Tor network needs
 	// about half a minute, and several times as long if the computer is busy.
@@ -293,6 +296,16 @@ func (l *Lab) addServer(name string, addresses ...Addresses) (*Machine, error) {
 		return nil, err
 	}
 	return m, connect(m, l.router, "eth0", name, serverNetwork, addresses...)
+}
+
+// AddPeer adds another computer to the internet, on which a test can run programs of its own.
+func (l *Lab) AddPeer(t testing.TB) *Machine {
+	t.Helper()
+	m, err := l.addServer(string(Peer), peerAddresses)
+	if err != nil {
+		t.Fatalf("cannot add a computer to the lab: %v", err)
+	}
+	return m
 }
 
 // addClient creates a computer at home. The first one is that of pallium.

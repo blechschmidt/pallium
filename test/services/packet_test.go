@@ -54,6 +54,11 @@ func TestDecodeFrame(t *testing.T) {
 			Packet{EtherType: unix.ETH_P_IP, Protocol: unix.IPPROTO_UDP}},
 		"TCP": {frame(t, etherIPv4, ipv4Start, "06", ipv4End, tcpPorts), client + ":40001", server + ":443",
 			Packet{EtherType: unix.ETH_P_IP, Protocol: unix.IPPROTO_TCP}},
+		"TCP reset": {frame(t, etherIPv4, ipv4Start, "06", ipv4End, tcpPorts, "50 14 0000 0000 0000"), client + ":40001", server + ":443",
+			Packet{EtherType: unix.ETH_P_IP, Protocol: unix.IPPROTO_TCP, Refused: Datagram{
+				netip.MustParseAddrPort(server + ":443"), netip.MustParseAddrPort(client + ":40001")}}},
+		"other TCP flags": {frame(t, etherIPv4, ipv4Start, "06", ipv4End, tcpPorts, "50 1b 0000 0000 0000"), client + ":40001", server + ":443",
+			Packet{EtherType: unix.ETH_P_IP, Protocol: unix.IPPROTO_TCP}},
 		"ICMP": {frame(t, etherIPv4, ipv4Start, "01", ipv4End, "08 00 0000"), client + ":0", server + ":0",
 			Packet{EtherType: unix.ETH_P_IP, Protocol: unix.IPPROTO_ICMP, Type: 8}},
 		"refused datagram": {
