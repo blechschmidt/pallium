@@ -165,7 +165,7 @@ func xpraVariables(directory string) []string {
 		// These two formats make the client of version 3 lose the titles of windows, among other things. Newer versions ignore the
 		// variables.
 		"XPRA_USE_RENCODER=0", "XPRA_USE_RENCODEPLUS=0",
-		// The versions 6 and 7 do not show a window if one of the areas that its program calls opaque begins outside of it. This is
+		// The versions 5 to 7 do not show a window if one of the areas that its program calls opaque begins outside of it. This is
 		// the case for windows of Firefox at first. The areas only matter for the performance.
 		"XPRA_OPAQUE_REGION=0",
 	}

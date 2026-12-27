@@ -19,7 +19,11 @@ import (
 
 func TestCreateFiles(t *testing.T) {
 	disableUmask(t)
-	setEnvironment(t, "HOME="+t.TempDir(), "TMPDIR="+os.TempDir())
+	home := t.TempDir()
+	if err := os.Chmod(filepath.Dir(home), 0o755); err != nil { // The owner reads the configuration in it.
+		t.Fatal(err)
+	}
+	setEnvironment(t, "HOME="+home, "TMPDIR="+os.TempDir())
 	owner := sandbox.Account{UID: os.Getuid(), GID: os.Getgid()}
 	t.Run("current user", func(t *testing.T) { testCreateFiles(t, owner) })
 	t.Run("another user", func(t *testing.T) { // for example the one who has called sudo

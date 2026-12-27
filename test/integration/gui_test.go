@@ -381,7 +381,11 @@ func (d *desktop) testRemoteDisplay(t *testing.T) {
 	if err := os.Remove(xorgSockets); err != nil {
 		t.Fatal(err)
 	}
-	pallium(t, "exec", `{"sandbox": {"gui": true}}`, "ls", xorgSockets).expect(t, 0, "X77\n", "")
+	f := startPallium(t, "exec", `{"sandbox": {"gui": true}}`, "sh", "-c", "ls "+xorgSockets+"; exec sleep 1302")
+	f.patience = desktopTime
+	f.waitForText("X77\n")
+	f.end()
+	expectText(t, f.text(), "X77\n")
 	expectMissing(t, xorgSockets)
 }
 
