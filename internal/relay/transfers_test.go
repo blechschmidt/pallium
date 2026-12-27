@@ -64,15 +64,18 @@ func TestTransfers(t *testing.T) {
 func TestTransfersWait(t *testing.T) {
 	defer func(original time.Duration) { completionPatience = original }(completionPatience)
 	completionPatience = 300 * time.Millisecond
-	expect := func(t *testing.T, transfers *Transfers, want bool, wantWaiting time.Duration) {
+	expectSince := func(t *testing.T, start time.Time, transfers *Transfers, want bool, wantWaiting time.Duration) {
 		t.Helper()
-		start := time.Now()
 		if got := transfers.Complete(t.Context()); got != want {
 			t.Errorf("got the result %v, want %v", got, want)
 		}
 		if waited := time.Since(start); waited < wantWaiting || waited > wantWaiting+testTimeout/2 {
 			t.Errorf("The function has waited for %v, want %v.", waited, wantWaiting)
 		}
+	}
+	expect := func(t *testing.T, transfers *Transfers, want bool, wantWaiting time.Duration) {
+		t.Helper()
+		expectSince(t, time.Now(), transfers, want, wantWaiting)
 	}
 	t.Run("none", func(t *testing.T) { expect(t, &Transfers{}, true, 0) })
 	t.Run("being established", func(t *testing.T) {
@@ -95,8 +98,9 @@ func TestTransfersWait(t *testing.T) {
 		sender.Close()
 		waitFor(t, from.Ended)
 		const delay = attemptPatience / 4
+		start := time.Now()
 		time.AfterFunc(delay, func() { transfer.Run(from, to) })
-		expect(t, transfers, true, delay)
+		expectSince(t, start, transfers, true, delay)
 		from.Close() // the end of the process
 		to.Close()
 		if got, err := io.ReadAll(receiver); err != nil || !bytes.Equal(got, data) {
