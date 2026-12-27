@@ -21,8 +21,9 @@ type cloudConfig struct {
 	PasswordAuth bool              `json:"ssh_pwauth"`
 	HostKeys     map[string]string `json:"ssh_keys"`
 	Users        []cloudUser       `json:"users"`
-	WriteFiles   []cloudFile       `json:"write_files"`
-	RunCommands  [][]string        `json:"runcmd"`
+	WriteFiles   []cloudFile       `json:"write_files,omitempty"`
+	BootCommands [][]string        `json:"bootcmd,omitempty"` // run early
+	RunCommands  [][]string        `json:"runcmd,omitempty"`  // run at the end
 }
 
 type cloudUser struct {
@@ -41,9 +42,9 @@ type cloudFile struct {
 	Content     []byte `json:"content"` // encoding/json encodes it as base64
 }
 
-// newCloudConfig returns the configuration for an image. seedURL is the address of the seed server.
-func newCloudConfig(keys *imageKeys, seedURL string) (*cloudConfig, error) {
-	c := &cloudConfig{
+// newCloudConfig returns a configuration with the users root and TestUser, who can log in with the keys.
+func newCloudConfig(keys *imageKeys) *cloudConfig {
+	return &cloudConfig{
 		HostKeys: map[string]string{
 			"ed25519_private": string(keys.hostPrivate),
 			"ed25519_public":  string(keys.hostPublic),
@@ -53,8 +54,13 @@ func newCloudConfig(keys *imageKeys, seedURL string) (*cloudConfig, error) {
 			{Name: TestUser, UID: 1000, Shell: "/bin/bash", Sudo: "ALL=(ALL) NOPASSWD:ALL", LockPassword: true,
 				AuthorizedKeys: []string{string(keys.clientPublic)}},
 		},
-		RunCommands: [][]string{{path.Join(guestDir, "provision.sh"), seedURL}},
 	}
+}
+
+// newProvisioning returns the configuration that creates the golden image. seedURL is the address of the seed server.
+func newProvisioning(keys *imageKeys, seedURL string) (*cloudConfig, error) {
+	c := newCloudConfig(keys)
+	c.RunCommands = [][]string{{path.Join(guestDir, "provision.sh"), seedURL}}
 	err := fs.WalkDir(provisionFiles, "provision", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
@@ -78,6 +84,12 @@ func newCloudConfig(keys *imageKeys, seedURL string) (*cloudConfig, error) {
 	return c, err
 }
 
+// seedFiles returns the files user-data and meta-data. The configuration applies once to each instance.
+func seedFiles(instance string, config *cloudConfig) (userData, metaData []byte) {
+	return append([]byte("#cloud-config\n"), marshalIndent(config)...),
+		fmt.Appendf(nil, "instance-id: %s\nlocal-hostname: pallium-test-vm\n", instance)
+}
+
 // seedServer provides the configuration of cloud-init and the tools to the guest that is being provisioned. It listens
 // only on the loopback interface, which the guest reaches at 10.0.2.2.
 type seedServer struct {
@@ -95,19 +107,19 @@ func startSeedServer(instance string, config func(url string) (*cloudConfig, err
 	// Other users of the system can connect to the server, but they do not know the path.
 	secret := "/" + rand.Text() + "/"
 	s := &seedServer{url: fmt.Sprintf("http://10.0.2.2:%d%s", listener.Addr().(*net.TCPAddr).Port, secret)}
-	userData, err := config(strings.TrimSuffix(s.url, "/"))
+	c, err := config(strings.TrimSuffix(s.url, "/"))
 	if err != nil {
 		listener.Close()
 		return nil, err
 	}
-	metaData := fmt.Sprintf("instance-id: %s\nlocal-hostname: pallium-test-vm\n", instance)
+	userData, metaData := seedFiles(instance, c)
 
 	mux := http.NewServeMux()
 	serve := func(name string, content []byte) {
 		mux.HandleFunc("GET "+secret+name, func(w http.ResponseWriter, _ *http.Request) { w.Write(content) })
 	}
-	serve("meta-data", []byte(metaData))
-	serve("user-data", append([]byte("#cloud-config\n"), marshalIndent(userData)...))
+	serve("meta-data", metaData)
+	serve("user-data", userData)
 	serve("vendor-data", nil)
 	mux.HandleFunc("GET "+secret+"tools.tar", func(w http.ResponseWriter, _ *http.Request) {
 		if err := writeTools(w, toolPaths); err != nil {

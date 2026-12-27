@@ -64,7 +64,7 @@ type Lab struct {
 	// Client is the machine on which pallium runs. It is a computer at home with the network interface eth0. If a server
 	// on the internet sees one of its addresses, a connection has bypassed the hops of pallium.
 	Client *Machine `json:"client"`
-	// AuthorityFile is the certificate of the authority that has signed all others. The client already trusts it.
+	// AuthorityFile is the certificate of the authority that has signed all others. On Debian and Ubuntu, the client already trusts it.
 	AuthorityFile string `json:"certificate_authority"`
 
 	Web *WebServer  `json:"web"`
@@ -328,12 +328,22 @@ func (l *Lab) addClient(etc func(directory string) etcSetup) (*Machine, error) {
 	if err := m.useDNS(l.DNS.Provider); err != nil {
 		return nil, err
 	}
-	// This file contains the certificates for most programs. The program update-ca-certificates would need seconds.
-	err = m.Do(func() error { return appendFile("/etc/ssl/certs/ca-certificates.crt", l.authority.certificatePEM()) })
-	if err != nil {
+	if err := m.Do(l.trustAuthority); err != nil {
 		return nil, err
 	}
 	return m, connect(m, l.router, "eth0", name, homeNetwork, addresses)
+}
+
+// trustAuthority makes the programs on the current machine trust the servers of the lab. This only works on Debian and Ubuntu, where
+// one file in /etc contains the certificates for most programs. The program update-ca-certificates would need seconds. On other
+// distributions, a program has to use AuthorityFile.
+func (l *Lab) trustAuthority() error {
+	const path = "/etc/ssl/certs/ca-certificates.crt"
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && !info.Mode().IsRegular() { // A link leads to a file of the system.
+		return nil
+	}
+	return errors.Join(err, appendFile(path, l.authority.certificatePEM()))
 }
 
 func (l *Lab) closeMachines() error {

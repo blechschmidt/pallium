@@ -1,10 +1,14 @@
 package services
 
 import (
+	"crypto"
+	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/x509"
 	"encoding/pem"
-	"os"
+	"net/netip"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -30,18 +34,55 @@ func TestTorFingerprint(t *testing.T) {
 	}
 }
 
-func TestReadTorIdentity(t *testing.T) {
+// TestTorCertificate checks the certificate of an authority in the same way as Tor does.
+func TestTorCertificate(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "certificate")
-	for content, want := range map[string]string{
-		"dir-key-certificate-version 3\nfingerprint ABCDEF\ndir-key-published 2026-12-24\n": "ABCDEF",
-		"dir-key-certificate-version 3\n": "",
-	} {
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	directory := t.TempDir()
+	identity, err := newTorKey(filepath.Join(directory, "identity"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signing, err := newTorKey(filepath.Join(directory, "signing"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate, err := torCertificate(identity, signing, netip.MustParseAddrPort("192.0.2.1:7000"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wantStart = "dir-key-certificate-version 3\ndir-address 192.0.2.1:7000\nfingerprint "
+	if !strings.HasPrefix(certificate, wantStart+torFingerprint(&identity.PublicKey)+"\n") {
+		t.Errorf("unexpected start of the certificate:\n%s", certificate)
+	}
+
+	// The blocks are both public keys, the signature of the identity, and that of everything in front of the last one.
+	var keys []*rsa.PublicKey
+	var signatures [][]byte
+	for rest := []byte(certificate); ; {
+		block, after := pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		rest = after
+		if block.Type != "RSA PUBLIC KEY" {
+			signatures = append(signatures, block.Bytes)
+			continue
+		}
+		key, err := x509.ParsePKCS1PublicKey(block.Bytes)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := readTorIdentity(path); got != want || (err == nil) != (want != "") {
-			t.Errorf("got the fingerprint %q and the error %v, want %q", got, err, want)
+		keys = append(keys, key)
+	}
+	if len(keys) != 2 || !keys[0].Equal(&identity.PublicKey) || !keys[1].Equal(&signing.PublicKey) || len(signatures) != 2 {
+		t.Fatalf("unexpected keys or signatures in the certificate:\n%s", certificate)
+	}
+	const signature = "-----BEGIN SIGNATURE-----\n"
+	signed, _, _ := strings.Cut(certificate, signature)
+	for i, content := range []string{string(x509.MarshalPKCS1PublicKey(keys[0])), signed} {
+		digest := sha1.Sum([]byte(content))
+		if err := rsa.VerifyPKCS1v15(keys[1-i], crypto.Hash(0), digest[:], signatures[i]); err != nil {
+			t.Errorf("signature %d: %v", i+1, err)
 		}
 	}
 }

@@ -14,6 +14,7 @@ they were skipped.
 - [The reboot timer](#the-reboot-timer)
 - [How the virtual machines work](#how-the-virtual-machines-work)
 - [Updating the disk image](#updating-the-disk-image)
+- [Other distributions](#other-distributions)
 - [Continuous integration](#continuous-integration)
 - [Testing the harness](#testing-the-harness)
 
@@ -27,8 +28,10 @@ go run ./test/vm/cmd/vmtest list                               # list the shards
 go run ./test/vm/cmd/vmtest shell                              # open a shell in a virtual machine
 ```
 
-You need Linux on x86-64, Go, 4 GiB of free memory and 8 GB of disk space, but no root privileges. QEMU is used if it is
-installed. Otherwise, it is downloaded from the package archive of the system, if that is Ubuntu or Debian.
+You need Linux on x86-64, Go, 4 GiB of free memory and 8 GB of disk space, or 15 GB with all [other
+distributions](#other-distributions), but no root privileges. QEMU is used if it is installed. Otherwise, it is
+downloaded from the package archive of the system, if that is Ubuntu or Debian. `sudo ./install.sh --test-dependencies`
+installs Go and QEMU.
 
 The first run also creates the [disk image](#updating-the-disk-image) of the virtual machines. It downloads 2 GB and
 takes about 20 minutes without hardware virtualization.
@@ -43,6 +46,8 @@ resources. They belong to these groups, whose names `vmtest run` accepts as well
 | `vpns` | Hops with OpenVPN, WireGuard, PPPoE or a script such as that for OpenConnect |
 | `bridge-routing` | Bridge, DHCP, virtual machines, all traffic of a system, port forwarding, and the service lab |
 | `gui-audio` | Programs with windows and sound, among them the examples with browsers, Zoom and Transmission |
+| `distributions` | The executable of a release on [several distributions](#other-distributions) |
+| `installation` | `install.sh` on several distributions. These shards depend on the servers of others, so they only run if you name them or their group. |
 
 The exit status is 0 if all tests have passed, 1 if tests have failed, and 2 if they could not be run. (`go run` turns 2
 into 1.) The summary at the end shows a directory with logs for each shard:
@@ -79,8 +84,8 @@ These environment variables change the defaults:
 ## Adding tests
 
 The tests are in the package [`test/integration`](integration). They are compiled on the host and copied into the
-virtual machine, together with `extra`, `test/integration/testdata` and the documentation. The programs `pallium`,
-`firefox_wrapper`, `with-reboot-timer`, [`lab`](#the-service-lab) and `example-tor`, which is the program in
+virtual machine, together with `install.sh`, `extra`, `test/integration/testdata` and the documentation. The programs
+`pallium`, `firefox_wrapper`, `with-reboot-timer`, [`lab`](#the-service-lab) and `example-tor`, which is the program in
 [`examples/tor`](../examples/tor), are in the `PATH`. Other files of the repository are not available.
 
 [`shards.json`](integration/shards.json) assigns each test to at least one shard. Each shard gets its own virtual
@@ -94,6 +99,8 @@ machine, in which its tests run one after another. `go test ./test/vm` reports t
 | `user` | `root` or `tester`, an unprivileged user who can use `sudo` without a password |
 | `reboot_timer` | Whether the tests run under the [reboot timer](#the-reboot-timer) |
 | `internet` | Whether the virtual machine can access the internet. The default is `false`. |
+| `system` | The [distribution](#other-distributions) in the virtual machine. By default, it is the disk image for the tests. |
+| `optional` | Whether the shard only runs if you name it or its group. The default is `false`. |
 | `cpus`, `memory` | Size of the virtual machine. The default is 2 CPUs and 2048 MiB. |
 | `timeout_seconds` | Time limit with hardware virtualization. The default is 600. Without it, the limit is four times as long. |
 
@@ -339,6 +346,25 @@ grep 'server-cloudimg-amd64.img$' SHA256SUMS
 
 The keyring is in the Ubuntu package `ubuntu-keyring`. Set `apt-snapshot` to a time after the release of the image,
 because the packages of the image can be upgraded, but not downgraded.
+
+## Other distributions
+
+The disk image contains everything that pallium can use. The shards of the groups `distributions` and `installation` use
+the unmodified images of several distributions instead, as their users download them. They have the field `system`, and
+`vmtest run -h` shows the possible names.
+
+- `TestRelease` checks that the file `pallium-x86_64-bundle-linux` of a [release](../README.md#building) needs nothing
+  from the system. It starts sessions with Tor, a sandbox and gVisor, as root and as another user. The harness builds
+  the file. To test an existing one, use `vmtest run -release <path> distributions`.
+- `TestInstallation` runs `install.sh` with the package manager of the distribution. Afterwards, it does the same with
+  the installed pallium, Tor and gVisor. `TestInstallScript` in the group `cli-sandbox` checks the details of the script
+  without the internet.
+
+`vmtest shell -system <name>` opens a shell on such a system. Add `-internet` in order to install packages there.
+
+[`systems.go`](vm/systems.go) contains the addresses and checksums of the images. They must include cloud-init. Images
+that a distribution replaces from time to time have the address of a checksum instead, which the harness downloads
+before each run.
 
 ## Continuous integration
 

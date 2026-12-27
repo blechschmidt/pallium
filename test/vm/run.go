@@ -65,6 +65,8 @@ type RunOptions struct {
 	Repository string
 	// LogDir receives a directory with logs for each shard.
 	LogDir string
+	// Release is the path of the executable of a release for the shards that test one. If it is empty, the release is built.
+	Release string
 	// Jobs limits the number of virtual machines that run at the same time. If it is 0, only the free resources of the
 	// system limit it.
 	Jobs int
@@ -84,17 +86,18 @@ func (h *Harness) Run(ctx context.Context, shards []Shard, options RunOptions) (
 	default:
 		h.logf("Using the accelerator %s", accelerator)
 	}
-	image, err := h.Image(ctx)
+	tmp, err := h.temporaryDir("run")
 	if err != nil {
 		return nil, err
 	}
-	payload, err := h.temporaryDir("payload")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(payload)
-	if err := h.buildPayload(ctx, options.Repository, payload); err != nil {
-		return nil, err
+	defer os.RemoveAll(tmp)
+	environments := make(map[string]*environment)
+	for _, shard := range shards {
+		if environments[shard.System] == nil {
+			if environments[shard.System], err = h.newEnvironment(ctx, shard.System, options, tmp); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	jobs := options.Jobs
@@ -111,7 +114,7 @@ func (h *Harness) Run(ctx context.Context, shards []Shard, options RunOptions) (
 		wg.Go(func() {
 			defer func() { <-semaphore }()
 			start := time.Now()
-			result := h.runShard(ctx, image, accelerator, payload, shard, options.LogDir, output, sync.OnceFunc(func() {
+			result := h.runShard(ctx, environments[shard.System], accelerator, shard, options.LogDir, output, sync.OnceFunc(func() {
 				start = time.Now()
 				close(hasMachine)
 			}))
@@ -130,6 +133,38 @@ func (h *Harness) Run(ctx context.Context, shards []Shard, options RunOptions) (
 	return results, nil
 }
 
+// An environment is what the machines of several shards have in common.
+type environment struct {
+	image   *Image
+	payload string // path of the directory
+}
+
+// newEnvironment prepares the golden image with all programs, or that of a distribution with the release. A directory receives the
+// files that are only for this run.
+func (h *Harness) newEnvironment(ctx context.Context, system string, options RunOptions, dir string) (*environment, error) {
+	if system == "" {
+		image, err := h.Image(ctx)
+		if err != nil {
+			return nil, err
+		}
+		payload := filepath.Join(dir, "payload")
+		return &environment{image, payload}, h.buildPayload(ctx, options.Repository, payload)
+	}
+	imageDir := filepath.Join(dir, system)
+	if err := os.Mkdir(imageDir, 0o700); err != nil {
+		return nil, err
+	}
+	image, err := h.systemImage(ctx, system, imageDir)
+	if err != nil {
+		return nil, err
+	}
+	payload := filepath.Join(dir, "release")
+	if _, err := os.Stat(payload); err == nil {
+		return &environment{image, payload}, nil // It is the same for all distributions.
+	}
+	return &environment{image, payload}, h.buildReleasePayload(ctx, options.Repository, options.Release, payload)
+}
+
 // startOrder returns the indexes of the shards in the order in which they start. The first ones are those with the longest time
 // limits. At the end, one of them would run for a long time while there is nothing left for the other machines.
 func startOrder(shards []Shard) []int {
@@ -143,7 +178,7 @@ func startOrder(shards []Shard) []int {
 
 // runShard runs a shard in a new virtual machine. It calls the function once the machine exists, or if there will not be any.
 func (h *Harness) runShard(
-	ctx context.Context, image *Image, a accelerator, payload string, shard Shard, logDir string, output *lineWriter, hasMachine func(),
+	ctx context.Context, e *environment, a accelerator, shard Shard, logDir string, output *lineWriter, hasMachine func(),
 ) (result Result) {
 	defer hasMachine()
 	result = Result{Shard: shard.Name, Group: shard.Group, Outcome: Outcome{Status: Broken}, Dir: filepath.Join(logDir, shard.Name)}
@@ -163,7 +198,7 @@ func (h *Harness) runShard(
 		return fail(err)
 	}
 	timeouts := shard.timeouts(a)
-	m, err := h.startTestMachine(ctx, image, a, machineOptions{
+	m, err := h.startTestMachine(ctx, e.image, a, machineOptions{
 		name:     shard.Name,
 		cpus:     shard.CPUs,
 		memory:   shard.Memory,
@@ -182,7 +217,7 @@ func (h *Harness) runShard(
 	}()
 	runCtx, cancel := context.WithTimeout(ctx, timeouts.harness)
 	defer cancel()
-	result.Outcome = m.runTests(runCtx, payload, shard, timeouts, output)
+	result.Outcome = m.runTests(runCtx, e.payload, shard, timeouts, output)
 	if ctx.Err() != nil {
 		return fail(ctx.Err())
 	}
@@ -217,8 +252,8 @@ func (h *Harness) startTestMachine(ctx context.Context, image *Image, a accelera
 		}
 	}()
 	// Changes are written to this file, and everything else is read from the image.
-	options.disk = filepath.Join(slot.dir, "disk.qcow2")
-	if err := q.runImg(ctx, "create", "-q", "-f", "qcow2", "-b", image.disk(), "-F", "qcow2", options.disk); err != nil {
+	options.disk, options.seed = filepath.Join(slot.dir, "disk.qcow2"), image.seed
+	if err := q.runImg(ctx, "create", "-q", "-f", "qcow2", "-b", image.disk, "-F", "qcow2", options.disk, diskSize); err != nil {
 		return nil, err
 	}
 	m, err = h.startMachine(ctx, image, slot, options)
@@ -238,6 +273,9 @@ func (m *machine) runTests(ctx context.Context, payload string, shard Shard, tim
 	started := time.Now()
 	bootID, err := m.waitForGuest(ctx, "")
 	if err != nil {
+		return fail(err)
+	}
+	if err := m.finishBoot(ctx); err != nil {
 		return fail(err)
 	}
 	m.logf("The guest is ready after %v", time.Since(started).Round(time.Second))

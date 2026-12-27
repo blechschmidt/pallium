@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -86,7 +85,9 @@ func TestLoadShardsErrors(t *testing.T) {
 }
 
 func TestSelectShards(t *testing.T) {
-	all := []Shard{{Name: "a", Group: "x"}, {Name: "b", Group: "y"}, {Name: "c", Group: "x"}, {Name: "d", Group: "z"}}
+	all := []Shard{
+		{Name: "a", Group: "x"}, {Name: "b", Group: "y"}, {Name: "c", Group: "x"}, {Name: "d", Group: "z"}, {Name: "e", Group: "z", Optional: true},
+	}
 	names := func(shards []Shard) (s string) {
 		for _, shard := range shards {
 			s += shard.Name
@@ -96,7 +97,7 @@ func TestSelectShards(t *testing.T) {
 	for _, test := range []struct {
 		names []string
 		want  string
-	}{{nil, "abcd"}, {[]string{"c", "a"}, "ac"}, {[]string{"x"}, "ac"}, {[]string{"z", "a", "x"}, "acd"}} {
+	}{{nil, "abcd"}, {[]string{"c", "a"}, "ac"}, {[]string{"x"}, "ac"}, {[]string{"z", "a", "x"}, "acde"}, {[]string{"e"}, "e"}} {
 		if got, err := SelectShards(all, test.names); err != nil || names(got) != test.want {
 			t.Errorf("SelectShards(%v) = %v, %v, want %s", test.names, got, err, test.want)
 		}
@@ -104,7 +105,7 @@ func TestSelectShards(t *testing.T) {
 	if _, err := SelectShards(all, []string{"a", "unknown"}); err == nil {
 		t.Error("no error for an unknown name")
 	}
-	if names(all) != "abcd" {
+	if names(all) != "abcde" {
 		t.Errorf("the original list was changed: %v", all)
 	}
 	if got := Groups(all); !slices.Equal(got, []string{"x", "y", "z"}) {
@@ -292,16 +293,16 @@ func TestClean(t *testing.T) {
 	h := newTestHarness(t)
 	old := time.Now().Add(-24 * time.Hour)
 	want := map[string]bool{ // whether the path still exists afterwards
-		"images/" + ImageKey() + "/disk.qcow2":                                true,
-		"images/0123456789abcdef/disk.qcow2":                                  false,
-		"images/0123456789abcdef.lock":                                        true,
-		"images/" + ImageKey() + ".tmp-1/disk.qcow2":                          false,
-		"downloads/" + baseImage.SHA256[:12] + "-" + path.Base(baseImage.URL): true,
-		"downloads/0123456789ab-old.img":                                      false,
-		"machines/killed-1/disk.qcow2":                                        false,
-		temporaryPrefix + "payload-1/shard.sh":                                false,
-		temporaryPrefix + "payload-2/shard.sh":                                true, // in use
-		"other-files/notes.txt":                                               true,
+		"images/" + ImageKey() + "/disk.qcow2":       true,
+		"images/0123456789abcdef/disk.qcow2":         false,
+		"images/0123456789abcdef.lock":               true,
+		"images/" + ImageKey() + ".tmp-1/disk.qcow2": false,
+		"downloads/" + baseImage.Name():              true,
+		"downloads/0123456789ab-old.img":             false,
+		"machines/killed-1/disk.qcow2":               false,
+		temporaryPrefix + "payload-1/shard.sh":       false,
+		temporaryPrefix + "payload-2/shard.sh":       true, // in use
+		"other-files/notes.txt":                      true,
 	}
 	for name := range want {
 		file := h.path(name)
@@ -338,7 +339,7 @@ func TestRunShardLogsInUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	continues := false
-	result := h.runShard(t.Context(), &Image{}, tcg, "", Shard{Name: "a"}, logDir, &lineWriter{w: io.Discard}, func() { continues = true })
+	result := h.runShard(t.Context(), &environment{image: &Image{}}, tcg, Shard{Name: "a"}, logDir, &lineWriter{w: io.Discard}, func() { continues = true })
 	if !continues {
 		t.Error("the other shards would wait forever")
 	}

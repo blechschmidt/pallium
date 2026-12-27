@@ -37,17 +37,24 @@ const (
 	provisionTimeout = 45 * time.Minute
 )
 
-// Image is a disk image with all programs that the tests need. Virtual machines never modify it.
+// Image is a disk image from which virtual machines start. They never modify it.
 type Image struct {
-	dir       string
+	dir  string // with the SSH keys
+	disk string // path of the disk image
+	// seed is the directory with the configuration of cloud-init, if the machines still need it.
+	seed      string
 	clientKey ssh.Signer
 	hostKey   ssh.PublicKey
 }
 
-func (i *Image) disk() string { return filepath.Join(i.dir, "disk.qcow2") }
-
 // Dir returns the directory of the image. It also contains the SSH key and a list of the installed packages.
 func (i *Image) Dir() string { return i.dir }
+
+// The names of the files with the SSH keys.
+const (
+	clientKeyFile = "id_ed25519"
+	hostKeyFile   = "ssh_host_ed25519_key.pub"
+)
 
 // imageManifest describes how an image was created.
 type imageManifest struct {
@@ -127,16 +134,28 @@ func loadImage(dir string) (*Image, error) {
 	if _, err := os.Stat(filepath.Join(dir, "manifest.json")); err != nil {
 		return nil, err
 	}
-	clientKey, err := os.ReadFile(filepath.Join(dir, "id_ed25519"))
+	clientKey, err := os.ReadFile(filepath.Join(dir, clientKeyFile))
 	if err != nil {
 		return nil, err
 	}
-	hostKey, err := os.ReadFile(filepath.Join(dir, "ssh_host_ed25519_key.pub"))
+	hostKey, err := os.ReadFile(filepath.Join(dir, hostKeyFile))
 	if err != nil {
 		return nil, err
 	}
-	image := &Image{dir: dir}
+	image := newImage(dir)
 	return image, image.parseKeys(clientKey, hostKey)
+}
+
+// newImage returns an image that consists of the files in a directory.
+func newImage(dir string) *Image { return &Image{dir: dir, disk: filepath.Join(dir, "disk.qcow2")} }
+
+// saveKeys stores the keys in the directory of the image.
+func (i *Image) saveKeys(keys *imageKeys) error {
+	return errors.Join(
+		i.parseKeys(keys.clientPrivate, keys.hostPublic),
+		os.WriteFile(filepath.Join(i.dir, clientKeyFile), keys.clientPrivate, 0o600),
+		os.WriteFile(filepath.Join(i.dir, hostKeyFile), keys.hostPublic, 0o600),
+	)
 }
 
 func (i *Image) parseKeys(clientKey, hostKey []byte) (err error) {
@@ -175,12 +194,8 @@ func (h *Harness) buildImage(ctx context.Context, key, dir string) (manifest *im
 	if err != nil {
 		return nil, err
 	}
-	image := &Image{dir: dir}
-	if err := errors.Join(
-		image.parseKeys(keys.clientPrivate, keys.hostPublic),
-		os.WriteFile(filepath.Join(dir, "id_ed25519"), keys.clientPrivate, 0o600),
-		os.WriteFile(filepath.Join(dir, "ssh_host_ed25519_key.pub"), keys.hostPublic, 0o600),
-	); err != nil {
+	image := newImage(dir)
+	if err := image.saveKeys(keys); err != nil {
 		return nil, err
 	}
 
@@ -194,7 +209,7 @@ func (h *Harness) buildImage(ctx context.Context, key, dir string) (manifest *im
 		return nil, err
 	}
 	defer slot.release()
-	seed, err := startSeedServer(key, func(url string) (*cloudConfig, error) { return newCloudConfig(keys, url) }, toolPaths)
+	seed, err := startSeedServer(key, func(url string) (*cloudConfig, error) { return newProvisioning(keys, url) }, toolPaths)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +243,7 @@ func (h *Harness) buildImage(ctx context.Context, key, dir string) (manifest *im
 
 	m.logf("Saving the image")
 	// Without the base image, the result is a single file, which is easier to cache and faster to read.
-	if err := q.runImg(ctx, "convert", "-O", "qcow2", disk, image.disk()); err != nil {
+	if err := q.runImg(ctx, "convert", "-O", "qcow2", disk, image.disk); err != nil {
 		return nil, err
 	}
 	return &imageManifest{Key: key, QEMU: version, Accel: string(accelerator), BaseImage: baseImage.URL}, nil

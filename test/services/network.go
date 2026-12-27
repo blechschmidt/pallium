@@ -140,11 +140,12 @@ func newLinkAttributes(name string) netlink.LinkAttrs {
 // connect adds a network interface to a machine and connects it to a network. The other end belongs to the router and
 // has the name peer. If there are addresses, the router becomes the default gateway.
 func connect(m, router *Machine, name, peer string, network ethernet, addresses ...Addresses) error {
-	// Both ends are created on the machines, so that the system never sees them.
-	attributes := newLinkAttributes(name)
-	attributes.Namespace = netlink.NsFd(m.namespaces[0].Fd())
-	err := netlink.LinkAdd(&netlink.Veth{
-		LinkAttrs: attributes, PeerName: peer, PeerNamespace: netlink.NsFd(router.namespaces[0].Fd()),
+	// Both ends are created on the machines, so that the system never sees them. Before version 6.15, the kernel would also reject a
+	// name that exists in the namespace of the caller. Some distributions have an interface eth0.
+	err := m.Do(func() error {
+		return netlink.LinkAdd(&netlink.Veth{
+			LinkAttrs: newLinkAttributes(name), PeerName: peer, PeerNamespace: netlink.NsFd(router.namespaces[0].Fd()),
+		})
 	})
 	if err != nil {
 		return fmt.Errorf("cannot connect %s with %s: %w", m.Name, network.bridge, err)

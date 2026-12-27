@@ -19,10 +19,20 @@ import (
 // shellTimeout limits how long a virtual machine for interactive use can run.
 const shellTimeout = 8 * time.Hour
 
+// ShellOptions configure Shell.
+type ShellOptions struct {
+	Repository string // the root directory of the module
+	User       string // root or TestUser
+	System     string // as in a Shard
+	Release    string // as in RunOptions
+	Internet   bool   // whether the virtual machine has access to the internet
+}
+
 // Shell starts a virtual machine that contains the programs, and opens an interactive shell in it.
-func (h *Harness) Shell(ctx context.Context, repository, user string, internet bool) error {
-	if user != "root" && user != TestUser {
-		return fmt.Errorf("the user must be root or %s", TestUser)
+func (h *Harness) Shell(ctx context.Context, options ShellOptions) error {
+	shard := Shard{Name: "shell", Tests: ".", User: options.User, System: options.System}
+	if err := shard.Validate(); err != nil {
+		return err
 	}
 	sshProgram, err := exec.LookPath("ssh")
 	if err != nil {
@@ -32,21 +42,17 @@ func (h *Harness) Shell(ctx context.Context, repository, user string, internet b
 	if accelerator == "" {
 		return err
 	}
-	image, err := h.Image(ctx)
-	if err != nil {
-		return err
-	}
 	tmp, err := h.temporaryDir("shell")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	payload := filepath.Join(tmp, "payload")
-	if err := h.buildPayload(ctx, repository, payload); err != nil {
+	e, err := h.newEnvironment(ctx, shard.System, RunOptions{Repository: options.Repository, Release: options.Release}, tmp)
+	if err != nil {
 		return err
 	}
-	m, err := h.startTestMachine(ctx, image, accelerator, machineOptions{
-		name: "shell", cpus: defaultCPUs, memory: defaultMemory, internet: internet, logDir: tmp, timeout: shellTimeout,
+	m, err := h.startTestMachine(ctx, e.image, accelerator, machineOptions{
+		name: shard.Name, cpus: shard.CPUs, memory: shard.Memory, internet: options.Internet, logDir: tmp, timeout: shellTimeout,
 	})
 	if err != nil {
 		return err
@@ -55,11 +61,11 @@ func (h *Harness) Shell(ctx context.Context, repository, user string, internet b
 	if _, err := m.waitForGuest(ctx, ""); err != nil {
 		return err
 	}
-	if err := m.installPayload(ctx, payload); err != nil {
+	if err := errors.Join(m.finishBoot(ctx), m.installPayload(ctx, e.payload)); err != nil {
 		return err
 	}
 	// The host key is known, so ssh does not have to ask.
-	hostKey, err := os.ReadFile(filepath.Join(image.dir, "ssh_host_ed25519_key.pub"))
+	hostKey, err := os.ReadFile(filepath.Join(e.image.dir, hostKeyFile))
 	if err != nil {
 		return err
 	}
@@ -69,9 +75,9 @@ func (h *Harness) Shell(ctx context.Context, repository, user string, internet b
 	}
 	m.logf("The programs are in %s/bin. The virtual machine is deleted when the shell ends.", payloadDir)
 	cmd := exec.Command(sshProgram, "-F", "none", "-t",
-		"-i", filepath.Join(image.dir, "id_ed25519"), "-o", "IdentitiesOnly=yes",
+		"-i", filepath.Join(e.image.dir, clientKeyFile), "-o", "IdentitiesOnly=yes",
 		"-o", "UserKnownHostsFile="+knownHosts, "-o", "HostKeyAlias=pallium-test-vm", "-o", "StrictHostKeyChecking=yes",
-		"-p", strconv.Itoa(m.port), user+"@127.0.0.1")
+		"-p", strconv.Itoa(m.port), shard.User+"@127.0.0.1")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	var exit *exec.ExitError
 	if err := cmd.Run(); err != nil && !errors.As(err, &exit) { // the status is that of the last command in the shell
@@ -158,6 +164,11 @@ func (h *Harness) Clean(ctx context.Context) error {
 	keep := map[string]bool{ImageKey(): true}
 	for _, d := range slices.Concat([]download{baseImage}, toolDownloads(), dist.HelperDownloads("amd64")) {
 		keep[d.Name()] = true
+	}
+	for _, s := range systems {
+		if s.checksumURL == "" { // Otherwise, it is unknown whether the image is still the current one.
+			keep[s.Name()] = true
+		}
 	}
 	for _, dir := range []string{"images", "downloads"} {
 		entries, err := os.ReadDir(h.path(dir))

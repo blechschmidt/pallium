@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/netip"
 	"os"
@@ -12,7 +13,9 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/vishvananda/netlink"
@@ -120,24 +123,26 @@ func etcCopy(directory string) etcSetup {
 
 // replaceSys mounts a new /sys, because /sys/class/net belongs to the network namespace in which it has been mounted.
 func replaceSys() error {
-	// Other file systems that are mounted there have to remain.
-	paths := []string{"/sys/fs/cgroup", "/sys/kernel/security"}
-	mounts := make([]*os.File, len(paths))
-	for i, path := range paths {
+	// Other file systems that are mounted there have to remain. Which ones there are depends on the kernel.
+	var mounts []*os.File
+	for _, path := range []string{"/sys/fs/cgroup", "/sys/fs/selinux", "/sys/kernel/security"} {
 		file, err := os.OpenFile(path, unix.O_PATH, 0)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
 		defer file.Close()
-		mounts[i] = file
+		mounts = append(mounts, file)
 	}
 	if err := unix.Mount("sysfs", "/sys", "sysfs", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
 		return err
 	}
-	for i, path := range paths {
-		source := fmt.Sprintf("/proc/thread-self/fd/%d", mounts[i].Fd())
-		if err := unix.Mount(source, path, "", unix.MS_BIND|unix.MS_REC, ""); err != nil {
-			return &os.PathError{Op: "mount", Path: path, Err: err}
+	for _, mount := range mounts {
+		source := fmt.Sprintf("/proc/thread-self/fd/%d", mount.Fd())
+		if err := unix.Mount(source, mount.Name(), "", unix.MS_BIND|unix.MS_REC, ""); err != nil {
+			return &os.PathError{Op: "mount", Path: mount.Name(), Err: err}
 		}
 	}
 	return nil
@@ -189,19 +194,16 @@ func (m *Machine) errClosed() error {
 	return fmt.Errorf("the machine %s does not exist anymore", m.Name)
 }
 
-// enterScript keeps the working directory, which is lost otherwise when a process enters a mount namespace.
-const enterScript = `exec nsenter --wdns="$PWD" "$@"`
-
 // Command returns a command that runs a program on the machine as root. As the program replaces the ones that enter the
 // machine, the command behaves as if it ran the program directly: signals reach it, and it can use a terminal.
 func (m *Machine) Command(ctx context.Context, name string, args ...string) *exec.Cmd {
-	enter := []string{"-c", enterScript, "sh"}
+	script := "exec nsenter"
 	for i, namespace := range m.namespaces {
-		path := fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), namespace.Fd())
-		enter = append(enter, namespaceTypes[i].option+"="+path)
+		script += fmt.Sprintf(" %s=/proc/%d/fd/%d", namespaceTypes[i].option, os.Getpid(), namespace.Fd())
 	}
-	enter = append(enter, "--", name)
-	cmd := exec.CommandContext(ctx, "/bin/sh", append(enter, args...)...)
+	// A process that enters a mount namespace loses its working directory. Old versions of nsenter have no option against this.
+	script += ` -- env --chdir="$PWD" "$@"`
+	cmd := exec.CommandContext(ctx, "/bin/sh", slices.Concat([]string{"-c", script, "sh", name}, args)...)
 	if len(m.namespaces) == 0 {
 		cmd.Err = m.errClosed() // Otherwise, the program would run outside of the lab.
 	}
@@ -211,12 +213,11 @@ func (m *Machine) Command(ctx context.Context, name string, args ...string) *exe
 // CommandAs returns a command that runs a program on the machine as another user, in the environment that this user has
 // after a login. The services of the user must run, as after a login, if the program needs D-Bus.
 func (m *Machine) CommandAs(ctx context.Context, account *user.User, name string, args ...string) *exec.Cmd {
-	options := []string{
-		"--reuid=" + account.Uid, "--regid=" + account.Gid, "--init-groups",
-		"--pdeathsig=keep", // Otherwise, SysProcAttr.Pdeathsig would have no effect.
-		"--", name,
+	options := []string{"--reuid=" + account.Uid, "--regid=" + account.Gid, "--init-groups"}
+	if keepsParentDeathSignal() {
+		options = append(options, "--pdeathsig=keep")
 	}
-	cmd := m.Command(ctx, "setpriv", append(options, args...)...)
+	cmd := m.Command(ctx, "setpriv", slices.Concat(options, []string{"--", name}, args)...)
 	runtimeDirectory := "/run/user/" + account.Uid
 	cmd.Env = append(os.Environ(),
 		"HOME="+account.HomeDir,
@@ -226,6 +227,12 @@ func (m *Machine) CommandAs(ctx context.Context, account *user.User, name string
 		"DBUS_SESSION_BUS_ADDRESS=unix:path="+runtimeDirectory+"/bus")
 	return cmd
 }
+
+// keepsParentDeathSignal says whether setpriv has an option without which SysProcAttr.Pdeathsig has no effect. Systems such as
+// CentOS Stream 8 have an older version. There, programs can remain if a test ends unexpectedly.
+var keepsParentDeathSignal = sync.OnceValue(func() bool {
+	return exec.Command("setpriv", "--pdeathsig=keep", "true").Run() == nil
+})
 
 // run runs a program as root and returns its output. The error contains what the program has written to standard error.
 func (m *Machine) run(ctx context.Context, input, name string, args ...string) (string, error) {

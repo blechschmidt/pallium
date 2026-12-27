@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,7 +25,7 @@ const usage = `Usage: vmtest <command> [options]
 Commands:
   run [options] [<name>...]   Run the integration tests, each shard in its own virtual machine.
                               The names are those of shards or of groups of shards.
-  list [options]              List the shards
+  list [options] [<name>...]  List the shards, or only those with these names and in these groups
   shell [options]             Start a virtual machine and open a shell in it
   image                       Create the disk image, if necessary, and print its directory
   key                         Print the key of the disk image, which changes with its content
@@ -98,13 +99,22 @@ func parse(flags *flag.FlagSet, args []string) error {
 	return nil
 }
 
+// The descriptions of options that several commands have.
+var (
+	systemUsage = "use the unmodified image of another `system` and a release of pallium: " + strings.Join(vm.Systems(), ", ")
+	// The bundle is the only one that contains what the tests need.
+	releaseUsage = "`path` of the release for other systems, instead of building one from the repository"
+)
+
 func runCommand(ctx context.Context, flags *flag.FlagSet, args []string) error {
 	adHoc := vm.Shard{Name: "selected"}
 	flags.StringVar(&adHoc.Tests, "run", "", "run the tests that match this `regexp`, instead of shards")
 	flags.StringVar(&adHoc.User, "user", "root", "with -run: `user` that runs the tests, root or "+vm.TestUser)
+	flags.StringVar(&adHoc.System, "system", "", "with -run: "+systemUsage)
 	flags.BoolVar(&adHoc.RebootTimer, "reboot-timer", false, "with -run: use with-reboot-timer, for tests that route all traffic")
 	flags.BoolVar(&adHoc.Internet, "internet", false, "with -run: give the virtual machine access to the internet")
 	flags.IntVar(&adHoc.TimeoutSeconds, "timeout", 0, "with -run: time limit in `seconds`, assuming KVM (default 600)")
+	release := flags.String("release", "", releaseUsage)
 	jobs := flags.Int("j", 0, "maximum number of virtual machines at the same time (default: as many as the system can run)")
 	logs := flags.String("logs", "", "`directory` for the logs (default: logs/run in the cache directory)")
 	if err := flags.Parse(args); err != nil {
@@ -142,7 +152,9 @@ func runCommand(ctx context.Context, flags *flag.FlagSet, args []string) error {
 	if err != nil {
 		return err
 	}
-	results, err := h.Run(ctx, shards, vm.RunOptions{Repository: repository, LogDir: logDir, Jobs: *jobs, Output: os.Stdout})
+	results, err := h.Run(ctx, shards, vm.RunOptions{
+		Repository: repository, LogDir: logDir, Release: *release, Jobs: *jobs, Output: os.Stdout,
+	})
 	if err != nil {
 		return err
 	}
@@ -181,7 +193,7 @@ func report(results []vm.Result) error {
 func listCommand(_ context.Context, flags *flag.FlagSet, args []string) error {
 	groups := flags.Bool("groups", false, "list the names of the groups instead of the shards")
 	asJSON := flags.Bool("json", false, "print the names as a JSON array, for example for the matrix of a CI workflow")
-	if err := parse(flags, args); err != nil {
+	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	repository, err := findRepository()
@@ -190,6 +202,9 @@ func listCommand(_ context.Context, flags *flag.FlagSet, args []string) error {
 	}
 	shards, err := vm.LoadShards(filepath.Join(repository, vm.ShardsFile))
 	if err != nil {
+		return err
+	}
+	if shards, err = vm.SelectShards(shards, flags.Args()); err != nil {
 		return err
 	}
 	names := vm.Groups(shards)
@@ -207,28 +222,31 @@ func listCommand(_ context.Context, flags *flag.FlagSet, args []string) error {
 		return nil
 	}
 	table := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(table, "GROUP\tSHARD\tUSER\tREBOOT TIMER\tTESTS\tDESCRIPTION")
+	fmt.Fprintln(table, "GROUP\tSHARD\tSYSTEM\tUSER\tREBOOT TIMER\tTESTS\tDESCRIPTION")
 	for _, s := range shards {
-		fmt.Fprintf(table, "%s\t%s\t%s\t%v\t%s\t%s\n", s.Group, s.Name, s.User, s.RebootTimer, s.Tests, s.Description)
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%v\t%s\t%s\n", s.Group, s.Name, cmp.Or(s.System, "test image"), s.User, s.RebootTimer, s.Tests, s.Description)
 	}
 	return table.Flush()
 }
 
 func shellCommand(ctx context.Context, flags *flag.FlagSet, args []string) error {
-	user := flags.String("user", "root", "`user` in the virtual machine, root or "+vm.TestUser)
-	internet := flags.Bool("internet", false, "give the virtual machine access to the internet")
+	var options vm.ShellOptions
+	flags.StringVar(&options.User, "user", "root", "`user` in the virtual machine, root or "+vm.TestUser)
+	flags.StringVar(&options.System, "system", "", systemUsage)
+	flags.StringVar(&options.Release, "release", "", releaseUsage)
+	flags.BoolVar(&options.Internet, "internet", false, "give the virtual machine access to the internet")
 	if err := parse(flags, args); err != nil {
 		return err
 	}
-	repository, err := findRepository()
-	if err != nil {
+	var err error
+	if options.Repository, err = findRepository(); err != nil {
 		return err
 	}
 	h, err := vm.NewHarness(logf)
 	if err != nil {
 		return err
 	}
-	return h.Shell(ctx, repository, *user, *internet)
+	return h.Shell(ctx, options)
 }
 
 func imageCommand(ctx context.Context, flags *flag.FlagSet, args []string) error {

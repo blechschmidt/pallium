@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -22,10 +23,16 @@ type Shard struct {
 	Tests string `json:"tests"`
 	// User is the user that runs the tests: root or TestUser.
 	User string `json:"user"`
+	// System is the distribution in the virtual machine, one of Systems. There, pallium is the executable of a release, and all other
+	// programs are missing that the distribution does not contain from the beginning. If it is empty, the virtual machine contains
+	// everything that the tests need.
+	System string `json:"system,omitempty"`
 	// RebootTimer runs the tests under with-reboot-timer. This is required for tests that route all traffic.
 	RebootTimer bool `json:"reboot_timer,omitempty"`
 	// Internet gives the virtual machine access to the internet. The tests must not depend on it without a good reason.
 	Internet bool `json:"internet,omitempty"`
+	// Optional shards only run if somebody selects them or their group, because their result also depends on servers of others.
+	Optional bool `json:"optional,omitempty"`
 	// CPUs and Memory (in MiB) of the virtual machine. The default is 2 CPUs and 2048 MiB.
 	CPUs   int `json:"cpus,omitempty"`
 	Memory int `json:"memory,omitempty"`
@@ -71,6 +78,12 @@ func (s *Shard) Validate() error {
 	}
 	if _, err := regexp.Compile(s.Tests); err != nil {
 		return fmt.Errorf("shard %s: %w", s.Name, err)
+	}
+	if _, ok := systems[s.System]; !ok && s.System != "" {
+		return fmt.Errorf("shard %s: unknown system %q, there are %s", s.Name, s.System, strings.Join(Systems(), ", "))
+	}
+	if s.System != "" && s.RebootTimer {
+		return fmt.Errorf("shard %s: the system %s does not contain the reboot timer", s.Name, s.System)
 	}
 	if s.CPUs < 0 || s.Memory < 0 || s.TimeoutSeconds < 0 {
 		return fmt.Errorf("shard %s: negative number", s.Name)
@@ -149,7 +162,7 @@ func LoadShards(path string) ([]Shard, error) {
 	return shards, nil
 }
 
-// Groups returns the names of all groups in the order of their first shards.
+// Groups returns the names of the groups in the order of their first shards.
 func Groups(shards []Shard) []string {
 	var groups []string
 	for _, s := range shards {
@@ -161,10 +174,10 @@ func Groups(shards []Shard) []string {
 }
 
 // SelectShards returns the shards with the given names, and those of the groups with these names, in their original order.
-// If there are no names, it returns all shards.
+// If there are no names, it returns all shards that are not optional.
 func SelectShards(shards []Shard, names []string) ([]Shard, error) {
 	if len(names) == 0 {
-		return shards, nil
+		return slices.DeleteFunc(slices.Clone(shards), func(s Shard) bool { return s.Optional }), nil
 	}
 	has := func(s Shard, name string) bool { return s.Name == name || s.Group == name }
 	for _, name := range names {

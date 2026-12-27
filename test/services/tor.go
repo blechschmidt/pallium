@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha1"
@@ -91,7 +92,7 @@ func (n *TorNetwork) start(ctx context.Context, l *Lab) error {
 	if err != nil {
 		return err
 	}
-	if err := n.writeConfigs(ctx, l, m); err != nil {
+	if err := n.writeConfigs(ctx, l); err != nil {
 		return err
 	}
 	var startErr error
@@ -116,13 +117,13 @@ func startTor(l *Lab, m *Machine, name, directory string) (*daemon, error) {
 }
 
 // writeConfigs creates the keys and the configuration files of all relays.
-func (n *TorNetwork) writeConfigs(ctx context.Context, l *Lab, m *Machine) error {
+func (n *TorNetwork) writeConfigs(ctx context.Context, l *Lab) error {
 	keys := make([]func(context.Context) error, len(n.nodes))
 	authorities := make([]string, len(n.nodes)) // lines of the configuration
 	for i, node := range n.nodes {
-		keys[i] = func(ctx context.Context) (err error) {
+		keys[i] = func(context.Context) (err error) {
 			node.directory = filepath.Join(l.directory, "tor", node.name)
-			authorities[i], err = node.createKeys(ctx, m)
+			authorities[i], err = node.createKeys()
 			return err
 		}
 	}
@@ -164,7 +165,7 @@ func torConfig(directory string) string {
 
 // createKeys creates the keys of the relay. For an authority, it returns the line with which others find it. Tor would
 // create most keys itself, but larger ones for the authorities, and the configuration of all relays depends on them.
-func (node *torNode) createKeys(ctx context.Context, m *Machine) (string, error) {
+func (node *torNode) createKeys() (string, error) {
 	directory := filepath.Join(node.directory, "keys")
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return "", err
@@ -172,59 +173,73 @@ func (node *torNode) createKeys(ctx context.Context, m *Machine) (string, error)
 	if err := os.Chmod(node.directory, 0o700); err != nil {
 		return "", err
 	}
-	names := []string{"secret_id_key"}
-	if node.role == torAuthority {
-		names = append(names, "authority_identity_key", "authority_signing_key")
+	relay, err := newTorKey(filepath.Join(directory, "secret_id_key"))
+	if err != nil {
+		return "", err
 	}
-	for _, name := range names {
-		key, err := rsa.GenerateKey(rand.Reader, torKeyBits)
-		if err != nil {
-			return "", err
-		}
-		content := encodePEM("RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(key))
-		if err := writeFile(filepath.Join(directory, name), content, 0o600); err != nil {
-			return "", err
-		}
-		if name == "secret_id_key" {
-			node.fingerprint = torFingerprint(&key.PublicKey)
-		}
-	}
+	node.fingerprint = torFingerprint(&relay.PublicKey)
 	if node.role != torAuthority {
 		return "", nil
 	}
-	// This signs one of the keys with the other one. The program works in the current directory and wants a password for
-	// the keys, which are not encrypted.
-	address := netip.AddrPortFrom(node.addresses.IPv4, torDirectoryPort)
-	_, err := m.run(ctx, "unused\n", "sh", "-c", `cd "$1" && exec tor-gencert --reuse -m 12 --passphrase-fd 0 -a "$2"`,
-		"sh", directory, address.String())
+	identity, err := newTorKey(filepath.Join(directory, "authority_identity_key"))
 	if err != nil {
 		return "", err
 	}
-	identity, err := readTorIdentity(filepath.Join(directory, "authority_certificate"))
+	signing, err := newTorKey(filepath.Join(directory, "authority_signing_key"))
 	if err != nil {
+		return "", err
+	}
+	address := netip.AddrPortFrom(node.addresses.IPv4, torDirectoryPort)
+	certificate, err := torCertificate(identity, signing, address)
+	if err != nil {
+		return "", err
+	}
+	if err := writeFile(filepath.Join(directory, "authority_certificate"), certificate, 0o644); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("DirAuthority %s orport=%d no-v2 v3ident=%s %s %s\n",
-		node.name, torRelayPort, identity, address, node.fingerprint), nil
+		node.name, torRelayPort, torFingerprint(&identity.PublicKey), address, node.fingerprint), nil
 }
 
-// torFingerprint returns the name of a relay in the network.
-func torFingerprint(key *rsa.PublicKey) string {
-	return fmt.Sprintf("%X", sha1.Sum(x509.MarshalPKCS1PublicKey(key)))
+// newTorKey creates a key and stores it in a file.
+func newTorKey(path string) (*rsa.PrivateKey, error) {
+	key, err := rsa.GenerateKey(rand.Reader, torKeyBits)
+	if err != nil {
+		return nil, err
+	}
+	return key, writeFile(path, encodePEM("RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(key)), 0o600)
 }
 
-// readTorIdentity returns the fingerprint in the certificate of an authority.
-func readTorIdentity(path string) (string, error) {
-	content, err := os.ReadFile(path)
+// torCertificate does the same as the program tor-gencert, which most distributions do not have: The identity of an authority
+// certifies the key with which the authority signs its votes, and the other way round.
+func torCertificate(identity, signing *rsa.PrivateKey, address netip.AddrPort) (string, error) {
+	// The signatures do not contain the name of the hash function.
+	sign := func(name string, key *rsa.PrivateKey, content []byte) (string, error) {
+		digest := sha1.Sum(content)
+		signature, err := rsa.SignPKCS1v15(nil, key, crypto.Hash(0), digest[:])
+		return encodePEM(name, signature), err
+	}
+	identityKey := x509.MarshalPKCS1PublicKey(&identity.PublicKey)
+	crossCertificate, err := sign("ID SIGNATURE", signing, identityKey)
 	if err != nil {
 		return "", err
 	}
-	for line := range strings.Lines(string(content)) {
-		if fingerprint, ok := strings.CutPrefix(line, "fingerprint "); ok {
-			return strings.TrimSpace(fingerprint), nil
-		}
-	}
-	return "", fmt.Errorf("%s does not contain a fingerprint", path)
+	certificate := "dir-key-certificate-version 3\n" +
+		"dir-address " + address.String() + "\n" +
+		"fingerprint " + torFingerprint(&identity.PublicKey) + "\n" +
+		"dir-key-published " + time.Now().UTC().Add(-clockTolerance).Format(time.DateTime) + "\n" +
+		"dir-key-expires " + time.Now().UTC().Add(certificateLifetime).Format(time.DateTime) + "\n" +
+		"dir-identity-key\n" + encodePEM("RSA PUBLIC KEY", identityKey) +
+		"dir-signing-key\n" + encodePEM("RSA PUBLIC KEY", x509.MarshalPKCS1PublicKey(&signing.PublicKey)) +
+		"dir-key-crosscert\n" + crossCertificate +
+		"dir-key-certification\n"
+	signature, err := sign("SIGNATURE", identity, []byte(certificate))
+	return certificate + signature, err
+}
+
+// torFingerprint returns the name of a relay or an authority in the network.
+func torFingerprint(key *rsa.PublicKey) string {
+	return fmt.Sprintf("%X", sha1.Sum(x509.MarshalPKCS1PublicKey(key)))
 }
 
 func (node *torNode) config(bandwidthFile, resolvConf string) string {

@@ -16,7 +16,7 @@ func TestSeedServer(t *testing.T) {
 	var seedURL string
 	s, err := startSeedServer("test-instance", func(url string) (*cloudConfig, error) {
 		seedURL = url
-		return newCloudConfig(keys, url)
+		return newProvisioning(keys, url)
 	}, nil)
 	if err != nil {
 		t.Fatal(err)

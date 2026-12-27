@@ -42,6 +42,7 @@ type machineOptions struct {
 	logDir   string        // existing directory for console.log and qemu.log
 	timeout  time.Duration // QEMU is stopped after this time, whatever happens
 	serial   string        // serial number in the firmware tables, from which cloud-init reads its configuration
+	seed     string        // directory with that configuration, which the guest sees as a second disk
 }
 
 // machine is a running virtual machine.
@@ -158,7 +159,7 @@ func qemuArgs(a accelerator, o machineOptions) []string {
 	if o.serial != "" {
 		smbios += ",serial=" + escapeOption(o.serial)
 	}
-	return append([]string{
+	args := []string{
 		"-name", escapeOption(o.name),
 		"-no-user-config", "-nodefaults",
 		"-display", "none",
@@ -168,7 +169,8 @@ func qemuArgs(a accelerator, o machineOptions) []string {
 		// QEMU does not need these system calls. The filter limits the damage if a guest breaks out of QEMU.
 		"-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
 		// The disk does not outlive the machine, so nothing has to be flushed.
-		"-drive", "file=" + escapeOption(o.disk) + ",format=qcow2,if=virtio,cache=unsafe,discard=unmap",
+		"-drive", "file=" + escapeOption(o.disk) + ",format=qcow2,if=none,id=disk,cache=unsafe,discard=unmap",
+		"-device", "virtio-blk-pci,drive=disk,bootindex=0",
 		"-chardev", "null,id=beacon",
 		"-nic", nic,
 		"-device", "virtio-rng-pci",
@@ -177,7 +179,16 @@ func qemuArgs(a accelerator, o machineOptions) []string {
 		"-chardev", "socket,id=qmp,fd=3",
 		"-mon", "chardev=qmp,mode=control",
 		"-smbios", smbios,
-	}, a.args()...)
+	}
+	if o.seed != "" {
+		args = append(args,
+			// cloud-init finds the disk by the name of its file system.
+			"-blockdev", "driver=vvfat,node-name=seed,label=cidata,read-only=on,dir="+escapeOption(o.seed),
+			"-device", "virtio-blk-pci,drive=seed",
+			// The boot loader of openSUSE hangs without a graphics card.
+			"-device", "VGA")
+	}
+	return append(args, a.args()...)
 }
 
 // escapeOption escapes a value in an option of QEMU that consists of several parts.

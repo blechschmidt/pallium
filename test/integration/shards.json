@@ -226,5 +226,173 @@
     "description": "Examples: Zoom and Transmission",
     "tests": "^(TestZoom|TestBitTorrent)$",
     "user": "root"
+  },
+  {
+    "name": "release-arch",
+    "group": "distributions",
+    "description": "The executable of a release on an unmodified system: the current Arch Linux",
+    "tests": "^TestRelease$",
+    "user": "root",
+    "system": "arch"
+  },
+  {
+    "name": "release-centos-8",
+    "group": "distributions",
+    "description": "The executable of a release on an unmodified system: CentOS Stream 8, whose kernel and systemd are old",
+    "tests": "^TestRelease$",
+    "user": "root",
+    "system": "centos-8"
+  },
+  {
+    "name": "release-debian-11",
+    "group": "distributions",
+    "description": "The executable of a release on an unmodified system: Debian 11",
+    "tests": "^TestRelease$",
+    "user": "root",
+    "system": "debian-11"
+  },
+  {
+    "name": "release-fedora",
+    "group": "distributions",
+    "description": "The executable of a release on an unmodified system: Fedora 45, with SELinux",
+    "tests": "^TestRelease$",
+    "user": "root",
+    "system": "fedora-45"
+  },
+  {
+    "name": "release-opensuse",
+    "group": "distributions",
+    "description": "The executable of a release on an unmodified system: openSUSE Leap 15.6",
+    "tests": "^TestRelease$",
+    "user": "root",
+    "system": "opensuse-15.6"
+  },
+  {
+    "name": "release-ubuntu-2204",
+    "group": "distributions",
+    "description": "The executable of a release on an unmodified system: Ubuntu 22.04",
+    "tests": "^TestRelease$",
+    "user": "root",
+    "system": "ubuntu-22.04"
+  },
+  {
+    "name": "release-ubuntu-2404",
+    "group": "distributions",
+    "description": "The executable of a release on an unmodified system: Ubuntu 24.04, where AppArmor restricts namespaces",
+    "tests": "^TestRelease$",
+    "user": "root",
+    "system": "ubuntu-24.04"
+  },
+  {
+    "name": "release-ubuntu-2604",
+    "group": "distributions",
+    "description": "The executable of a release on an unmodified system: Ubuntu 26.04, where AppArmor restricts namespaces",
+    "tests": "^TestRelease$",
+    "user": "root",
+    "system": "ubuntu-26.04"
+  },
+  {
+    "name": "installation-arch",
+    "group": "installation",
+    "description": "install.sh on Arch Linux, with packages and other files from the internet",
+    "tests": "^TestInstallation$",
+    "user": "root",
+    "system": "arch",
+    "internet": true,
+    "optional": true,
+    "cpus": 4,
+    "memory": 3072,
+    "timeout_seconds": 1800
+  },
+  {
+    "name": "installation-centos-9",
+    "group": "installation",
+    "description": "install.sh on CentOS Stream 9, with packages and other files from the internet",
+    "tests": "^TestInstallation$",
+    "user": "root",
+    "system": "centos-9",
+    "internet": true,
+    "optional": true,
+    "cpus": 4,
+    "memory": 3072,
+    "timeout_seconds": 1800
+  },
+  {
+    "name": "installation-debian-13",
+    "group": "installation",
+    "description": "install.sh on Debian 13, with packages and other files from the internet",
+    "tests": "^TestInstallation$",
+    "user": "root",
+    "system": "debian-13",
+    "internet": true,
+    "optional": true,
+    "cpus": 4,
+    "memory": 3072,
+    "timeout_seconds": 1800
+  },
+  {
+    "name": "installation-fedora",
+    "group": "installation",
+    "description": "install.sh on Fedora 45, with packages and other files from the internet",
+    "tests": "^TestInstallation$",
+    "user": "root",
+    "system": "fedora-45",
+    "internet": true,
+    "optional": true,
+    "cpus": 4,
+    "memory": 3072,
+    "timeout_seconds": 1800
+  },
+  {
+    "name": "installation-opensuse",
+    "group": "installation",
+    "description": "install.sh on openSUSE Leap 15.6, with packages and other files from the internet",
+    "tests": "^TestInstallation$",
+    "user": "root",
+    "system": "opensuse-15.6",
+    "internet": true,
+    "optional": true,
+    "cpus": 4,
+    "memory": 3072,
+    "timeout_seconds": 1800
+  },
+  {
+    "name": "installation-ubuntu-2204",
+    "group": "installation",
+    "description": "install.sh on Ubuntu 22.04, with packages and other files from the internet",
+    "tests": "^TestInstallation$",
+    "user": "root",
+    "system": "ubuntu-22.04",
+    "internet": true,
+    "optional": true,
+    "cpus": 4,
+    "memory": 3072,
+    "timeout_seconds": 1800
+  },
+  {
+    "name": "installation-ubuntu-2404",
+    "group": "installation",
+    "description": "install.sh on Ubuntu 24.04, with packages and other files from the internet",
+    "tests": "^TestInstallation$",
+    "user": "root",
+    "system": "ubuntu-24.04",
+    "internet": true,
+    "optional": true,
+    "cpus": 4,
+    "memory": 3072,
+    "timeout_seconds": 1800
+  },
+  {
+    "name": "installation-ubuntu-2604",
+    "group": "installation",
+    "description": "install.sh on Ubuntu 26.04, with packages and other files from the internet",
+    "tests": "^TestInstallation$",
+    "user": "root",
+    "system": "ubuntu-26.04",
+    "internet": true,
+    "optional": true,
+    "cpus": 4,
+    "memory": 3072,
+    "timeout_seconds": 1800
   }
 ]
