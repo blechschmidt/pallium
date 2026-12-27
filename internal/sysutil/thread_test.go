@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -114,5 +115,59 @@ func TestWithAccessOf(t *testing.T) {
 	}
 	if err := WithAccessOf(-1, gid, nil, func() error { return nil }); err == nil {
 		t.Error("an invalid ID is no error")
+	}
+}
+
+func TestAsUser(t *testing.T) {
+	const uid, gid, group = 1234, 1235, 1236
+	if os.Getuid() != 0 {
+		err := AsUser(uid, gid, nil, func() error { t.Error("the function runs with the wrong identity"); return nil })
+		if !errors.Is(err, os.ErrPermission) {
+			t.Errorf("got the error %v, want missing permissions", err)
+		}
+		return
+	}
+	identity := func() (string, error) {
+		status, err := os.ReadFile("/proc/thread-self/status")
+		if err != nil {
+			return "", err
+		}
+		var lines []string
+		for line := range strings.Lines(string(status)) {
+			switch name, value, _ := strings.Cut(line, ":"); name {
+			case "Uid", "Gid", "Groups", "CapEff", "CapPrm":
+				lines = append(lines, name+"="+strings.Join(strings.Fields(value), ","))
+			}
+		}
+		return strings.Join(lines, " "), nil
+	}
+	const none = "0000000000000000"
+	want := "Uid=1234,1234,1234,1234 Gid=1235,1235,1235,1235 Groups=1235,1236 CapPrm=" + none + " CapEff=" + none
+	before, err := identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := AsUser(uid, gid, []int{gid, group}, func() error {
+		got, err := identity()
+		if err == nil && got != want {
+			t.Errorf("got the identity %s, want %s", got, want)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range 20 { // Other threads must not change.
+		if after, err := identity(); err != nil || after != before {
+			t.Errorf("the identity has changed from %s to %s (%v)", before, after, err)
+		}
+	}
+	failure := errors.New("failure")
+	if err := AsUser(uid, gid, nil, func() error { return failure }); err != failure {
+		t.Errorf("got the error %v, want that of the function", err)
+	}
+	for _, ids := range [][2]int{{-1, gid}, {uid, -1}} {
+		if err := AsUser(ids[0], ids[1], nil, func() error { return nil }); err == nil {
+			t.Errorf("the invalid IDs %v are no error", ids)
+		}
 	}
 }

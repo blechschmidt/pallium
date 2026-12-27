@@ -10,9 +10,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/blechschmidt/pallium/internal/config"
 	"github.com/blechschmidt/pallium/internal/netns"
+	"github.com/blechschmidt/pallium/internal/security"
+	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
 const (
@@ -35,6 +40,8 @@ type Account struct {
 	// session.
 	Name string `json:"name,omitempty"`
 	Home string `json:"home,omitempty"`
+	// RuntimeDir is the directory for sockets of the user, see [RuntimeDir]. If it is empty, the sandbox does not provide one.
+	RuntimeDir string `json:"runtimeDir,omitempty"`
 	// OwnFiles says whether the sandbox contains other files than the host, see [RestrictsFiles].
 	OwnFiles bool `json:"ownFiles,omitempty"`
 
@@ -67,8 +74,68 @@ func FindAccount(c config.Sandbox) (Account, error) {
 		account.Name = c.VirtualUser.LoginName()
 		account.Home = path.Join(homeParent, account.Name)
 	}
+	if account.OwnFiles && (c.GUI != config.GUIUnchanged || c.Audio) {
+		account.RuntimeDir = RuntimeDir(account.UID)
+	}
 	return account, nil
 }
+
+// OwnerOf returns the account of the user on whose behalf pallium runs, as it is outside of the sandbox.
+func OwnerOf(owner security.User, root bool) (Account, error) {
+	if !root || owner.UID == 0 { // This is the user of the current process.
+		return Account{UID: owner.UID, GID: owner.GID}, nil
+	}
+	entry, err := user.LookupId(strconv.Itoa(owner.UID))
+	if err != nil {
+		return Account{}, fmt.Errorf("cannot find the user with the ID %d: %w", owner.UID, err)
+	}
+	other, err := identityOf(entry)
+	if err != nil {
+		return Account{}, fmt.Errorf("cannot determine the IDs of the user %q: %w", entry.Username, err)
+	}
+	passwd, _ := os.ReadFile(passwdPath)
+	account := Account{
+		User: other, Name: entry.Username, Home: entry.HomeDir, UID: other.UID, GID: other.GID, Shell: shellOf(other.UID, string(passwd), ""),
+	}
+	if info, err := os.Stat(RuntimeDir(other.UID)); err == nil && info.IsDir() { // It exists as long as the user is logged in.
+		account.RuntimeDir = RuntimeDir(other.UID)
+	}
+	return account, nil
+}
+
+// SetIdentity makes a process run with the identity of the account. Without root privileges, the current process is root in a user
+// namespace. The other one gets the ID of the user back, but no further privileges.
+func (a Account) SetIdentity(attributes *syscall.SysProcAttr, root bool) {
+	switch {
+	case !root:
+		sysutil.MapUser(attributes, security.User{UID: a.UID, GID: a.GID}, security.User{})
+	case a.User != nil:
+		attributes.Credential = &syscall.Credential{Uid: uint32(a.User.UID), Gid: uint32(a.User.GID)}
+		for _, group := range a.User.Groups {
+			attributes.Credential.Groups = append(attributes.Credential.Groups, uint32(group))
+		}
+	}
+}
+
+// Act calls a function with the identity of the account. The same restrictions as for [sysutil.AsUser] apply.
+func (a Account) Act(f func() error) error {
+	if a.User == nil {
+		return f()
+	}
+	return sysutil.AsUser(a.User.UID, a.User.GID, a.User.Groups, f)
+}
+
+// PrivateDirectory returns the mount for an empty directory that only this user can access. It exists only in memory.
+func (a Account) PrivateDirectory(path string) netns.Mount {
+	options := map[string]string{"mode": "0700"}
+	if a.User != nil {
+		options["uid"], options["gid"] = strconv.Itoa(a.User.UID), strconv.Itoa(a.User.GID)
+	}
+	return netns.Mount{Source: "pallium", Target: path, Type: "tmpfs", Flags: unix.MS_NOSUID | unix.MS_NODEV, Options: options}
+}
+
+// RuntimeDir returns the directory in which programs expect the sockets of services that belong to a user.
+func RuntimeDir(uid int) string { return "/run/user/" + strconv.Itoa(uid) }
 
 func identityOf(entry *user.User) (*netns.User, error) {
 	groups, err := entry.GroupIds()
@@ -116,14 +183,18 @@ var (
 	// use that of the account.
 	homeVariables = []string{"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "PWD", "OLDPWD"}
 	// sessionVariables lead to services to which another user has no access.
-	sessionVariables = []string{"XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"}
+	sessionVariables = []string{runtimeVariable, "DBUS_SESSION_BUS_ADDRESS"}
 	// rootVariables are the only ones that root keeps, see [Account.Root], apart from the settings of the language. As long as
 	// they do not contain a path, they cannot lead to a file of another program.
 	rootVariables = []string{"TERM", "COLORTERM", "NO_COLOR", "LANG", "LANGUAGE"}
 )
 
-// localePrefix is the beginning of the names of the variables for the single settings of a language.
-const localePrefix = "LC_"
+const (
+	// runtimeVariable is the variable with the path of the [RuntimeDir].
+	runtimeVariable = "XDG_RUNTIME_DIR"
+	// localePrefix is the beginning of the names of the variables for the single settings of a language.
+	localePrefix = "LC_"
+)
 
 // rootPath contains the directories in which only root can install programs.
 const rootPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -147,9 +218,17 @@ func (a Account) Root(shell string) Account {
 // Environment returns the environment of a program, which is that of the user who has started the session, apart from
 // variables that describe the user.
 func (a Account) Environment(env []string) []string {
-	if a.Name == "" {
-		return env
+	if a.Name != "" {
+		env = a.describe(env)
 	}
+	if a.RuntimeDir != "" {
+		env = sysutil.SetVariables(env, runtimeVariable+"="+a.RuntimeDir)
+	}
+	return env
+}
+
+// describe returns an environment in which the variables that describe the user are those of the account.
+func (a Account) describe(env []string) []string {
 	set := map[string]string{"HOME": a.Home, "USER": a.Name, "LOGNAME": a.Name}
 	isForeign := func(name, _ string) bool { return slices.Contains(homeVariables, name) }
 	switch {

@@ -326,6 +326,19 @@ func TestNew(t *testing.T) {
 			t.Errorf("there are files outside of the sandbox: %v (error: %v)", entries, err)
 		}
 	})
+	t.Run("directory for sockets", func(t *testing.T) {
+		original := account
+		defer func() { account = original }()
+		account.RuntimeDir = "/run/user/1234"
+		for _, mode := range []config.PathMode{config.PathModeAppend, config.PathModeBase} {
+			got := create(t, config.Sandbox{Paths: &config.Paths{Mode: mode}}, "")
+			want := account.PrivateDirectory("/run/user/1234")
+			want.Exact = true
+			if directory := find(got.Mounts, "/run/user/1234"); directory == nil || !reflect.DeepEqual(*directory, want) {
+				t.Errorf("mode %v: got the mount %+v, want %+v", mode, directory, want)
+			}
+		}
+	})
 	t.Run("invalid rules", func(t *testing.T) {
 		c := config.Sandbox{Paths: &config.Paths{Mode: config.PathModeAppend, Blacklist: []string{"/proc"}}}
 		const want = "cannot restrict the file system: /proc and the directories of the processes in it"

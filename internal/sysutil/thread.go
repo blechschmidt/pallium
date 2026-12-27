@@ -37,6 +37,28 @@ func WithAccessOf(uid, gid int, groups []int, f func() error) error {
 	})
 }
 
+// AsUser calls a function on a new thread that runs as another user. In contrast to [WithAccessOf], the thread has no privileges, and
+// a server at the other end of a Unix socket sees this user, too. This requires root privileges. The same restrictions as for
+// [OnNewThread] apply.
+func AsUser(uid, gid int, groups []int, f func() error) error {
+	if uid < 0 || gid < 0 { // The kernel would not change the user.
+		return os.NewSyscallError("setresuid", unix.EINVAL)
+	}
+	return OnNewThread(func() error {
+		if err := unix.Setgroups(groups); err != nil {
+			return os.NewSyscallError("setgroups", err)
+		}
+		// The functions of the packages syscall and unix would change all threads.
+		if _, _, err := unix.RawSyscall(setresgid, uintptr(gid), uintptr(gid), uintptr(gid)); err != 0 {
+			return os.NewSyscallError("setresgid", err)
+		}
+		if _, _, err := unix.RawSyscall(setresuid, uintptr(uid), uintptr(uid), uintptr(uid)); err != 0 {
+			return os.NewSyscallError("setresuid", err)
+		}
+		return f()
+	})
+}
+
 // goOnNewThread is like the go statement, but the goroutine has a thread of its own that ends together with it.
 func goOnNewThread(f func()) {
 	go func() {

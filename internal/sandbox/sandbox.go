@@ -8,9 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/blechschmidt/pallium/internal/config"
 	"github.com/blechschmidt/pallium/internal/dns"
@@ -91,6 +88,9 @@ func New(ctx context.Context, settings Settings) (*Sandbox, error) {
 		for _, path := range slices.Sorted(maps.Keys(s.files)) { // They have to exist even without the rest of /etc.
 			mounts = append(mounts, netns.Mount{Source: path, Target: path})
 		}
+	}
+	if directory := settings.Account.RuntimeDir; directory != "" {
+		mounts = append(mounts, settings.Account.PrivateDirectory(directory))
 	}
 	h := host{replaced: append(slices.Collect(maps.Keys(s.files)), dns.ResolvConfPath), hidden: settings.ConfigDir, programs: s.programs()}
 	var err error
@@ -221,13 +221,7 @@ func (s *Sandbox) home(ctx context.Context, user config.VirtualUser) (netns.Moun
 		directory, err = filepath.EvalSymlinks(directory) // The mount must not contain links, but the path of the configuration can.
 		return netns.Mount{Source: directory, Target: s.Account.Home, Original: true}, err
 	}
-	options := map[string]string{"mode": "0700"}
-	if owner := s.Account.User; owner != nil {
-		options["uid"], options["gid"] = strconv.Itoa(owner.UID), strconv.Itoa(owner.GID)
-	}
-	return netns.Mount{
-		Source: "pallium", Target: s.Account.Home, Type: "tmpfs", Flags: unix.MS_NOSUID | unix.MS_NODEV, Options: options,
-	}, nil
+	return s.Account.PrivateDirectory(s.Account.Home), nil
 }
 
 // Complete finishes the sandbox after the namespaces have been created with the configuration, but before the first program
