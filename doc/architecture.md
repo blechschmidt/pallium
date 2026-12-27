@@ -456,8 +456,10 @@ program ── kernel ── previous ═══ TUN ═══ TCP/IP stack ─�
 - **TCP:** The process connects to the server before it answers the program. The program therefore sees the same as
   without pallium, for example that the server refuses the connection. The directions of a connection can end
   independently of each other. A reset on one side is a reset on the other one, but the data that has arrived before it
-  is passed on first. A program can interrupt a connection and use the same port for the next one immediately. The
-  request then waits until gVisor has removed the previous connection, because gVisor could refuse it otherwise.
+  is passed on first. In the meantime, pallium keeps receiving what the other side sends, and discards it. Otherwise, it
+  could fill the receive buffer, and some versions of Linux (such as 7.0) then even reject the confirmations. A program
+  can interrupt a connection and use the same port for the next one immediately. The request then waits until gVisor has
+  removed the previous connection, because gVisor could refuse it otherwise.
 - **End of the session:** The stack confirms the receipt of data before the server has got it. If a program sends
   something and ends immediately, the stack therefore continues until the server has received everything. If the server
   does not read it, the connection is reset. A regular end would tell the server that its data is complete.

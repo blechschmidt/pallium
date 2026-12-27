@@ -100,6 +100,11 @@ func (d *direction) pass(opposite *direction, complete func()) {
 	ctx, cancel := context.WithTimeout(context.Background(), deliveryTimeout)
 	defer cancel()
 	if sendErr != nil {
+		// Nobody needs the data from the sender any more. But if it filled the receive buffer, Linux could reject everything
+		// that arrives, even the confirmations for the opposite direction.
+		var discarding sync.WaitGroup
+		discarding.Go(func() { discard(d.from) })
+		defer discarding.Wait()
 		// What the other side has sent before the interruption is still being passed on.
 		select {
 		case <-opposite.ended:
@@ -127,6 +132,17 @@ func transfer(to, from Stream) (receiveErr, sendErr error) {
 		if err != nil {
 			return nil, err
 		}
+	}
+}
+
+// discard receives data until the stream ends, or until it is reset.
+func discard(from Stream) {
+	for {
+		data, err := from.Receive()
+		if err != nil {
+			return
+		}
+		ReturnBuffer(data)
 	}
 }
 

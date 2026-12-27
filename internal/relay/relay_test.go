@@ -66,6 +66,12 @@ func startRun(t *testing.T) (first, second *net.TCPConn, ended chan struct{}) {
 	t.Helper()
 	first, a := connect(t)
 	second, b := connect(t)
+	return first, second, runBetween(t, a, b)
+}
+
+// runBetween passes data on between two connections in the background. The channel is closed when Run returns.
+func runBetween(t *testing.T, a, b *net.TCPConn) (ended chan struct{}) {
+	t.Helper()
 	streamA, streamB := newStream(t, a), newStream(t, b)
 	ended = make(chan struct{})
 	go func() {
@@ -77,7 +83,7 @@ func startRun(t *testing.T) (first, second *net.TCPConn, ended chan struct{}) {
 			}
 		}
 	}()
-	return first, second, ended
+	return ended
 }
 
 func expectEnd(t *testing.T, ended chan struct{}) {
@@ -202,6 +208,38 @@ func TestRunEarlyAnswer(t *testing.T) {
 	}
 }
 
+// TestRunFullBuffer does the same with a small receive buffer for the data that nobody needs any more. If it is full, some
+// versions of Linux reject everything that the client sends, even the confirmation that it has got a part of the answer.
+func TestRunFullBuffer(t *testing.T) {
+	answer := bytes.Repeat([]byte("answer"), 200_000)
+	for range attempts / 4 {
+		client, a := connect(t)
+		server, b := connect(t)
+		ended := runBetween(t, a, b)
+		go func() {
+			for data := make([]byte, 1000); ; time.Sleep(30 * time.Microsecond) { // single packets
+				if _, err := client.Write(data); err != nil {
+					return
+				}
+			}
+		}()
+		if _, err := io.ReadFull(server, make([]byte, 10_000)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := server.Write(answer); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, newStream(t, server).Delivered)
+		a.SetReadBuffer(1)
+		reset(server)
+		time.Sleep(20 * time.Millisecond) // The client fills the buffer.
+		if got, _ := io.ReadAll(client); !bytes.Equal(got, answer) {
+			t.Fatalf("The client has got %d of %d bytes.", len(got), len(answer))
+		}
+		expectEnd(t, ended)
+	}
+}
+
 // TestRunResetAfterEnd interrupts a connection after one direction has ended regularly. The other side notices it, although
 // it does not send anything.
 func TestRunResetAfterEnd(t *testing.T) {
@@ -222,14 +260,17 @@ func TestRunResetAfterEnd(t *testing.T) {
 	expectEnd(t, ended)
 }
 
-// scriptedClient sends data all the time. It confirms every answer two seconds after it has got it.
+// scriptedClient sends data every 100 ms until the end. It confirms every answer two seconds after it has got it. As with
+// TestRunFullBuffer, the confirmation only arrives as long as somebody receives the data.
 type scriptedClient struct {
 	Stream
 	start time.Time
 
-	mu         sync.Mutex
-	events     []string
-	lastAnswer time.Time
+	mu           sync.Mutex
+	events       []string
+	ended        bool
+	lastAnswer   time.Time
+	lastReceived time.Time
 }
 
 func (c *scriptedClient) note(event string) {
@@ -238,13 +279,30 @@ func (c *scriptedClient) note(event string) {
 	c.events = append(c.events, fmt.Sprintf("%s after %v", event, time.Since(c.start)))
 }
 
-func (c *scriptedClient) Receive() ([]byte, error) { return TakeBuffer(), nil }
-func (c *scriptedClient) CloseWrite() error        { return nil }
-func (c *scriptedClient) Reset()                   { c.note("reset") }
+func (c *scriptedClient) CloseWrite() error { return nil }
+func (c *scriptedClient) Reset()            { c.end("reset") }
 
 func (c *scriptedClient) Close() error {
-	c.note("closed")
+	c.end("closed")
 	return nil
+}
+
+func (c *scriptedClient) end(event string) {
+	c.note(event)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ended = true
+}
+
+func (c *scriptedClient) Receive() ([]byte, error) {
+	time.Sleep(100 * time.Millisecond)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ended {
+		return nil, net.ErrClosed
+	}
+	c.lastReceived = time.Now()
+	return TakeBuffer(), nil
 }
 
 func (c *scriptedClient) Send(data []byte) error {
@@ -258,7 +316,7 @@ func (c *scriptedClient) Send(data []byte) error {
 func (c *scriptedClient) Delivered() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return time.Since(c.lastAnswer) >= 2*time.Second
+	return time.Since(c.lastAnswer) >= 2*time.Second && time.Since(c.lastReceived) <= 100*time.Millisecond
 }
 
 // scriptedServer sends one answer per second, and does not take any data.
