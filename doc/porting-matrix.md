@@ -271,10 +271,10 @@ of the row:
 | CFG-36 | `virtuser.skeleton` (default `/etc/skel`) | `doc/overview.md:109` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/sandbox` | `integration.TestVirtualUser/skeleton` | pass |
 | CFG-37 | `"skeleton": false` creates an empty home | `pallium/virtuser.py:27`, `tests/test_cli.py:109` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/sandbox` | `integration.TestVirtualUser/no_skeleton`, `TestPrepareHome` | pass |
 | CFG-38 | `virtuser` with the value `$tmp`: the home exists only in memory, and also contains the skeleton ([F38](#findings)) | `doc/overview.md:119` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/sandbox` | `integration.TestVirtualUser/temporary` | pass |
-| CFG-39 | `gui` with `true` | `README.md:262` | `pallium/sandbox.py`, `pallium/xpra.py` | `internal/gui` | `integration.TestGUI/xpra` | todo T11 |
-| CFG-40 | `gui` with `"xpra"`, the same as `true` | `pallium/sandbox.py:445` | `pallium/sandbox.py`, `pallium/xpra.py` | `internal/gui` | `TestParseSandbox/gui` | todo T11 |
-| CFG-41 | `gui` with `"expose"`: make the X11 socket of the host available ([F43](#findings)) | `pallium/sandbox.py:448` | `pallium/sandbox.py` | `internal/gui` | `integration.TestGUI/expose` | todo T11 |
-| CFG-42 | `audio` ([F34](#findings)) | `README.md:262` | `pallium/sandbox.py`, `pallium/audio.py` | `internal/audio` | `integration.TestAudio` | stub T11 |
+| CFG-39 | `gui` with `true` | `README.md:262` | `pallium/sandbox.py`, `pallium/xpra.py` | `internal/gui` | `integration.TestGUI/xpra` | pass |
+| CFG-40 | `gui` with `"xpra"`, the same as `true` | `pallium/sandbox.py:445` | `pallium/sandbox.py`, `pallium/xpra.py` | `internal/gui` | `TestParseSandbox/gui` | pass |
+| CFG-41 | `gui` with `"expose"`: make the X11 socket of the host available ([F43](#findings)) | `pallium/sandbox.py:448` | `pallium/sandbox.py` | `internal/gui` | `integration.TestGUI/expose` | pass |
+| CFG-42 | `audio` ([F34](#findings)) | `README.md:262` | `pallium/sandbox.py`, `pallium/audio.py` | `internal/audio` | `integration.TestAudio` | pass |
 | CFG-43 | `gvisor` | `README.md:112` | `pallium/sandbox.py` | `internal/gvisor`, `internal/netns`, `internal/sandbox` | `integration.TestGVisor/kernel` | pass |
 | CFG-44 | `paths.mode` with `"append"` (default): rules extend the default rules of a virtual user | `pallium/sandbox.py:586` | `pallium/sandbox.py` | `internal/sandbox` | `TestPathRules/append` | pass |
 | CFG-45 | `paths.mode` with `"base"`: rules start with an empty file system | `pallium/sandbox.py:587` | `pallium/sandbox.py` | `internal/sandbox` | `TestPathRules/base`, `integration.TestPaths/base_mode` | pass |
@@ -432,11 +432,12 @@ of the row:
 | SBX-14 | With gVisor, a command given as a string runs through a shell ([F40](#findings)) | `pallium/sandbox.py:696` | `pallium/sandbox.py` | `internal/session` | `integration.TestGVisorSandbox/shell_command` | pass |
 | SBX-15 | With gVisor, programs have the ID of the user in a user namespace of their own, and control the terminal. These are the options `--uid-map`, `--gid-map` and `--controlling-terminal` of `gvisor-init` ([F42](#findings)) | `pallium/gvisor-init/main.c:67` | `pallium/gvisor-init/main.c` | `internal/netns` | `integration.TestGVisor/identity`, `integration.TestGVisor/terminal` | pass |
 | SBX-16 | `gvisor-init` options `--mount-root`, `--exec-file` and `--rm` ([F42](#findings)) | `pallium/gvisor-init/main.c:64` | `pallium/gvisor-init/main.c` | – | – | dropped |
-| SBX-17 | With `gui`, applications use a nested X11 server and cannot reach the one of the host | `README.md:263`, `pallium/xpra.py:33` | `pallium/xpra.py`, `pallium/xlib.py` | `internal/gui` | `integration.TestGUI/host_socket` | todo T11 |
-| SBX-18 | X11 access for programs that run as another user ([F35](#findings)) | `README.md:261`, `pallium/graphics.py:96` | `pallium/graphics.py`, `pallium/xlib.py` | `internal/gui` | `integration.TestGUI/other_user` | stub T11 |
-| SBX-19 | A Unix socket proxy relays audio to the PulseAudio daemon of the calling user ([F34](#findings)) | `README.md:266`, `pallium/audio.py:119` | `pallium/audio.py` | `internal/audio` | `integration.TestAudio/proxy` | stub T11 |
+| SBX-17 | With `gui`, applications use a nested X11 server and cannot reach the one of the host | `README.md:263`, `pallium/xpra.py:33` | `pallium/xpra.py`, `pallium/xlib.py` | `internal/gui` | `integration.TestGUI/host_socket` | pass |
+| SBX-18 | X11 access for programs that run as another user ([F35](#findings)) | `README.md:261`, `pallium/graphics.py:96` | `pallium/graphics.py`, `pallium/xlib.py` | `internal/gui` | `integration.TestGUI/other_user` | pass |
+| SBX-19 | A Unix socket proxy relays audio to the PulseAudio daemon of the calling user ([F34](#findings)) | `README.md:266`, `pallium/audio.py:119` | `pallium/audio.py` | `internal/audio` | `integration.TestAudio/proxy` | pass |
 | SBX-20 | As root, the application can run as another real user, which the property `user` selects ([F36](#findings)) | `README.md:287`, `pallium/profiles.py:113` | `pallium/profiles.py`, `pallium/sandbox.py` | `internal/sandbox` | `integration.TestRealUser` | pass |
 | SBX-21 | With gVisor, a program in any other namespace than the last one, which `--namespace` selects, runs without gVisor | `README.md:225`, `pallium/sandbox.py:635` | `pallium/sandbox.py` | `internal/netns`, `internal/session` | `integration.TestGVisorSandbox/namespace` | pass |
+| SBX-22 | Without `gui`, programs that see the files of the host can use the X11 server of the user, also if it requires a cookie ([F70](#findings)) | `doc/examples.md:130` | `pallium/sandbox.py` | `internal/gui` | `integration.TestGUI/default` | pass |
 
 SBX-16 is not necessary: the Python version never uses these options, and in Go, pallium itself takes the place of
 `gvisor-init` ([F42](#findings)).
@@ -498,14 +499,16 @@ the whole system run in a virtual machine and under the reboot timer of step 2.
 | EXM-12 | PPP with a temporary browser profile | `pallium/hops/ppp.py:10` | `pallium/hops/ppp.py` | `internal/hops` | `integration.TestExamples/ppp` | todo T13 |
 | EXM-13 | Use of pallium as a library ([F49](#findings)) | `README.md:100`, `examples/tor.py:26` | `examples/tor.py` | `pkg/pallium` | `integration.TestExamples/api` | todo T15 |
 | EXM-14 | A browser of a virtual user does not reuse the browser that already runs on the host | `README.md:283` | `pallium/sandbox.py`, `pallium/virtuser.py` | `internal/sandbox` | `integration.TestExamples/separate_browser` | todo T13 |
-| EXM-15 | `firefox_wrapper.py` starts Firefox with preset `about:config` settings | `extra/tor-browser/firefox_wrapper.py:4` | `extra/tor-browser/firefox_wrapper.py` | – | `integration.TestFirefoxWrapper` | todo T11 |
-| EXM-16 | `firefox_wrapper.py` starts the Tor Browser without Tor | `extra/tor-browser/firefox_wrapper.py:6` | `extra/tor-browser/firefox_wrapper.py` | – | `integration.TestFirefoxWrapper/tor_browser` | todo T11 |
-| EXM-17 | `firefox_wrapper.py -s`, `--setting <name> <value>` | `extra/tor-browser/firefox_wrapper.py:49` | `extra/tor-browser/firefox_wrapper.py` | – | `integration.TestFirefoxWrapper/setting` | todo T11 |
-| EXM-18 | `firefox_wrapper.py -d`, `--install-dir <directory>` (default `/usr/lib/firefox`) | `extra/tor-browser/firefox_wrapper.py:50` | `extra/tor-browser/firefox_wrapper.py` | – | `integration.TestFirefoxWrapper/install_dir` | todo T11 |
-| EXM-19 | `firefox_wrapper.py <command>` (default `firefox`) | `extra/tor-browser/firefox_wrapper.py:51` | `extra/tor-browser/firefox_wrapper.py` | – | `integration.TestFirefoxWrapper/command` | todo T11 |
+| EXM-15 | `firefox_wrapper.py` starts Firefox with preset `about:config` settings ([F71](#findings)) | `extra/tor-browser/firefox_wrapper.py:4` | `extra/tor-browser/firefox_wrapper.py` | `extra/tor-browser/firefox_wrapper` | `integration.TestFirefoxWrapper` | pass |
+| EXM-16 | `firefox_wrapper.py` starts the Tor Browser without Tor | `extra/tor-browser/firefox_wrapper.py:6` | `extra/tor-browser/firefox_wrapper.py` | `extra/tor-browser/firefox_wrapper` | `integration.TestFirefoxWrapper/tor_browser` | substituted |
+| EXM-17 | `firefox_wrapper.py -s`, `--setting <name> <value>` | `extra/tor-browser/firefox_wrapper.py:49` | `extra/tor-browser/firefox_wrapper.py` | `extra/tor-browser/firefox_wrapper` | `integration.TestFirefoxWrapper/setting` | pass |
+| EXM-18 | `firefox_wrapper.py -d`, `--install-dir <directory>` (default `/usr/lib/firefox`) | `extra/tor-browser/firefox_wrapper.py:50` | `extra/tor-browser/firefox_wrapper.py` | `extra/tor-browser/firefox_wrapper` | `integration.TestFirefoxWrapper/install_dir` | pass |
+| EXM-19 | `firefox_wrapper.py <command>` (default `firefox`) | `extra/tor-browser/firefox_wrapper.py:51` | `extra/tor-browser/firefox_wrapper.py` | `extra/tor-browser/firefox_wrapper` | `integration.TestFirefoxWrapper/command` | pass |
 
 - **EXM-06:** Wireshark needs a graphical desktop, so a script takes its place. It copies the packets, which the test
   then examines. `dumpcap`, the part of Wireshark that records them, is the real one.
+- **EXM-16:** The Tor Browser is not in the disk image of the tests. Firefox takes its place, with the same settings for
+  Tor in its profile, and a script takes the place of `torbrowser-launcher`.
 
 ## Programming interface
 
@@ -590,7 +593,7 @@ options `-device` and `-proxy` on with two dashes ([F59](#findings)).
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| PYT-33 | `test_gui` | `tests/test_unprivileged.py:17` | `pallium/xpra.py`, `pallium/xlib.py` | `internal/gui` | `integration.TestGUI/browser` | todo T11 |
+| PYT-33 | `test_gui` | `tests/test_unprivileged.py:17` | `pallium/xpra.py`, `pallium/xlib.py` | `internal/gui` | `integration.TestGUI/browser` | pass |
 
 ### `tests/test_distributions.py`, class `TestInstallScript`
 
@@ -621,7 +624,7 @@ Where the code of each file goes, and in which step.
 | Python file | Go package | Step | Note |
 |---|---|---|---|
 | `pallium/__init__.py` | `pkg/pallium` | T06 |  |
-| `pallium/audio.py` | `internal/audio` | T11 |  |
+| `pallium/audio.py` | `internal/audio` | T11 | The proxy knows the protocol, and passes on only what is necessary for sound |
 | `pallium/cmd.py` | `internal/cli`, `internal/transfer`, `cmd/pallium` | T06 | `internal/transfer` copies and moves files |
 | `pallium/config.py` | `internal/config`, `internal/jsonconf` | T03 | `internal/jsonconf` replaces the decorator `json_deserializable` |
 | `pallium/debugging.py` | `internal/session`, `internal/capture` | T06, T16 | The recordings of `tcpdump` |
@@ -629,7 +632,7 @@ Where the code of each file goes, and in which step.
 | `pallium/dnsproxy.py` | `internal/dns` | T08 | The server that asks others over TCP |
 | `pallium/exceptions.py` | `internal/config` | T03 | Go errors need no common class. Each package defines its own ones |
 | `pallium/filesystem.py` | `internal/netns` | T04 | The overlay on `/etc` |
-| `pallium/graphics.py` | `internal/gui` | T11 |  |
+| `pallium/graphics.py` | `internal/gui` | T11 | Access for programs that run as another user |
 | `pallium/gvisor-init/main.c` | `internal/netns` | T10 | pallium itself runs on gVisor in place of this program |
 | `pallium/gvisor-init/Makefile` | – | T10 | Only for the C program |
 | `pallium/gvisor-init/nolibc/` | – | T10 | Only for the C program |
@@ -662,15 +665,16 @@ Where the code of each file goes, and in which step.
 | `pallium/typeinfo.py` | – | T03 | Replaced by the types of `net/netip` |
 | `pallium/util.py` | `internal/sysutil`, `internal/network`, `internal/netaddr`, `internal/config` | T03, T04, T05 | Processes, address pools, parsing of addresses, `global.json` |
 | `pallium/virtuser.py` | `internal/sandbox` | T10 |  |
-| `pallium/xlib.py` | `internal/gui` | T11 |  |
-| `pallium/xpra.py` | `internal/gui` | T11 |  |
+| `pallium/xlib.py` | `internal/gui` | T11 | The protocol of X11 and the files with cookies, without C libraries |
+| `pallium/xpra.py` | `internal/gui` | T11 | The nested X11 server starts together with the session |
 | `tests/provision.py` | `test/services`, `test/vm` | T02, T12 | Removed. Local servers replace those at DigitalOcean, and the virtual machines of the harness replace the Vagrant boxes |
 | `tests/templates/` | `test/services` | T12 | Removed. The configurations of the servers are part of the code that starts them |
 | `dist/` | – | T14 | Replaced by a static Go build |
 | `setup.py` | – | T14 | Replaced by `go install` and `install.sh` |
 | `examples/tor.py` | `pkg/pallium` | T15 | Becomes a Go example |
 
-`extra/` is not listed, because its files are kept. Rows above cover them.
+`extra/` is not listed, because its files are kept, except for `firefox_wrapper.py`, which is a Go program now. Rows above
+cover them.
 
 ## Findings
 
@@ -717,7 +721,7 @@ Python tests that need namespaces have not been run.
 | F32 | The DNS proxy for `tcp://` servers exits when a server refuses a connection. After that, no DNS query in the session is answered. | run | Answer with an error and keep running. |
 | F33 | According to `doc/overview.md`, the `user` property of the Tor hop is passed to Tor as `--User`. In fact, pallium itself switches to that user, only when it runs as root, and `nobody` is the default. | code | Keep the behavior and correct the documentation. |
 | F34 | `audio: true` only mounts the PulseAudio directory of the calling user. The Unix socket proxy described in the README exists in `pallium/audio.py`, but nothing calls it. | code | Implement the documented proxy. |
-| F35 | `pallium/graphics.py`, which gives another user access to the X server, is never called. | code | Decide together with the next finding. |
+| F35 | `pallium/graphics.py`, which gives another user access to the X server, is never called. | code | With `gui: "expose"`, pallium gives access to the user whom the property `user` selects. |
 | F36 | The README mentions real user isolation with root privileges, but no property selects a user: `Profile.user` is always `None`. | code | Implement it, or remove it from the documentation. |
 | F37 | Blacklisting a regular file fails with an `AttributeError`. Directories work. | run | Support files. |
 | F38 | The skeleton directory is not copied for the temporary user `$tmp`. | code | Copy it. |
@@ -752,3 +756,5 @@ Python tests that need namespaces have not been run.
 | F67 | A program on the host can use the bridge only for destinations for which the main routing table has a route. IPv6 through the bridge therefore requires an IPv6 connection. | code | Add a routing rule for destinations without a route. |
 | F68 | The first connection through a new link can hang for several seconds. pallium leaves the choice of the hardware addresses to the kernel, and on systems with systemd, udev replaces them a moment later. The other end of the link may still use the old one. | code | Choose the addresses when the interfaces are created. |
 | F69 | Programs of the host cannot use the bridge if the reverse path filter is in its strict mode, for example on RHEL 9. According to the main routing table, the answers arrive on the wrong interface, so the kernel drops them. | code | Use the loose mode for the bridge. Mark the answers as well, because udev can restore the strict mode. |
+| F70 | A session has the host name `pallium`, but the entries in an `.Xauthority` file usually belong to the name of the host. If an X11 server requires a cookie, programs without `gui` therefore cannot use it, although the documentation says that the socket is available. On many desktops, this does not matter, because the server accepts all programs of the user. | code | Make the entries available for the name of the session as well. |
+| F71 | `firefox_wrapper.py` replaces the policies that an installation of Firefox already has, covers `/tmp`, and returns 0 even if the command failed. | code | Add the settings to the existing policies, change nothing else, and return the exit status. |

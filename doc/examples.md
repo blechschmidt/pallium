@@ -51,7 +51,8 @@ network interface of the application namespace.
 ## Unprivileged Zoom sandbox
 The following is an example for running Zoom in a pallium sandbox. In this case, pallium makes use of
 [Xpra](https://xpra.org/) to create a new isolated X11 session for security reasons.
-We also start a proxy for pulseaudio and whitelist some paths which Zooms relies on.
+We also start a proxy for PulseAudio and whitelist some paths which Zoom relies on.
+See [GUI Commands and Audio](/README.md#gui-commands-and-audio) for what the program can still access.
 ```json
 {
   "sandbox": {
@@ -116,7 +117,8 @@ The following profile starts [transmission-gtk](https://transmissionbt.com/) and
 ```
 In this case, we do not need to specify the `gui` property inside a `sandbox` object because we do not use additional
 isolation features. The X11 socket of the host as well as all other files are therefore generally available inside the
-application namespace.
+application namespace. If the X11 server requires a cookie from your `.Xauthority` file, this also works, although the
+session has another host name.
 
 ## Running a virtual machine behind Tor
 Due to a network bridge being created in the default network namespace, this profile requires superuser privileges.

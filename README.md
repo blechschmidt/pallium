@@ -84,7 +84,7 @@ The following additional software is required depending on the hop chain and nee
 | HTTP                    | none (or [tun2socks](https://github.com/xjasonlyu/tun2socks))                                                                              |
 | PPP                     | pppd                                                                                                                                       |
 | OpenConnect (script)    | openconnect                                                                                                                                |
-| GUI isolation           | [Xpra](https://xpra.org/)                                                                                                                  |
+| GUI isolation           | [Xpra](https://xpra.org/), see [Windows](#windows)                                                                                         |
 | Unprivileged sandboxing | none (or [slirpnetstack](https://github.com/tun2proxy/slirpnetstack) or [slirp4netns](https://github.com/rootless-containers/slirp4netns)) |
 | Kernel isolation        | runsc, with the directory gvisor-bin (see [gVisor](/doc/overview.md#gvisor))                                                               |
 
@@ -340,14 +340,58 @@ connection establishment is logged on the left side.
 
 ## GUI Commands and Audio
 
-When using GUI programs with pallium as another user on a standard Linux desktop, problems with X server permissions and
-access to the pulseaudio daemon may arise. When specifying `gui: true` and `audio: true` inside the `sandbox` object
-in the configuration file, pallium will attempt to overcome these problems. By default, pallium uses
-[Xpra](https://xpra.org/) to create a nested X11 server. This provides more isolation compared to just exposing the X11
-socket inside the  container.
-To relay audio, a Unix socket proxy to the pulseaudio daemon of the calling user is established.
+Without a [sandbox](/doc/overview.md#sandbox), programs in a session can use your screen and your speakers like all other
+programs that you start. In a sandbox, they usually have no access, for example because they run as another user or do
+not see the files of the host. Two properties of the object `sandbox` give it back to them:
 
-These features are currently considered experimental.
+```json
+{
+  "sandbox": {
+    "virtuser": "browser",
+    "gui": true,
+    "audio": true
+  },
+  "run": {
+    "command": "firefox"
+  }
+}
+```
+
+If you start pallium with `sudo`, it uses the screen and the sound server of the user who has called `sudo`.
+
+### Windows
+
+With `"gui": true`, the programs get an X11 server of their own, which [Xpra](https://xpra.org/) provides. Their windows
+appear on your screen among all others, with `(pallium)` in the title. The programs see neither your other windows nor
+what you type into them. Xpra has to be installed (version 3 or later), and `DISPLAY` must contain the address of an
+X11 server. In a Wayland session, this is usually Xwayland. The server can also be on another computer, for example with
+`ssh -X`. In this case, you need the property even without a sandbox, because the session has a network of its own.
+
+Some things are still shared:
+
+- **The clipboard.** Programs in the session can read what you have copied elsewhere, and the other way round. To prevent
+  this, add the line `clipboard = no` to `~/.config/xpra/xpra.conf`. pallium takes this configuration of Xpra into account,
+  except for options that would weaken the isolation or start further programs.
+- **The screen itself.** A window can look like that of another program, or cover the whole screen without a title.
+
+With `"gui": "expose"`, the programs use your X11 server directly. This does not need Xpra, starts faster and permits
+hardware acceleration, but there is no isolation: the programs can record everything on your screen and everything that
+you type, and they can control your other windows. Only use it for programs that you trust.
+
+### Sound
+
+With `"audio": true`, the programs can use your PulseAudio daemon. PipeWire also works if its service for PulseAudio is
+running, which is usual. pallium passes on only what is necessary for sound. For example, the programs cannot load
+modules into the daemon. However, they can do everything that concerns sound:
+
+- They can record, both with your microphone and what other programs play.
+- They can change the volume and other settings of your devices, and see which programs use sound.
+
+If the daemon is not at the usual place, set the environment variable `PULSE_SERVER` before you start pallium. This can
+also be the address of a daemon on another computer.
+
+A session does not start if a program or server is missing that it needs for one of these properties. The error message
+says what it is.
 
 
 ## Security

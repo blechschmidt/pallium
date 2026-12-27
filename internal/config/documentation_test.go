@@ -153,6 +153,11 @@ func TestDocumentedProfiles(t *testing.T) {
 			}
 			c.Run.Command = []string{"/bin/sh", "-c", "firefox"}
 		},
+		"README.md: GUI Commands and Audio": func(c *Config) {
+			c.Sandbox.GUI, c.Sandbox.Audio = GUIXpra, true
+			c.Sandbox.VirtualUser = &VirtualUser{Name: "browser", Skeleton: "/etc/skel"}
+			c.Run.Command = []string{"/bin/sh", "-c", "firefox"}
+		},
 		"doc/examples.md: Virtual users": func(c *Config) {
 			c.Sandbox.Paths = &Paths{Mode: PathModeAppend, Bind: []BindMount{{"/mnt", "/home/you/Downloads"}}}
 			c.Sandbox.VirtualUser = &VirtualUser{Name: "johndoe", Skeleton: "/etc/skel"}

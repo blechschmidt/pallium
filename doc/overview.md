@@ -365,8 +365,8 @@ object `sandbox` changes this:
 | unpriv_user_ns | If set to `false`, the programs cannot create [user namespaces](#user-namespaces). |
 | workdir | The directory in which programs start. (Default: the home directory of the virtual or real user in the sandbox. If there is no such user, the current directory.) |
 | hostname | The name of the computer inside the session. (Default: `pallium`) |
-| gui | Access to the screen, see [GUI Commands and Audio](/README.md#gui-commands-and-audio). |
-| audio | Access to the sound server, see [GUI Commands and Audio](/README.md#gui-commands-and-audio). |
+| gui | Access to the screen, see [GUI Commands and Audio](/README.md#gui-commands-and-audio). With `true` or `"xpra"`, the programs get an X11 server of their own. With `"expose"`, they use yours. (Default: `false`) |
+| audio | If set to `true`, the programs can use your PulseAudio daemon, see [GUI Commands and Audio](/README.md#gui-commands-and-audio). |
 
 A session with one of the properties `virtuser`, `paths`, `user`, `gvisor` or `unpriv_user_ns` is a sandbox. In a
 sandbox, no program can gain privileges. For example, `sudo` and `su` do not work there, not even in a shell that

@@ -2,9 +2,9 @@
 
 This document describes the processes, namespaces, mounts and network links of the Go version of pallium: who creates
 them, who may use them, and who removes them. Read it before you change `internal/session`, `internal/netns`,
-`internal/sandbox`, `internal/network`, `internal/tunnel`, `internal/netstack`, `internal/slirp`, `internal/forward`,
-`internal/transfer`, `internal/supervisor`, `internal/terminal` or `internal/sysutil`, or if you want to run something in
-the namespaces of a session.
+`internal/sandbox`, `internal/gui`, `internal/audio`, `internal/network`, `internal/tunnel`, `internal/netstack`,
+`internal/slirp`, `internal/forward`, `internal/transfer`, `internal/supervisor`, `internal/terminal` or
+`internal/sysutil`, or if you want to run something in the namespaces of a session.
 
 - [Processes](#processes)
 - [Why pallium starts itself again](#why-pallium-starts-itself-again)
@@ -27,6 +27,7 @@ the namespaces of a session.
 - [Mounts](#mounts)
 - [Sandbox](#sandbox)
 - [gVisor](#gvisor)
+- [Windows and sound](#windows-and-sound)
 - [Terminal and signals](#terminal-and-signals)
 - [Cleanup](#cleanup)
 - [Trust boundaries](#trust-boundaries)
@@ -54,6 +55,7 @@ pallium run …                    front end      identity and terminal of the u
 | Network stack | those of the supervisor. For a proxy, the network namespace of the hop | [Connects the first hop with the host](#network-stack-in-user-space) if the kernel cannot do so, or [a hop with its proxy](#tunnels) |
 | Init process | a set of its own: network, mount, PID, IPC and UTS. Without root privileges, also user | Sets up the mounts, starts programs, collects ended processes. Its end is the end of its namespaces |
 | Program | those of its init process. Without root privileges, usually one more user namespace | |
+| Xpra | a set of its own for its server, those of the host for its client | Provides [an X server for the session](#nested-x-server), only with the property `gui` |
 
 A set of namespaces belongs to a hop, or to the programs of the user. The supervisor does everything between two sets,
 such as connecting them with a pair of virtual network interfaces.
@@ -131,14 +133,15 @@ The supervisor builds a session in this order. If a step fails, it removes every
 created.
 
 1. It creates the [directory of the session](#files-of-a-session) and the socket `control`.
-2. For each hop of the chain, it creates a set of namespaces and connects it with the previous one. The first one is
+2. If the profile requires it, it starts the [X server and the proxy for sound](#windows-and-sound).
+3. For each hop of the chain, it creates a set of namespaces and connects it with the previous one. The first one is
    connected with the host: with root privileges [by the kernel](#network-of-the-host), and otherwise by a [network
    stack in user space](#network-stack-in-user-space). After that, it starts the [tunnel](#tunnels) of the hop, which
    can already use the previous ones.
-3. As soon as the last set exists, it opens the [forwarded ports](#port-forwarding), and connects the set with the host
+4. As soon as the last set exists, it opens the [forwarded ports](#port-forwarding), and connects the set with the host
    in the opposite direction if the profile contains a [bridge](#bridge).
-4. With the property `gvisor`, it starts [gVisor](#gvisor) in the last set.
-5. It writes the file `state` and answers `ready`. From then on, other processes can use the session.
+5. With the property `gvisor`, it starts [gVisor](#gvisor) in the last set.
+6. It writes the file `state` and answers `ready`. From then on, other processes can use the session.
 
 The programs of the user run in the last set. If they shared it with a hop, they could interfere with it, for example
 with its routes. That is why the session adds a hop of the type `dummy` to the chain, which does nothing. This is not
@@ -170,6 +173,7 @@ owner can write to it.
       ├─ pid                          process ID of the supervisor
       ├─ control                      socket of the supervisor
       ├─ state                        process IDs and namespaces of all hops, as JSON
+      ├─ gui/, audio/                 see "Windows and sound"
       └─ netns/etc/<index>/           changes to /etc in the set with this index
 ```
 
@@ -181,7 +185,8 @@ owner can write to it.
 - **State:** The file `state` exists as soon as the session is ready. Nobody ever sees it incomplete, because it is
   written with another name first. Scripts can use it, too. For example, `jq '.chain[-1].netns.pid' state` prints the
   process ID of the init process in the last set. It also contains the user as whom the programs of the user run
-  (`account`), so that `exec` and `shell` do the same as `run`, even if the profile has changed in the meantime.
+  (`account`) and their access to the desktop (`desktop`), so that `exec` and `shell` do the same as `run`, even if the
+  profile has changed in the meantime.
 - **Changes to `/etc`:** Other users of the host have access to the directory of a session with root privileges, because
   programs in the session can belong to them. Every file in it therefore has a mode (`netns.File`). If a program of a hop
   needs a changed copy of its configuration file, only root can read it, since such files can contain passwords and keys.
@@ -882,7 +887,8 @@ The overlay is the reason that every set has its own `/etc/resolv.conf`. A bind 
 enough: it disappears when a program on the host replaces the file, as NetworkManager does. On many systems, the file is
 a symbolic link to a file outside of `/etc`. pallium always replaces the file instead of writing to it, because with
 root privileges, it would otherwise change the file of the host. Without root privileges, the changed files belong to
-the user, so programs can change them as well. This affects only their own set.
+the user, so programs can change them as well. This affects only their own set. `netns.Overlay` does the same for another
+directory, such as that of Firefox in `extra/tor-browser/firefox_wrapper`.
 
 A profile can make single files of `/etc` available in a sandbox, or mount something on them. After that, a new file in
 the overlay would not appear in the sandbox. `etc` in `internal/netns` therefore remembers the paths of all mounts, and
@@ -1094,6 +1100,8 @@ program.
 - `runsc` does not get the option `--net-raw`. Only root could use raw sockets anyway, and gVisor would need access to
   further parts of the kernel of the host, such as packet sockets.
 - Programs can connect to the Unix sockets of the host that the profile makes available (`--host-uds`), as without gVisor.
+  However, they cannot send their identity or open files there. If a server needs this, a process of pallium on gVisor
+  provides another socket and passes on the data (`Namespace.ServeOnGuest`).
 - The programs see changes to files immediately (`--file-access=shared`), and change the files themselves instead of a
   copy in memory (`--overlay2=none`). Otherwise, `pallium cp` and two sessions of the same virtual user would not work.
 - A separate process of gVisor accesses the files (`--directfs=false`). By default, the kernel of gVisor would do this
@@ -1109,6 +1117,151 @@ no second implementation of the start of a program, and no C compiler is necessa
 
 pallium starts the released program `runsc` instead of containing gVisor as a Go library. gVisor often has new releases,
 some of which fix vulnerabilities, and users should not have to wait for a new release of pallium.
+
+## Windows and sound
+
+The properties `gui` and `audio` give programs access to the screen and the speakers of the user. This is the user on
+whose behalf pallium runs (`sandbox.OwnerOf`), so after `sudo`, it is not root. Their servers are reached by a thread with
+their identity (`Account.Act`).
+
+`internal/session/desktop.go` connects `internal/gui` and `internal/audio` with the session. Both provide mounts for the
+last set, and determine environment variables for its programs:
+
+| Variable | Value |
+|---|---|
+| `DISPLAY`, `XAUTHORITY` | The X server of the session, and the file with the cookie for it |
+| `WAYLAND_DISPLAY` and others that make programs use Wayland | Removed if the X server is a nested one |
+| `PULSE_SERVER` | The socket for sound |
+| `PULSE_COOKIE`, `PULSE_RUNTIME_PATH` | Removed, because they describe the daemon of the user |
+| `XDG_RUNTIME_DIR` | A new directory for sockets if the sandbox has files of its own |
+
+### Access to an X server
+
+A program needs two things: the socket of the server in `/tmp/.X11-unix`, and usually also a cookie, a secret that it
+finds in the file `$XAUTHORITY` or `~/.Xauthority`. `internal/gui` knows the format of this file and the few messages of
+the X11 protocol that pallium needs. For this, no C library is necessary.
+
+- **Name of the computer:** An entry in the file usually applies only to the name of the host. A session has another one.
+  Its programs therefore get a file with a single entry for all names.
+- **Check:** pallium connects to the display of the user itself before it starts anything. If this fails, the session does
+  not start.
+- **Permanent connection:** The first connection remains open until the end of the session. An X server resets itself, or
+  ends, when its last client disconnects. If the programs of the session were the only clients, the next one could fail
+  at this moment. If the server is just resetting itself after another session, the check waits for it (`duringReset`).
+- **Directory for the sockets:** If the programs see the files of the host, there has to be a directory `/tmp/.X11-unix`
+  for the mounts, but it is missing on a computer without an X server. Then, pallium creates it. Every session has a lock
+  on the directory, so that only the last one removes it (`keepDirectory`). The kernel would otherwise remove the mounts
+  in the other sessions, too.
+
+Without the property `gui`, programs that see the files of the host can use the server as usual. Only the name of the
+computer is a problem in this case. That is why a copy of the authority file covers the original one in the last set. It
+contains the entries for the host a second time, with the name of the session (`Display.keepCookies`). If this is not
+possible, the session starts nevertheless. When the host replaces the file, the kernel removes the mount.
+
+Mounts that cover a file of the user do not follow symbolic links (`Display.cover`). After `sudo`, the user could
+otherwise determine which file of root they replace.
+
+### Nested X server
+
+With `"gui": true`, the programs of a session have an X server of their own. [Xpra](https://xpra.org/) provides it and
+shows the windows on the display of the user:
+
+```
+supervisor
+├─ pallium internal init        PID 1 in the namespaces of the server of Xpra
+│  └─ xpra start …              server of Xpra
+│     └─ Xvfb …                 X server for the programs
+├─ xpra attach …                client of Xpra, on the host
+└─ pallium internal init        PID 1 in the last set of the session
+   └─ firefox …                 program
+```
+
+- **Isolation:** Programs can attack the server by what they send to it. It therefore runs in a sandbox like that of a
+  temporary virtual user. It has no network and no access to the files of the user. Only the client runs on the host,
+  because it needs the display. If the display belongs to root, the server runs with an ID that nobody else has. The
+  sandbox contains the directory in which Xpra is installed. If other files could be there, for example because it is the
+  home directory, this is an error (`installation`).
+- **Order:** The server starts before the hops, because both take their time. The supervisor waits for it before it
+  creates the last set, since a mount for the socket requires that it exists. The programs only start when the client
+  shows windows. Otherwise, a short message could have disappeared before the user sees it.
+- **Number:** The server has the same number as the display of the user. A program that ignores `DISPLAY` finds the nested
+  server there, and not the one of the user.
+- **Content of windows:** Server and client share the file `pixels`, which is in memory, because this is much faster than
+  the socket. They use the socket if they belong to different users, or if there is not enough space.
+- **Wayland:** Many programs prefer Wayland to X11. If the programs see the files of the host, an empty file covers the
+  sockets of the compositor, and the variables that lead to it are missing.
+- **Unexpected end:** If one part of Xpra ends before the session, the user gets a message. The programs continue.
+
+The directory `gui` of the session contains the following. Of this, the server only sees `server`, `sockets/x` and
+`pixels`:
+
+```
+gui/
+├─ server/        directory of the server: configuration, cookie, and the socket for the client
+├─ client/        directory of the client: configuration, and the cookie for the display of the user
+├─ sockets/x/     the /tmp/.X11-unix of the X server
+├─ x11            second link to the socket of the X server
+├─ etc/           changes to /etc in the namespaces of the server
+├─ authority      cookie for the programs
+├─ empty          covers the sockets of Wayland
+└─ pixels         content of the windows
+```
+
+After `sudo`, `server` and `client` belong to the user, who could replace the files in them by links to others. pallium
+therefore hands the directories over when it does not need them any more. For the same reason, the mount for the programs
+does not use the socket in `sockets/x`, where the X server can change everything, but the second link (`pin`).
+
+**Configuration.** Xpra has several hundred options, and can do much more than showing windows. The configuration of the
+system and of the user apply, for example those for the clipboard. The options of pallium replace theirs
+(`commonOptions`). They switch off everything that ends the session, starts further programs, uses the network, plays
+sound, or gives programs access to the host: opening files and links there, transferring files, printing, the camera and
+D-Bus. A new version of Xpra can add options that belong in this list.
+
+Both parts of Xpra read the configuration of the system and one file of pallium, which contains the options of the user
+as well. With several files, the version of Xpra would determine which of them comes last.
+
+There is no option for some features that do not work in every version of Xpra. Environment variables switch them off
+(`xpraVariables`). Without them, some windows would not appear, or would not have a title.
+
+### Direct access
+
+With `"gui": "expose"`, the programs use the server of the user. The directory `/tmp/.X11-unix` of the last set contains
+only its socket. This requires a server with a socket in the file system: other computers, and sockets that have only a
+name, belong to the network of the host.
+
+If the programs run as another user, pallium first tries whether this user has access with the cookie. If not, it adds
+the user to the access list of the server, and removes them at the end of the session. On gVisor, it is gVisor itself
+that connects to the server, so its user counts.
+
+### Sound
+
+```
+program ── socket ── supervisor ── PulseAudio daemon of the user
+```
+
+The supervisor contains a proxy for the protocol of PulseAudio. For each connection of a program, it opens one to the
+daemon.
+
+- **Commands:** The proxy only passes on commands that concern sound (`permittedCommands`), and answers the others with an
+  error. Otherwise, a program could load a module into the daemon, which has access to files and to the network.
+- **Properties:** Programs describe themselves and their sound with properties, such as a title. The proxy only passes on
+  those that are nothing more than a description (`permittedProperties`). Others are instructions: PulseAudio loads the
+  filter that a program wants, and PipeWire can configure the whole stream in this way.
+- **Identity:** The daemon recognizes its user by the identity that the kernel confirms for the other end of the
+  connection, or by a cookie. The proxy sends those of the user. In this way, every user can run the programs, and they
+  never get the cookie.
+- **Shared memory:** Usually, programs share memory with the daemon. The proxy tells the daemon that this is not possible,
+  so all data uses the socket.
+- **Place:** Programs find the socket through `PULSE_SERVER`. Some of them ignore the variable. If the programs see the
+  files of the host, the socket therefore also covers that of the daemon.
+- **Number:** A daemon accepts 64 connections. The proxy opens at most 32 of them, so that the user can still hear
+  something else.
+- **Restart:** If the daemon starts again, programs can use it as soon as they connect again.
+- **gVisor:** The clients of PulseAudio send their identity as well, which is not possible with sockets of the host, see
+  [gVisor](#gvisor). They use the socket of a process on gVisor, which passes the data on to that of the proxy.
+
+PipeWire provides the same protocol. pallium does not support its own one, because programs that can only use this one
+are rare.
 
 ## Terminal and signals
 
@@ -1279,6 +1432,15 @@ In a [sandbox](#sandbox), the following applies in addition:
   passes on the data, unless the user redirects a part of the input or output, see [Terminal and
   signals](#terminal-and-signals).
 
+The properties [`gui` and `audio`](#windows-and-sound) make a sandbox permeable to a certain extent:
+
+- The programs can take over the nested X server and the server of Xpra, but these have access to nothing else. The client
+  of Xpra on the host processes what the server sends. A vulnerability there would lead out of the sandbox. This is the
+  main reason for switching off everything in Xpra that is not necessary.
+- With `"gui": "expose"`, there is no isolation from the desktop at all. The programs can type into the terminal of the
+  user, for example.
+- With `audio`, programs can record.
+
 With [gVisor](#gvisor), programs have no contact with the kernel of the host, and do not see any of its processes, not
 even the init process of the set. Root on gVisor has no power over them either. However, gVisor accesses the files of the
 sandbox on behalf of the programs. Programs that run as root can therefore change them, also with root privileges on the
@@ -1310,8 +1472,8 @@ There are only four reasons to start another program:
 - A profile asks for `slirpnetstack` or `slirp4netns` with the property `slirp_backend`, or for `tun2socks` with
   `tun2socks_path`.
 - A profile asks for [gVisor](#gvisor), whose program is `runsc`.
-- It is an application that no Go library can replace, such as OpenVPN. There are Go libraries for SSH, but they know
-  neither the configuration of the user, for example for jump hosts, nor all types of keys, nor the options in
+- It is an application that no Go library can replace, such as OpenVPN or Xpra. There are Go libraries for SSH, but they
+  know neither the configuration of the user, for example for jump hosts, nor all types of keys, nor the options in
   `ssh_args`. The Tor Project offers implementations in C and Rust, but not in Go.
 
 `sysutil.LookupTool` finds such a program, and `pallium debug` shows whether it is installed. It looks at the following
@@ -1350,6 +1512,8 @@ start any.
 | `internal/netns` | Sets of namespaces, the init process, mounts, starting programs and joining sessions |
 | `internal/sandbox` | Restrictions of the file system, virtual users, and the identity and environment of programs |
 | `internal/gvisor` | What pallium knows about `runsc`: where it is, its arguments and its configuration. `internal/netns` starts it |
+| `internal/gui` | Access to X servers, and the nested one of Xpra |
+| `internal/audio` | The proxy for the PulseAudio daemon of the user |
 | `internal/network` | Links between namespaces, addresses, routes, forwarding, the bridge, TUN and TAP devices, the state of the host, and waiting until data has been delivered |
 | `internal/netstack` | The network stack in user space. This is the only package that contains a part of gVisor |
 | `internal/tunnel` | The tunnels of the hops: their network interfaces and the programs at their other end |
@@ -1363,13 +1527,16 @@ start any.
 | `internal/dhcp` | Configuration of the machines at a bridge: DHCP and router advertisements |
 | `internal/terminal` | Pseudoterminals, raw mode, copying between two terminals, and asking the user a question |
 | `internal/dns` | Reading and writing `resolv.conf`, and passing DNS queries on, also over TCP |
+| `extra/tor-browser/firefox_wrapper` | A separate program that starts Firefox with further settings |
 
 ## Rules for new code
 
 - Do not call `unshare` or `setns` directly. Use `netns.Create` and `Namespace.Do`.
+- Use the files and sockets of the calling user only in `Account.Act`. Otherwise, root would follow a link that this user
+  has created. If root creates a directory for another user, it has to belong to root until everything in it is complete.
 - Do not open a path in a sandbox with the functions of the package `os`. Use `internal/transfer`, or `openat2` with
   `RESOLVE_IN_ROOT`.
-- A property of a profile that has no effect must be an error. Remove it from `checkSupport` only when it works.
+- A property of a profile that has no effect must be an error, see `checkSupport`.
 - Do not use `netlink.NewHandleAt`, or functions of other libraries that switch to a namespace and back. They ignore
   that the way back can fail, and the scheduler would use the thread for something else. Create the handle in
   `Namespace.Do`.
