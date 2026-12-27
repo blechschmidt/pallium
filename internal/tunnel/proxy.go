@@ -66,7 +66,7 @@ func (c Config) startProxy(
 		return nil, err
 	}
 	var relay interface {
-		background
+		sysutil.Background
 		PID() int
 	}
 	if program != "" {

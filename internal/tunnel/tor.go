@@ -147,19 +147,19 @@ func (c Config) startTor(ctx context.Context, hop *hops.Tor, pool *network.Pool,
 }
 
 // awaitCircuit waits until Tor can connect to servers. If this takes too long, Tor starts again with other relays.
-func (c Config) awaitCircuit(ctx context.Context, program background, control *torControl, hop *hops.Tor) error {
+func (c Config) awaitCircuit(ctx context.Context, program sysutil.Background, control *torControl, hop *hops.Tor) error {
 	ctx, cancel := context.WithTimeoutCause(ctx, hop.Timeout, errTorTimeout)
 	defer cancel()
 	defer context.AfterFunc(ctx, control.interrupt)()
 	attempt := time.Now()
-	return awaitReady(ctx, program, torInterval, func() (bool, error) {
+	return sysutil.AwaitReady(ctx, program, torInterval, func() (bool, error) {
 		ready, err := control.hasCircuit()
 		if !ready && err == nil && time.Since(attempt) > hop.CircuitBuildTimeout {
 			slog.Debug("Tor starts again, because it could not connect to its network in time", "hop", c.Index)
 			attempt, err = time.Now(), control.reset()
 		}
 		if ctx.Err() != nil || errors.Is(err, errControlEnded) {
-			return false, nil // awaitReady finds out the reason.
+			return false, nil // AwaitReady finds out the reason.
 		}
 		return ready, err
 	})

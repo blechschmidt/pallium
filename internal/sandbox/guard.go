@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
 // maxGuarded limits how many files a guard keeps open. The current process needs further ones.
@@ -36,7 +38,7 @@ func newGuard(paths []string) *guard {
 		if err != nil {
 			continue
 		}
-		place, err := os.Readlink(descriptorPath(file))
+		place, err := os.Readlink(sysutil.DescriptorPath(file))
 		if err != nil {
 			file.Close()
 			continue
@@ -45,8 +47,6 @@ func newGuard(paths []string) *guard {
 	}
 	return g
 }
-
-func descriptorPath(file *os.File) string { return fmt.Sprintf("/proc/self/fd/%d", file.Fd()) }
 
 // close closes the files and returns a warning for each one that has got another name. If a file has been deleted or replaced,
 // there is none, because nothing remains that could become accessible.
@@ -65,7 +65,7 @@ func (g *guard) close() []string {
 
 // newPlace returns the current path of the file if it is another one than at the beginning.
 func (f guardedFile) newPlace() string {
-	place, err := os.Readlink(descriptorPath(f.File))
+	place, err := os.Readlink(sysutil.DescriptorPath(f.File))
 	if err != nil || place == f.place {
 		return ""
 	}

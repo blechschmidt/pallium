@@ -41,7 +41,7 @@ type scriptInterface struct {
 	output *sysutil.Output
 }
 
-// Wait implements [background].
+// Wait implements [sysutil.Background].
 func (s scriptInterface) Wait() error { return s.output.Describe(s.Removal.Wait().Error()) }
 
 // startScript runs a program that sets up a network interface. The program ends, but it can leave others in the background.
@@ -110,7 +110,7 @@ func scriptEnvironment(env []string, hop *hops.Script) []string {
 	for _, name := range slices.Sorted(maps.Keys(hop.Variables)) {
 		variables = append(variables, scriptPrefix+strings.ToUpper(name)+"="+hop.Variables[name])
 	}
-	return setVariables(env, variables...)
+	return sysutil.SetVariables(env, variables...)
 }
 
 // awaitScript waits until the script has ended, and returns an error if it has failed.

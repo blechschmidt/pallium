@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
 // relaySize is the number of bytes that a relay passes on at once.
@@ -149,7 +151,7 @@ func reopen(file *os.File) (*os.File, error) {
 		return nil, err
 	}
 	// O_NONBLOCK keeps the system call from waiting for the other end of a named pipe. The program must not inherit it.
-	fd, err := unix.Open(descriptorPath(file), flags&unix.O_ACCMODE|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open(sysutil.DescriptorPath(file), flags&unix.O_ACCMODE|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}

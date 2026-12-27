@@ -52,7 +52,7 @@ func createIn(directory *os.File, create func(parent int) error) (*os.File, erro
 	if !isForbidden(err) {
 		return directory, err
 	}
-	if path, pathErr := os.Readlink(descriptorPath(directory)); pathErr != nil || path == "/" {
+	if path, pathErr := os.Readlink(sysutil.DescriptorPath(directory)); pathErr != nil || path == "/" {
 		return directory, err
 	}
 	// Programs do not lose anything if a new directory takes the place of one in which nothing can be created, because they do not

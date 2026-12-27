@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/netip"
 	"os"
-	"time"
 
 	"github.com/blechschmidt/pallium/internal/hops"
 	"github.com/blechschmidt/pallium/internal/netns"
@@ -155,36 +154,6 @@ func (c Config) warnAboutLoopback(address netip.Addr) {
 	}
 }
 
-// background is something that must not end before the session.
-type background interface {
-	Done() <-chan struct{}
-	// Wait returns the reason for the end.
-	Wait() error
-}
-
-// awaitReady waits until the function returns true, which it calls at regular intervals. The program must not end before.
-func awaitReady(ctx context.Context, program background, interval time.Duration, isReady func() (bool, error)) error {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		ready, err := isReady()
-		select {
-		case <-program.Done(): // This can also be the reason for an error of the function.
-			return program.Wait()
-		default:
-		}
-		if ready || err != nil {
-			return err
-		}
-		select {
-		case <-program.Done():
-		case <-ctx.Done():
-			return context.Cause(ctx)
-		case <-ticker.C:
-		}
-	}
-}
-
 // output returns the writer for the output of programs. It is nil if the user does not want to see it.
 func (c Config) output() io.Writer {
 	if c.Quiet {
@@ -194,7 +163,7 @@ func (c Config) output() io.Writer {
 }
 
 // watch tells the user if something ends before the cleanup. It calls the function before that, unless it is nil.
-func (c Config) watch(b background, cleanup *sysutil.Cleanup, ended func() error) {
+func (c Config) watch(b sysutil.Background, cleanup *sysutil.Cleanup, ended func() error) {
 	ending := make(chan struct{})
 	cleanup.Add(func() error {
 		close(ending)

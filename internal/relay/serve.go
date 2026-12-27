@@ -41,6 +41,39 @@ func Pause(ctx context.Context) {
 	}
 }
 
+// Accept calls a function for each connection until the context is cancelled and the listener has been closed. After that, none of
+// these calls is left. If there are as many as the limit says, further connections have to wait. A call no longer counts as soon as
+// it calls its second argument. The last but one function gets to know about errors.
+func Accept[Conn any](
+	ctx context.Context, accept func() (Conn, error), limit int, report func(error), serve func(conn Conn, release func()),
+) {
+	var connections sync.WaitGroup
+	defer connections.Wait()
+	active := make(chan struct{}, limit)
+	for {
+		select {
+		case active <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		conn, err := accept()
+		if err == nil {
+			connections.Go(func() {
+				release := sync.OnceFunc(func() { <-active })
+				defer release()
+				serve(conn, release)
+			})
+			continue
+		}
+		<-active
+		if ctx.Err() != nil {
+			return
+		}
+		report(err)
+		Pause(ctx)
+	}
+}
+
 // Proxy passes TCP connections on to a server.
 type Proxy struct {
 	Listener *net.TCPListener
@@ -59,8 +92,6 @@ type Proxy struct {
 // Serve accepts connections until the context is cancelled and the listener has been closed. After that, there are none
 // left.
 func (p Proxy) Serve(ctx context.Context) {
-	var connections sync.WaitGroup
-	defer connections.Wait()
 	limit := p.Limit
 	if limit == 0 {
 		limit = maxAttempts
@@ -68,33 +99,13 @@ func (p Proxy) Serve(ctx context.Context) {
 	if p.Answers == nil {
 		p.Answers = &Transfers{}
 	}
-	active := make(chan struct{}, limit)
-	for {
-		select {
-		case active <- struct{}{}:
-		case <-ctx.Done():
-			return
+	warn := func(err error) { p.Log.Warn("cannot accept a connection", "error", err) } // too many open files, for example
+	Accept(ctx, p.Listener.AcceptTCP, limit, warn, func(client *net.TCPConn, connected func()) {
+		if p.Limit > 0 {
+			connected = func() {}
 		}
-		client, err := p.Listener.AcceptTCP()
-		if err == nil {
-			connections.Go(func() {
-				release := sync.OnceFunc(func() { <-active })
-				defer release()
-				connected := release
-				if p.Limit > 0 {
-					connected = func() {}
-				}
-				p.serve(ctx, client, connected)
-			})
-			continue
-		}
-		<-active
-		if ctx.Err() != nil {
-			return
-		}
-		p.Log.Warn("cannot accept a connection", "error", err) // too many open files, for example
-		Pause(ctx)
-	}
+		p.serve(ctx, client, connected)
+	})
 }
 
 // serve connects a client with the server until the connection or the context ends. It calls the function when there is

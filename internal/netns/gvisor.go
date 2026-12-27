@@ -326,14 +326,7 @@ func (g *guestKernel) runRunsc(
 func (g *guestKernel) explain(program *runningProgram, output *sysutil.Output) error {
 	select {
 	case <-program.done:
-		var result error
-		switch status := program.status; {
-		case status.Signaled():
-			result = fmt.Errorf("signal: %v", status.Signal())
-		case status.ExitStatus() != 0:
-			result = fmt.Errorf("exit status %d", status.ExitStatus())
-		}
-		return output.Explain(gvisor.Program, result, "")
+		return output.Explain(gvisor.Program, sysutil.StatusError(syscall.WaitStatus(program.status)), "")
 	case <-time.After(killTime):
 		return output.Describe(gvisor.Program + " does not answer any more")
 	}

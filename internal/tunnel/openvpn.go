@@ -35,7 +35,7 @@ type openVPNClient struct {
 	control *openVPNControl
 }
 
-// Wait implements [background].
+// Wait implements [sysutil.Background].
 func (o openVPNClient) Wait() error {
 	err := o.hopProgram.Wait()
 	if problem := o.control.lastProblem(); problem != nil {
@@ -118,7 +118,7 @@ func (c Config) startOpenVPN(ctx context.Context, hop *hops.OpenVPN, cleanup *sy
 	var device network.End
 	var reach network.Reach
 	stopwatch := newStopwatch()
-	err = awaitReady(ctx, client, programInterval, func() (_ bool, err error) {
+	err = sysutil.AwaitReady(ctx, client, programInterval, func() (_ bool, err error) {
 		waited := stopwatch.read(control.asking.Load())
 		if environment, err = control.tunnel(); err != nil {
 			return false, err

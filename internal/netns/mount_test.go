@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
 func TestFormatOptions(t *testing.T) {
@@ -103,7 +105,7 @@ func TestCreateTarget(t *testing.T) {
 		defer file.Close()
 		if resolved, err := filepath.EvalSymlinks(path); err != nil {
 			t.Error(err)
-		} else if opened, err := os.Readlink(descriptorPath(file)); err != nil || opened != resolved {
+		} else if opened, err := os.Readlink(sysutil.DescriptorPath(file)); err != nil || opened != resolved {
 			t.Errorf("got the file %s (%v), want %s", opened, err, resolved)
 		}
 		return nil
@@ -178,7 +180,7 @@ func TestOpenTarget(t *testing.T) {
 	}
 	defer secret.Close()
 	for link, text := range map[string]string{
-		"descriptor": descriptorPath(secret), "indirect": "descriptor", "root": "/proc/self/root", "cwd": "/proc/thread-self/cwd",
+		"descriptor": sysutil.DescriptorPath(secret), "indirect": "descriptor", "root": "/proc/self/root", "cwd": "/proc/thread-self/cwd",
 		"loop1": "loop2", "loop2": "loop1", "missing": "nowhere",
 	} {
 		if err := os.Symlink(text, filepath.Join(directory, link)); err != nil {
@@ -213,7 +215,7 @@ func TestOpenTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	if path, err := os.Readlink(descriptorPath(file)); err != nil || path != namespaces {
+	if path, err := os.Readlink(sysutil.DescriptorPath(file)); err != nil || path != namespaces {
 		t.Errorf("got %s (%v), want %s", path, err, namespaces)
 	}
 }

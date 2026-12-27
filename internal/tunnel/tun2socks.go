@@ -122,7 +122,7 @@ func (c Config) startTun2socks(
 	}()
 	ctx, cancel := context.WithTimeoutCause(ctx, tun2socksTimeout, errors.New("tun2socks has not opened its network interface in time"))
 	defer cancel()
-	return program, awaitReady(ctx, program, tun2socksInterval, device.InUse)
+	return program, sysutil.AwaitReady(ctx, program, tun2socksInterval, device.InUse)
 }
 
 // credentials returns the username and the password in the form in which they are part of the URL of a proxy.

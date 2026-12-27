@@ -8,12 +8,12 @@ import (
 	"io/fs"
 	"net"
 	"os"
-	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/blechschmidt/pallium/internal/ipc"
+	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
 const (
@@ -75,7 +75,7 @@ type Socket struct {
 func Listen(path string, handler Handler) (*Socket, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Socket{path: path, handler: handler, cancel: cancel}
-	err := withShortPath(path, func(short string) (err error) {
+	err := sysutil.WithShortPath(path, func(short string) (err error) {
 		s.listener, err = net.ListenUnix("unix", &net.UnixAddr{Net: "unix", Name: short})
 		return err
 	})
@@ -229,7 +229,7 @@ func Stop(ctx context.Context, path string) error {
 // attached to the response.
 func requestSession(ctx context.Context, path string, request clientRequest) (*ipc.Conn, []*os.File, error) {
 	var socket net.Conn
-	err := withShortPath(path, func(short string) (err error) {
+	err := sysutil.WithShortPath(path, func(short string) (err error) {
 		socket, err = new(net.Dialer).DialContext(ctx, "unix", short)
 		return err
 	})
@@ -284,15 +284,4 @@ func exchange(ctx context.Context, conn *ipc.Conn, request clientRequest) ([]*os
 		return nil, err
 	}
 	return files, nil
-}
-
-// withShortPath calls a function with another path for the same file. The kernel limits the path of a socket to 107
-// bytes, but the directories of the sessions can have longer ones.
-func withShortPath(path string, f func(short string) error) error {
-	directory, err := openPath(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer directory.Close()
-	return f(filepath.Join(descriptorPath(directory), filepath.Base(path)))
 }

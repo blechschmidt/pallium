@@ -128,9 +128,9 @@ func (c Config) answerQuestions(ctx context.Context, a *account, output *sysutil
 			go q.serve(ctx, ipc.NewConn(socket))
 		}
 	}()
-	a.env = setVariables(a.env, "SSH_ASKPASS="+askpassPath, "SSH_ASKPASS_REQUIRE=force")
+	a.env = sysutil.SetVariables(a.env, "SSH_ASKPASS="+askpassPath, "SSH_ASKPASS_REQUIRE=force")
 	if os.Getenv("DISPLAY") == "" {
-		a.env = setVariables(a.env, "DISPLAY=:") // Before version 8.4, ssh requires the variable, but does not use its value.
+		a.env = sysutil.SetVariables(a.env, "DISPLAY=:") // Before version 8.4, ssh requires the variable, but does not use its value.
 	}
 	return q, nil
 }

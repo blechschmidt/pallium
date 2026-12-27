@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -58,12 +57,8 @@ func (c Config) startProgram(
 // Wait waits until the program has ended, and returns the reason. It never returns nil.
 func (p *hopProgram) Wait() error {
 	status, err := p.Process.Wait()
-	switch {
-	case err != nil:
-	case status.Signaled():
-		err = fmt.Errorf("signal: %v", status.Signal())
-	case status.ExitStatus() != 0:
-		err = fmt.Errorf("exit status %d", status.ExitStatus())
+	if err == nil {
+		err = sysutil.StatusError(status)
 	}
 	return p.output.Explain(p.name, err, p.advice)
 }
@@ -148,19 +143,8 @@ func accountOf(name string) (account, error) {
 	}
 	return account{
 		user: &netns.User{UID: numbers[0], GID: numbers[1], Groups: numbers[2:]},
-		env:  setVariables(os.Environ(), "HOME="+entry.HomeDir, "USER="+entry.Username, "LOGNAME="+entry.Username),
+		env:  sysutil.SetVariables(os.Environ(), "HOME="+entry.HomeDir, "USER="+entry.Username, "LOGNAME="+entry.Username),
 	}, nil
-}
-
-// setVariables returns an environment in which the given variables have replaced those with the same names.
-func setVariables(env []string, variables ...string) []string {
-	result := slices.Clone(env)
-	for _, variable := range variables {
-		name := variable[:strings.Index(variable, "=")+1]
-		result = slices.DeleteFunc(result, func(other string) bool { return strings.HasPrefix(other, name) })
-		result = append(result, variable)
-	}
-	return result
 }
 
 // privateDirectory returns an empty directory that only the given user can access. It exists only in memory, and only in the

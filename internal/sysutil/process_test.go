@@ -293,3 +293,14 @@ func TestParentKilled(t *testing.T) {
 	parent.Wait()
 	requireEnd(t, child)
 }
+
+func TestStatusError(t *testing.T) {
+	for script, want := range map[string]string{"exit 0": "<nil>", "exit 3": "exit status 3", "kill -9 $$": "signal: killed"} {
+		cmd := exec.Command("sh", "-c", script)
+		original := cmd.Run()
+		got := StatusError(cmd.ProcessState.Sys().(syscall.WaitStatus))
+		if fmt.Sprint(got) != want || fmt.Sprint(original) != want {
+			t.Errorf("%s: got the error %v, want %s like the standard library: %v", script, got, want, original)
+		}
+	}
+}

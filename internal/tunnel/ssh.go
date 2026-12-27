@@ -73,7 +73,7 @@ func (c Config) startSSH(ctx context.Context, hop *hops.SSH, pool *network.Pool,
 	cleanup.Add(program.Close)
 
 	stopwatch := newStopwatch()
-	err = awaitReady(ctx, program, programInterval, func() (bool, error) {
+	err = sysutil.AwaitReady(ctx, program, programInterval, func() (bool, error) {
 		waited := stopwatch.read(questions.isOpen())
 		ready, err := network.HasListener(c.Set, nft.TCP, sshProxy.Port())
 		if !ready && err == nil && waited > hop.Timeout {

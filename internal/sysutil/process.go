@@ -174,3 +174,16 @@ func (p *Process) Stop(grace time.Duration) error {
 func (p *Process) String() string {
 	return fmt.Sprintf("process %d (%s)", p.pid, p.cmd.Path)
 }
+
+// StatusError describes how a program has ended, in the same way as the error of exec.Cmd.Wait. It returns nil if the program was
+// successful.
+func StatusError(status syscall.WaitStatus) error {
+	switch {
+	case status.Signaled():
+		return fmt.Errorf("signal: %v", status.Signal())
+	case status.ExitStatus() != 0:
+		return fmt.Errorf("exit status %d", status.ExitStatus())
+	default:
+		return nil
+	}
+}

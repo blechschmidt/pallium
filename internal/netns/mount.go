@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
 const (
@@ -214,7 +216,7 @@ func makeReadOnly(m Mount) error {
 		return os.NewSyscallError("fstatfs", err)
 	}
 	flags := uintptr(system.Flags) & (unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC) // These have the same values here.
-	return mount("", descriptorPath(target), "", unix.MS_REMOUNT|unix.MS_BIND|unix.MS_RDONLY|flags, "")
+	return mount("", sysutil.DescriptorPath(target), "", unix.MS_REMOUNT|unix.MS_BIND|unix.MS_RDONLY|flags, "")
 }
 
 func (m *mounter) performSingle(instruction Mount, source *os.File) error {
@@ -243,7 +245,7 @@ func (m *mounter) performSingle(instruction Mount, source *os.File) error {
 		return err
 	}
 	defer target.Close()
-	err = mountAt(instruction, source, descriptorPath(target))
+	err = mountAt(instruction, source, sysutil.DescriptorPath(target))
 	switch {
 	case errors.Is(err, unix.ENODEV):
 		return fmt.Errorf("the kernel does not support this type of file system: %w", unix.ENODEV)
@@ -256,7 +258,7 @@ func (m *mounter) performSingle(instruction Mount, source *os.File) error {
 // mountAt calls mount for a target that exists.
 func mountAt(m Mount, source *os.File, target string) error {
 	if m.isBind() {
-		return mount(descriptorPath(source), target, "", unix.MS_BIND|unix.MS_REC, "")
+		return mount(sysutil.DescriptorPath(source), target, "", unix.MS_BIND|unix.MS_REC, "")
 	}
 	options, err := formatOptions(m.Options)
 	if err != nil {
@@ -300,9 +302,9 @@ func deny(m Mount, replacement *os.File) error {
 		return err
 	}
 	if info.IsDir() {
-		return mount("tmpfs", descriptorPath(target), "tmpfs", systemMountFlags|unix.MS_RDONLY, "mode=0000")
+		return mount("tmpfs", sysutil.DescriptorPath(target), "tmpfs", systemMountFlags|unix.MS_RDONLY, "mode=0000")
 	}
-	return mount(descriptorPath(replacement), descriptorPath(target), "", unix.MS_BIND, "")
+	return mount(sysutil.DescriptorPath(replacement), sysutil.DescriptorPath(target), "", unix.MS_BIND, "")
 }
 
 // replaceRoot replaces the root directory of all processes in the mount namespace. The new one contains /proc. The old
@@ -371,16 +373,16 @@ func separate(directory string, without []string) error {
 // mirror covers a directory with a new one that contains the same entries, or only some of them, and returns the new one. What
 // programs create in it is not visible for the host.
 func mirror(original *os.File, mode uint32, include func(fs.DirEntry) bool) (_ *os.File, err error) {
-	path, err := os.Readlink(descriptorPath(original))
+	path, err := os.Readlink(sysutil.DescriptorPath(original))
 	if err != nil {
 		return nil, err
 	}
-	entries, err := os.ReadDir(descriptorPath(original))
+	entries, err := os.ReadDir(sysutil.DescriptorPath(original))
 	if err != nil {
 		return nil, err
 	}
 	options := "mode=" + strconv.FormatUint(uint64(mode), 8)
-	if err := mount("tmpfs", descriptorPath(original), "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, options); err != nil {
+	if err := mount("tmpfs", sysutil.DescriptorPath(original), "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, options); err != nil {
 		return nil, err
 	}
 	replacement, err := openTarget(path, true, nil) // From now on, the path leads there.
@@ -432,7 +434,7 @@ func adopt(from, to *os.File, name string) error {
 		return &fs.PathError{Op: "open", Path: name, Err: err}
 	}
 	defer target.Close()
-	return mount(descriptorPath(source), descriptorPath(target), "", unix.MS_BIND|unix.MS_REC, "")
+	return mount(sysutil.DescriptorPath(source), sysutil.DescriptorPath(target), "", unix.MS_BIND|unix.MS_REC, "")
 }
 
 // mountProc mounts /proc for the current PID namespace.
@@ -454,9 +456,4 @@ func mount(source, target, fileSystem string, flags uintptr, options string) err
 // permission for the file itself.
 func openPath(path string) (*os.File, error) {
 	return os.OpenFile(path, unix.O_PATH|unix.O_CLOEXEC, 0)
-}
-
-// descriptorPath returns a path that leads to an open file, even if its own path leads somewhere else in the meantime.
-func descriptorPath(file *os.File) string {
-	return "/proc/self/fd/" + strconv.Itoa(int(file.Fd()))
 }

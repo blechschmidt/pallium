@@ -67,7 +67,7 @@ func (c Config) startPPP(ctx context.Context, hop *hops.PPP, cleanup *sysutil.Cl
 
 	var device network.End
 	deadline := time.Now().Add(hop.Timeout)
-	err = awaitReady(ctx, program, programInterval, func() (_ bool, err error) {
+	err = sysutil.AwaitReady(ctx, program, programInterval, func() (_ bool, err error) {
 		if device, err = network.FindPPP(c.Set); err != nil {
 			return false, err
 		}

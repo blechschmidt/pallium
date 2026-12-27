@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
 const (
@@ -92,7 +94,7 @@ func (e *etc) replace(files map[string]File) error {
 }
 
 func (e *etc) replaceFile(path string, version File) error {
-	name := descriptorPath(e.directory) + strings.TrimPrefix(path, etcDirectory)
+	name := sysutil.DescriptorPath(e.directory) + strings.TrimPrefix(path, etcDirectory)
 	if e.pinned[path] && rewrite(name, version) == nil {
 		return nil
 	}

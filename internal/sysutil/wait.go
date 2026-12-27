@@ -63,3 +63,33 @@ func WaitWithProgress[State comparable](
 	})
 	return complete
 }
+
+// Background is something that must not end before the session.
+type Background interface {
+	Done() <-chan struct{}
+	// Wait returns the reason for the end.
+	Wait() error
+}
+
+// AwaitReady waits until the function returns true, which it calls at regular intervals. The program must not end before.
+func AwaitReady(ctx context.Context, program Background, interval time.Duration, isReady func() (bool, error)) error {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		ready, err := isReady()
+		select {
+		case <-program.Done(): // This can also be the reason for an error of the function.
+			return program.Wait()
+		default:
+		}
+		if ready || err != nil {
+			return err
+		}
+		select {
+		case <-program.Done():
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-ticker.C:
+		}
+	}
+}
