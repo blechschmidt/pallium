@@ -35,6 +35,8 @@ func main() {
 		err = checkTor()
 	case "visit":
 		err = visitOnionSite(flag.Arg(1))
+	default:
+		err = fmt.Errorf("unknown argument %q", flag.Arg(0))
 	}
 	if err != nil {
 		log.Fatal("Error: ", err)
