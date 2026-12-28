@@ -37,7 +37,10 @@ func (r *recordingReplacer) ReplaceFiles(_ context.Context, files map[string]net
 	if !ok || len(files) != 1 || file.Mode != 0o644 {
 		return errors.New("these are other files")
 	}
-	r.versions, r.content = append(r.versions, string(file.Content)), string(file.Content)
+	r.versions = append(r.versions, string(file.Content))
+	if r.err == nil {
+		r.content = string(file.Content)
+	}
 	return r.err
 }
 
@@ -91,7 +94,7 @@ func TestProvider(t *testing.T) {
 	servers.ResolvConf = []byte("search example.org\nnameserver 192.0.2.2\nnameserver ::1\noptions edns0")
 	p.change(servers)
 	const second = "search example.org\noptions edns0\nnameserver 192.0.2.2\n"
-	for _, set := range []*recordingReplacer{early, broken, removed} { // The problem of one set does not affect the others.
+	for _, set := range []*recordingReplacer{early, broken, removed} { // An error affects neither the others nor the next attempt.
 		set.expect(t, first, second)
 	}
 	if err := p.addUser(t.Context(), late, nil); err != late.err {

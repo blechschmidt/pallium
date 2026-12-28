@@ -107,8 +107,11 @@ func (p *provider) addUser(ctx context.Context, set namespaceFiles, resolvConf [
 }
 
 func (u *serverUser) replace(ctx context.Context, resolvConf []byte) error {
+	if err := u.ReplaceFiles(ctx, resolvConfFile(resolvConf)); err != nil {
+		return err // The next update compares the file with the old content.
+	}
 	u.resolvConf = resolvConf
-	return u.ReplaceFiles(ctx, resolvConfFile(resolvConf))
+	return nil
 }
 
 // update replaces the file /etc/resolv.conf, unless a program in the namespaces has changed it. For example, the script of a VPN has
