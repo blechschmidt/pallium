@@ -241,6 +241,13 @@ func TestCopy(t *testing.T) {
 		pallium(t, "cp", "--from", "files", path, path).expect(t, 1, "",
 			fmt.Sprintf("Error: %s in the sandbox and %s are the same file\n", path, path))
 		expectFile(t, path, "content", 0o644)
+		// In /etc, it can look as if the sandbox had the same file on another file system. The content remains nevertheless.
+		if os.Getuid() == 0 {
+			path = "/etc/pallium-test"
+			installFile(t, path, "content")
+			pallium(t, "cp", "--from", "files", path, path)
+			expectFile(t, path, "content", 0o644)
+		}
 	})
 
 	t.Run("special_files", func(t *testing.T) {
@@ -361,6 +368,37 @@ func TestMove(t *testing.T) {
 		}
 		expectFile(t, s.path("target"), "host", 0o600)
 		expectMissing(t, s.path("new"))
+	})
+
+	t.Run("interrupt", func(t *testing.T) {
+		writeFile(t, "large", "")
+		if err := os.Truncate("large", 1<<40); err != nil { // It does not need any space, but its copy would do so.
+			t.Fatal(err)
+		}
+		directory, err := os.MkdirTemp("/dev/shm", "pallium-test-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(directory) })
+		for _, signal := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+			f := startPallium(t, "mv", "large", directory)
+			f.whileRunning(func() error {
+				if entries, err := os.ReadDir(directory); err != nil || len(entries) == 0 {
+					return fmt.Errorf("there is no incomplete copy (error: %v)", err)
+				}
+				return nil
+			})
+			f.signal(signal)
+			if status := f.wait(); status != 130 || f.text() != "Interrupted.\n" {
+				t.Errorf("%v: got the status %d and the output %q", signal, status, f.text())
+			}
+			if entries, err := os.ReadDir(directory); err != nil || len(entries) > 0 {
+				t.Errorf("%v: the files %v remain (error: %v)", signal, entries, err)
+			}
+			if _, err := os.Stat("large"); err != nil {
+				t.Errorf("%v: %v", signal, err)
+			}
+		}
 	})
 
 	t.Run("host", func(t *testing.T) {

@@ -3,7 +3,9 @@ package cli
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 
 	"github.com/blechschmidt/pallium/internal/config"
@@ -59,12 +61,14 @@ func moveCommand() command {
 	}
 }
 
-// transfer copies or moves files. After Ctrl+C, it ends as soon as nothing incomplete is left of a move.
+// transfer copies or moves files. After Ctrl+C, or if another process or the end of the terminal ends it, nothing incomplete is left
+// of a move.
 func (p *process) transfer(a *fileArguments, run func(context.Context, transfer.Location, transfer.Location) error) (int, error) {
 	ctx := context.Background()
-	if !signal.Ignored(syscall.SIGINT) {
+	signals := slices.DeleteFunc([]os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP}, signal.Ignored)
+	if len(signals) > 0 {
 		var stop context.CancelFunc
-		ctx, stop = signal.NotifyContext(ctx, syscall.SIGINT)
+		ctx, stop = signal.NotifyContext(ctx, signals...)
 		defer stop()
 		context.AfterFunc(ctx, stop) // Pressing Ctrl+C again ends the process immediately.
 	}

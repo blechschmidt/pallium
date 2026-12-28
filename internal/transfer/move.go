@@ -86,12 +86,28 @@ func moveCopy(ctx context.Context, from *entry, info fs.FileInfo, to *entry) err
 		}
 	}
 	if err != nil {
-		return errors.Join(err, to.access(func() error { return target.RemoveAll(temporary) }))
+		return errors.Join(err, to.access(func() error { return removeCopy(target, temporary) }))
 	}
 	if err := removeSource(from, info); err != nil {
 		return fmt.Errorf("%s has been copied, but the original cannot be deleted: %w", from, err)
 	}
 	return nil
+}
+
+// removeCopy deletes an incomplete copy. Its directories can already have the permissions of the original ones, which do not always
+// permit to delete something in them.
+func removeCopy(parent *os.Root, name string) error {
+	err := parent.RemoveAll(name)
+	if !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	fs.WalkDir(parent.FS(), name, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.IsDir() {
+			parent.Chmod(path, newDirectoryMode) // The content of the directory is read after that.
+		}
+		return nil // If a directory still cannot be read, it cannot be deleted either.
+	})
+	return parent.RemoveAll(name)
 }
 
 func removeSource(from *entry, info fs.FileInfo) error {

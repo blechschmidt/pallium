@@ -26,12 +26,11 @@ const arrow = "-> "
 // create creates the files in a new directory and returns its path.
 func (f files) create(t *testing.T) string {
 	t.Helper()
-	directory := t.TempDir()
-	f.createIn(t, directory)
-	return directory
+	return f.createIn(t, t.TempDir())
 }
 
-func (f files) createIn(t *testing.T, directory string) {
+// createIn creates the files in an existing directory or a new one, and returns its path again.
+func (f files) createIn(t *testing.T, directory string) string {
 	t.Helper()
 	for path, content := range f {
 		isDirectory := strings.HasSuffix(path, "/")
@@ -50,6 +49,7 @@ func (f files) createIn(t *testing.T, directory string) {
 			t.Fatal(err)
 		}
 	}
+	return directory
 }
 
 // expectFiles checks the whole content of a directory.
@@ -287,6 +287,13 @@ func TestCopyFile(t *testing.T) {
 		}
 	})
 
+	t.Run("setting of the kernel", func(t *testing.T) {
+		directory := files{"name": "renamed"}.create(t)
+		err := Copy(t.Context(), onHost(directory+"/name"), inSandbox(t, "/proc/self")("/comm"), false)
+		expectError(t, err, "open /comm in the sandbox: this is not a file, but a setting of the kernel")
+		expectError(t, Copy(t.Context(), onHost(directory+"/name"), onHost("/proc/self/comm"), false), "")
+	})
+
 	t.Run("cancelled", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
@@ -395,6 +402,45 @@ func TestCopyDirectory(t *testing.T) {
 		err := Copy(t.Context(), onHost("tree"), onHost("copy"), true)
 		expectError(t, err, strings.Join(want, "\n"))
 		expectFiles(t, directory+"/copy", copied)
+	})
+
+	t.Run("deep", func(t *testing.T) {
+		directory := files{"tree/": "", "copy/": ""}.create(t)
+		name := strings.Repeat("a", 99)
+		// descend enters a directory with this name again and again, and returns how often this was possible.
+		descend := func(directory string, enter func(*os.Root) error) (depth int) {
+			current, err := os.OpenRoot(directory)
+			for ; err == nil; depth++ {
+				var next *os.Root
+				if err = enter(current); err == nil {
+					next, err = current.OpenRoot(name)
+				}
+				current.Close()
+				current = next
+			}
+			return depth - 1
+		}
+		created := 0
+		descend(directory+"/tree", func(root *os.Root) error {
+			if created++; created > 50 {
+				return errors.New("this is enough")
+			}
+			return root.Mkdir(name, 0o700)
+		})
+		expectError(t, Copy(t.Context(), onHost(directory+"/tree"), onHost(directory+"/copy"), true), "/"+name+": file name too long")
+		if depth := descend(directory+"/copy/tree", func(*os.Root) error { return nil }); depth != unix.PathMax/100 {
+			t.Errorf("the copy contains %d directories, want %d", depth, unix.PathMax/100)
+		}
+	})
+
+	t.Run("cancelled", func(t *testing.T) {
+		directory := files{"tree/a/": "", "tree/b/": ""}.create(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := Copy(ctx, onHost(directory+"/tree"), onHost(directory+"/copy"), true); !errors.Is(err, context.Canceled) {
+			t.Errorf("error: %v, want %v", err, context.Canceled)
+		}
+		expectFiles(t, directory, files{"tree/a/": "", "tree/b/": "", "copy/": ""})
 	})
 
 	t.Run("into itself", func(t *testing.T) {
@@ -551,7 +597,7 @@ func TestMove(t *testing.T) {
 	})
 
 	t.Run("attributes", func(t *testing.T) {
-		directory := files{"file": ""}.createIn2(t, otherFileSystem(t))
+		directory := files{"file": ""}.createIn(t, otherFileSystem(t))
 		setMode(t, directory+"/file", 0o1666)
 		modified := time.Unix(1_000_000_000, 123456789)
 		if err := os.Chtimes(directory+"/file", time.Time{}, modified); err != nil {
@@ -566,13 +612,6 @@ func TestMove(t *testing.T) {
 	})
 }
 
-func (f files) createIn2(t *testing.T, directory string) string {
-	t.Helper()
-	f.createIn(t, directory)
-	return directory
-}
-
-// TestSetUserID checks that no copy of a program runs as the user who runs pallium.
 // TestAccess checks that every file is only looked up, created and deleted with the access rights for its location.
 func TestAccess(t *testing.T) {
 	if os.Getuid() == 0 {
@@ -673,8 +712,9 @@ func TestAccess(t *testing.T) {
 	})
 }
 
+// TestSetUserID checks that no copy of a program runs as the user who runs pallium.
 func TestSetUserID(t *testing.T) {
-	directory := files{"program": "", "tree/program": ""}.createIn2(t, otherFileSystem(t))
+	directory := files{"program": "", "tree/program": ""}.createIn(t, otherFileSystem(t))
 	t.Chdir(directory)
 	for _, path := range []string{"program", "tree/program"} {
 		if err := unix.Chmod(path, 0o6755); err == unix.EPERM {
@@ -695,7 +735,7 @@ func TestSetUserID(t *testing.T) {
 }
 
 // TestConcurrentChanges checks that a program in the sandbox cannot redirect a transfer to files outside of it by
-// replacing a directory with a link at the right moment.
+// replacing a directory with a link at the right moment, and that it cannot delay the transfer with a named pipe.
 func TestConcurrentChanges(t *testing.T) {
 	const rounds = 50
 	outside := files{"file": "host", "new/file": "host"}
@@ -734,15 +774,25 @@ func TestConcurrentChanges(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			succeeded, exchanged := 0, 0
-			for range rounds {
+			for round := range rounds {
 				host := t.TempDir()
 				outside.createIn(t, host+"/outside")
 				// The names that do not exist outside are the first ones, because an error can end the transfer.
 				files{"a": "new", "b/a": "new", "file": "new", "new/a": "new"}.createIn(t, host+"/source")
 				files{"tree/directory/file": "sandbox", "tree/link": arrow + "../../outside"}.createIn(t, host+"/sandbox")
+				if err := unix.Mkfifo(host+"/sandbox/tree/pipe", 0o600); err != nil {
+					t.Fatal(err)
+				}
 				l := locations{sandbox: inSandbox(t, host+"/sandbox"), host: host}
-				stop := exchangeWithLink(t, host+"/sandbox/tree", "link")
-				err := transfer(t.Context(), l)
+				stop := exchangeWith(t, host+"/sandbox/tree", []string{"link", "pipe"}[round%2])
+				result := make(chan error, 1)
+				go func() { result <- transfer(t.Context(), l) }()
+				var err error
+				select {
+				case err = <-result:
+				case <-time.After(30 * time.Second):
+					t.Fatal("the transfer waits for something")
+				}
 				exchanged += stop()
 				if err == nil {
 					succeeded++
@@ -763,9 +813,41 @@ func TestConcurrentChanges(t *testing.T) {
 	}
 }
 
-// exchangeWithLink lets the link change places with all other files of the directory again and again, until the
-// returned function is called. This function returns how often it happened.
-func exchangeWithLink(t *testing.T, directory, link string) (stop func() int) {
+// TestReplacedDirectory checks what happens if a program replaces a new directory by another file before it gets its content.
+func TestReplacedDirectory(t *testing.T) {
+	directory := files{"directory/file": "", "file": "", "link": arrow + "directory", "outside": arrow + "/"}.create(t)
+	if err := unix.Mkfifo(directory+"/pipe", 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for name, want := range map[string]string{
+		"directory": "", "link": "", "file": "not a directory", "pipe": "not a directory", "outside": "path escapes from parent",
+	} {
+		result := make(chan error, 1)
+		go func() {
+			opened, err := openNewDirectory(root, name)
+			if err == nil {
+				_, err = opened.Stat("file")
+				opened.Close()
+			}
+			result <- err
+		}()
+		select {
+		case err := <-result:
+			expectError(t, err, want)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the function waits for another program", name)
+		}
+	}
+}
+
+// exchangeWith lets a file change places with all other files of the directory again and again, until the returned function is
+// called. This function returns how often it happened.
+func exchangeWith(t *testing.T, directory, file string) (stop func() int) {
 	t.Helper()
 	parent, err := os.Open(directory)
 	if err != nil {
@@ -785,7 +867,7 @@ func exchangeWithLink(t *testing.T, directory, link string) (stop func() int) {
 			parent.Seek(0, io.SeekStart)
 			names, _ := parent.Readdirnames(-1)
 			for _, name := range names {
-				if unix.Renameat2(int(parent.Fd()), name, int(parent.Fd()), link, unix.RENAME_EXCHANGE) != nil || name == link {
+				if unix.Renameat2(int(parent.Fd()), name, int(parent.Fd()), file, unix.RENAME_EXCHANGE) != nil || name == file {
 					continue
 				}
 				if count++; count == 1 {
@@ -860,8 +942,24 @@ func TestMoveKeepsSource(t *testing.T) {
 		expectError(t, moveByCopy(t.Context(), onHost(directory+"/tree"), onHost(directory+"/new")), "tree/pipe: not a regular file")
 		expectFiles(t, directory, files{"tree/a": "a", "tree/pipe": fs.ModeNamedPipe.String()})
 	})
+	t.Run("read-only directories", func(t *testing.T) {
+		// Nothing remains of the copy, although its first directory already has its final permissions when the error occurs.
+		directory := files{"tree/a/b/file": "content"}.create(t)
+		if err := unix.Mkfifo(directory+"/tree/pipe", 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{"/tree/a/b", "/tree/a"} {
+			setMode(t, directory+path, 0o500)
+			t.Cleanup(func() { setMode(t, directory+path, 0o700) })
+		}
+		err := moveByCopy(t.Context(), onHost(directory+"/tree"), onHost(directory+"/new"))
+		if err == nil || !strings.HasSuffix(err.Error(), "/tree/pipe: not a regular file") {
+			t.Errorf("got the error %v, want only one that explains the reason", err)
+		}
+		expectFiles(t, directory, files{"tree/a/b/file": "content", "tree/pipe": fs.ModeNamedPipe.String()})
+	})
 	t.Run("cancelled", func(t *testing.T) {
-		directory := files{"tree/a": "a"}.createIn2(t, otherFileSystem(t))
+		directory := files{"tree/a": "a"}.createIn(t, otherFileSystem(t))
 		target := t.TempDir()
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
@@ -892,7 +990,7 @@ func TestMoveKeepsSource(t *testing.T) {
 		if os.Getuid() == 0 {
 			t.Skip("root can delete everything")
 		}
-		directory := files{"file": "content"}.createIn2(t, otherFileSystem(t))
+		directory := files{"file": "content"}.createIn(t, otherFileSystem(t))
 		setMode(t, directory, 0o500)
 		target := t.TempDir()
 		err := Move(t.Context(), onHost(directory+"/file"), onHost(target))

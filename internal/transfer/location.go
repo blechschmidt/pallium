@@ -16,6 +16,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
 // maxAttempts limits how often a path in a sandbox is resolved again because a program has moved a directory meanwhile.
@@ -25,6 +27,7 @@ var (
 	errNoOpenat2 = errors.New("the files of a sandbox are not accessible without the system call openat2: it requires " +
 		"Linux 5.6, and some containers and services block it")
 	errNotRegular = errors.New("not a regular file")
+	errKernel     = errors.New("this is not a file, but a setting of the kernel")
 )
 
 // Location is the path of a file on the host or in a sandbox.
@@ -171,7 +174,7 @@ func (e *entry) info() (fs.FileInfo, error) {
 
 // openRoot returns the directory of the entry in the form that provides operations on whole directory trees.
 func (e *entry) openRoot() (*os.Root, error) {
-	root, err := find(e.Location, func() (*os.Root, error) { return os.OpenRoot(fmt.Sprintf("/proc/self/fd/%d", e.directory.Fd())) })
+	root, err := find(e.Location, func() (*os.Root, error) { return os.OpenRoot(sysutil.DescriptorPath(e.directory)) })
 	if err != nil {
 		return nil, pathError("open the directory of", e.Location, err)
 	}

@@ -87,7 +87,7 @@ func CopyContent(ctx context.Context, source Location, target *os.File, skipUnre
 		return pathError("examine", source, err)
 	}
 	destination := Location{Path: target.Name()}
-	root, err := os.OpenRoot(fmt.Sprintf("/proc/self/fd/%d", target.Fd()))
+	root, err := os.OpenRoot(sysutil.DescriptorPath(target))
 	if err != nil {
 		return pathError("open", destination, err)
 	}
@@ -127,21 +127,47 @@ func copyFile(ctx context.Context, file *os.File, info fs.FileInfo, source, dest
 		return pathError("examine", destination, err)
 	case os.SameFile(info, existing):
 		return sameFileError(source, destination)
-	case existing.Mode().IsRegular():
-		if err := target.Truncate(0); err != nil {
+	case destination.Root == nil:
+	case !existing.Mode().IsRegular():
+		return pathError("open", destination, errNotRegular)
+	case isPartOfKernel(target):
+		return pathError("open", destination, errKernel)
+	}
+	if err := copyContent(ctx, target, file, destination, source); err != nil {
+		return err
+	}
+	if existing.Mode().IsRegular() {
+		// This comes last, because both can be the same file without looking like it: the directory /etc of a session shows the files
+		// of the host as if they were on another file system. The file would be empty before anybody has read it.
+		size, err := target.Seek(0, io.SeekCurrent)
+		if err == nil {
+			err = target.Truncate(size)
+		}
+		if err != nil {
 			return pathError("truncate", destination, err)
 		}
-	case destination.Root != nil:
-		return pathError("open", destination, errNotRegular)
 	}
-	return copyContent(ctx, target, file, destination, source)
+	return complete(target, destination)
+}
+
+// isPartOfKernel says whether a file is in a file system with settings of the kernel. Programs on gVisor do not see those of the
+// real kernel, but they could create a link to one of them, for example in /proc/sys.
+func isPartOfKernel(file *os.File) bool {
+	var system unix.Statfs_t
+	if err := unix.Fstatfs(int(file.Fd()), &system); err != nil {
+		return true
+	}
+	return slices.Contains([]uint32{
+		unix.PROC_SUPER_MAGIC, unix.SYSFS_MAGIC, unix.CGROUP_SUPER_MAGIC, unix.CGROUP2_SUPER_MAGIC, unix.DEBUGFS_MAGIC, unix.TRACEFS_MAGIC,
+		unix.SECURITYFS_MAGIC, unix.SELINUX_MAGIC, unix.BPF_FS_MAGIC, unix.BINFMTFS_MAGIC, unix.EFIVARFS_MAGIC,
+	}, uint32(system.Type))
 }
 
 func sameFileError(source, destination Location) error {
 	return fmt.Errorf("%s and %s are the same file", source, destination)
 }
 
-// copyContent copies everything until the end of the source, and closes the target. The locations are for messages.
+// copyContent copies everything until the end of the source. The locations are for messages.
 func copyContent(ctx context.Context, target, source *os.File, to, from Location) error {
 	for {
 		if err := context.Cause(ctx); err != nil {
@@ -151,9 +177,6 @@ func copyContent(ctx context.Context, target, source *os.File, to, from Location
 		switch pathErr, _ := errors.AsType[*fs.PathError](err); {
 		case err == nil:
 		case err == io.EOF:
-			if err := target.Close(); err != nil { // This can be the first report of a failed write.
-				return pathError("write", to, err)
-			}
 			return nil
 		case pathErr != nil && pathErr.Op == "read":
 			return pathError("read", from, err)
@@ -161,6 +184,14 @@ func copyContent(ctx context.Context, target, source *os.File, to, from Location
 			return pathError("write", to, err)
 		}
 	}
+}
+
+// complete closes a file that has got its whole content.
+func complete(target *os.File, location Location) error {
+	if err := target.Close(); err != nil { // This can be the first report of a failed write.
+		return pathError("write", location, err)
+	}
+	return nil
 }
 
 // tree copies the content of a directory. All new files are created through descriptors of their directories, so that
@@ -201,6 +232,9 @@ func below(directory Location, path string) Location {
 
 // copyEntry copies an entry of a directory. The ancestors are the directories on the way to it.
 func (t *tree) copyEntry(directory *os.File, name, path string, ancestors []fs.FileInfo, target *os.Root, newName string) error {
+	if len(path) >= unix.PathMax { // Programs in a sandbox could create a tree for which neither memory nor file descriptors suffice.
+		return pathError("open", t.from(path), unix.ENAMETOOLONG)
+	}
 	file, err := find(t.source, func() (*os.File, error) { return openAt(directory, name, unix.O_RDONLY) })
 	switch {
 	case err == unix.ELOOP && t.followLinks:
@@ -262,6 +296,9 @@ func (t *tree) copyRegular(source *os.File, info fs.FileInfo, path string, targe
 	if err := copyContent(t.ctx, file, source, t.to(path), t.from(path)); err != nil {
 		return err
 	}
+	if err := complete(file, t.to(path)); err != nil {
+		return err
+	}
 	if err := t.destination.access(func() error { return target.Chtimes(name, time.Time{}, info.ModTime()) }); err != nil {
 		return pathError("change the time of", t.to(path), err)
 	}
@@ -290,7 +327,7 @@ func (t *tree) copyDirectory(source *os.File, path string, ancestors []fs.FileIn
 	if err != nil {
 		return pathError("create", t.to(path), err)
 	}
-	target, err := find(t.destination, func() (*os.Root, error) { return parent.OpenRoot(name) })
+	target, err := find(t.destination, func() (*os.Root, error) { return openNewDirectory(parent, name) })
 	if err != nil {
 		return pathError("open", t.to(path), err)
 	}
@@ -301,7 +338,7 @@ func (t *tree) copyDirectory(source *os.File, path string, ancestors []fs.FileIn
 			return pathError("examine", t.to(path), err)
 		}
 	}
-	if err := t.copyEntries(source, path, append(slices.Clip(ancestors), info), target); err != nil {
+	if err := t.copyEntries(source, path, append(ancestors, info), target); err != nil {
 		return err
 	}
 	if err := t.destination.access(func() error { return target.Chtimes(".", time.Time{}, info.ModTime()) }); err != nil {
@@ -314,6 +351,17 @@ func (t *tree) copyDirectory(source *os.File, path string, ancestors []fs.FileIn
 	return nil
 }
 
+// openNewDirectory opens a directory that this process has just created. A program in the sandbox could have replaced it by a
+// named pipe, for whose other end [os.Root.OpenRoot] would wait.
+func openNewDirectory(parent *os.Root, name string) (*os.Root, error) {
+	directory, err := parent.OpenFile(name, unix.O_DIRECTORY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer directory.Close()
+	return os.OpenRoot(sysutil.DescriptorPath(directory))
+}
+
 // copyEntries copies everything that is in a directory. The ancestors include the directory itself.
 func (t *tree) copyEntries(source *os.File, path string, ancestors []fs.FileInfo, target *os.Root) error {
 	names, err := source.Readdirnames(-1)
@@ -322,6 +370,9 @@ func (t *tree) copyEntries(source *os.File, path string, ancestors []fs.FileInfo
 	}
 	slices.Sort(names)
 	for _, name := range names {
+		if err := context.Cause(t.ctx); err != nil {
+			return err
+		}
 		err := t.copyEntry(source, name, path+"/"+name, ancestors, target, name)
 		switch {
 		case err == nil, t.keepExisting && errors.Is(err, fs.ErrExist):
