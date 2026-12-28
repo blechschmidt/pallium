@@ -1,6 +1,7 @@
 package audio
 
 import (
+	"cmp"
 	"io/fs"
 	"net"
 	"os"
@@ -37,6 +38,10 @@ func TestStart(t *testing.T) {
 	defer unix.Umask(mask)
 	d := &daemon{serve: echo}
 	daemonPath := d.listen(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(daemonPath, link); err != nil {
+		t.Fatal(err)
+	}
 	private := func(path string) netns.Mount {
 		return netns.Mount{Source: "pallium", Target: path, Type: "tmpfs", Flags: unix.MS_NOSUID | unix.MS_NODEV, Options: map[string]string{"mode": "0700"}}
 	}
@@ -46,6 +51,7 @@ func TestStart(t *testing.T) {
 	for name, test := range map[string]struct {
 		programs sandbox.Account
 		gvisor   bool
+		address  string // of the daemon; the default is its path
 		server   string
 		mounts   []netns.Mount // An empty source is the socket of the proxy.
 		guest    *netns.GuestSocket
@@ -53,7 +59,15 @@ func TestStart(t *testing.T) {
 		"files of the host": {
 			server: "/run/user/1/pallium/pulse/native",
 			mounts: []netns.Mount{
-				replacement, private("/run/user/1/pallium/pulse"), {Target: "/run/user/1/pallium/pulse/native"}, {Target: daemonPath},
+				replacement, private("/run/user/1/pallium/pulse"), {Target: "/run/user/1/pallium/pulse/native"},
+				{Target: daemonPath, SkipMissing: true, Exact: true}, // The user could replace it by a link to another file.
+			},
+		},
+		"link": {
+			address: link, server: "/run/user/1/pallium/pulse/native",
+			mounts: []netns.Mount{
+				replacement, private("/run/user/1/pallium/pulse"), {Target: "/run/user/1/pallium/pulse/native"},
+				{Target: daemonPath, SkipMissing: true, Exact: true},
 			},
 		},
 		"own files": {
@@ -67,7 +81,7 @@ func TestStart(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			setEnvironment(t, "PULSE_SERVER=unix:"+daemonPath)
+			setEnvironment(t, "PULSE_SERVER=unix:"+cmp.Or(test.address, daemonPath))
 			directory, cleanup := t.TempDir(), new(sysutil.Cleanup)
 			defer cleanup.Run()
 			sound, err := Start(t.Context(), Settings{

@@ -336,3 +336,30 @@ func TestMissingSource(t *testing.T) {
 		t.Errorf("got the sources %v, want only the first one", m.sources)
 	}
 }
+
+func TestCover(t *testing.T) {
+	directory := t.TempDir()
+	for _, name := range []string{"source", "first", "second"} {
+		if err := os.WriteFile(filepath.Join(directory, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paths := []string{directory + "/first", directory + "/missing", directory + "/link", directory + "/second", directory + "/broken"}
+	if err := errors.Join(os.Symlink("source", directory+"/linked source"), os.Symlink("first", paths[2]), os.Symlink("missing", paths[4])); err != nil {
+		t.Fatal(err)
+	}
+	// Neither the current links nor later ones must have an effect on the mounts.
+	mount := func(name string) Mount {
+		return Mount{Source: directory + "/source", Target: directory + "/" + name, Original: true, SkipMissing: true, Exact: true}
+	}
+	got, err := Cover(directory+"/linked source", paths...)
+	if want := []Mount{mount("first"), mount("second")}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v (%v), want %+v", got, err, want)
+	}
+	if got, err := Cover(directory+"/missing", paths...); err == nil {
+		t.Errorf("got %+v for a missing source", got)
+	}
+	if got, err := Cover(directory+"/source", directory+"/first/below"); err == nil {
+		t.Errorf("got %+v for a path below a file", got)
+	}
+}

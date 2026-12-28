@@ -75,9 +75,6 @@ func start(ctx context.Context, settings Settings, cleanup *sysutil.Cleanup) (So
 
 	// Programs find the socket in a directory of their own. If they do not see the files of the host, this is the usual one.
 	var sound Sound
-	add := func(target string) {
-		sound.Mounts = append(sound.Mounts, netns.Mount{Source: socket, Target: target, Original: true})
-	}
 	parent := settings.Programs.RuntimeDir
 	if !settings.Programs.OwnFiles {
 		parent = settings.RuntimeDir
@@ -94,11 +91,13 @@ func start(ctx context.Context, settings Settings, cleanup *sysutil.Cleanup) (So
 		sound.GuestSocket = &netns.GuestSocket{Path: path, Target: filepath.Join(parent, "host")}
 		path = sound.GuestSocket.Target
 	}
-	add(path)
-	if !settings.Programs.OwnFiles && s.address.isLocal() { // Some programs do not take the environment variable into account.
-		add(s.address.address)
+	sound.Mounts = append(sound.Mounts, netns.Mount{Source: socket, Target: path, Original: true})
+	if settings.Programs.OwnFiles || !s.address.isLocal() {
+		return sound, nil
 	}
-	return sound, nil
+	mounts, err := netns.Cover(socket, s.address.address) // Some programs do not take the environment variable into account.
+	sound.Mounts = append(sound.Mounts, mounts...)
+	return sound, err
 }
 
 // listen creates the socket of the proxy, to which only the given user can connect.

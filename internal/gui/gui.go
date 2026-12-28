@@ -115,24 +115,11 @@ func (d *Display) keepCookies() error {
 	return d.cover(authority, path)
 }
 
-// cover makes a file of the session appear instead of other ones of the user, as far as these exist. The user can change them at any
-// time. A new link must not lead root to another file, so the mounts do not follow any.
+// cover makes a file of the session appear in place of other ones of the user, as far as these exist.
 func (d *Display) cover(source string, paths ...string) error {
-	source, err := filepath.EvalSymlinks(source)
-	if err != nil {
-		return err
-	}
-	var targets []string
-	for _, path := range paths { // Several ones can lead to the same file.
-		target, err := filepath.EvalSymlinks(path)
-		if err == nil && !slices.Contains(targets, target) {
-			targets = append(targets, target)
-			d.mounts = append(d.mounts, netns.Mount{Source: source, Target: target, Original: true, SkipMissing: true, Exact: true})
-		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-	}
-	return nil
+	mounts, err := netns.Cover(source, paths...)
+	d.mounts = append(d.mounts, mounts...)
+	return err
 }
 
 // explain says what does not work because of an error, which can be nil.

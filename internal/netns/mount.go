@@ -62,6 +62,28 @@ type Mount struct {
 	Deny bool
 }
 
+// Cover returns the mounts that make a file of the host appear in place of other ones, as far as these exist. A user who controls
+// their directories can change them at any time. A new link must not lead root to another file, so the mounts do not follow any.
+func Cover(source string, paths ...string) ([]Mount, error) {
+	source, err := filepath.EvalSymlinks(source)
+	if err != nil {
+		return nil, err
+	}
+	var mounts []Mount
+	for _, path := range paths { // Several ones can lead to the same file.
+		target, err := filepath.EvalSymlinks(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(mounts, func(m Mount) bool { return m.Target == target }) {
+			mounts = append(mounts, Mount{Source: source, Target: target, Original: true, SkipMissing: true, Exact: true})
+		}
+	}
+	return mounts, nil
+}
+
 func (m Mount) isBind() bool { return m.Type == "" && !m.Link && !m.Deny }
 
 // String describes the mount for error messages.
