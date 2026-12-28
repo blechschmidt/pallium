@@ -225,6 +225,12 @@ func (v *view) isChangeable(directory string) bool {
 	return isAvailable && v.host.canChange(directory)
 }
 
+// isReplaceable says whether the programs could put something else in the place of what is in a directory of the host. For this, it is
+// sufficient if they can rename the directory or one above it. This is not possible if it is excluded, see [netns.Restrictions].
+func (v *view) isReplaceable(directory string) bool {
+	return v.isAvailable(directory) && (v.isChangeable(directory) || directory != "/" && v.isReplaceable(path.Dir(directory)))
+}
+
 // isMounted says whether programs see a file of the host because of a bind mount. The last argument says whether it has to be the
 // original, see [netns.Mount].
 func (v *view) isMounted(name string, original bool) bool {
@@ -335,7 +341,7 @@ func (v *view) checkLinks(search *lookup, target destination) {
 			continue // Programs cannot change the links that only exist because of the rules.
 		}
 		v.checks = append(v.checks, func() error {
-			if !v.isChangeable(path.Dir(name)) {
+			if !v.isReplaceable(path.Dir(name)) {
 				return nil
 			}
 			return fmt.Errorf("%s is a symbolic link, and the programs in the sandbox could change where it leads. Use the path %s instead",
@@ -358,7 +364,7 @@ func (v *view) checkMissing(search *lookup, target destination, pattern string) 
 	}
 	v.checks = append(v.checks, func() error {
 		warning := fmt.Sprintf("The sandbox does not exclude %s, because there is no such file. If it has got another name, programs can access it.", pattern)
-		if slices.ContainsFunc(directories, v.isChangeable) && !slices.Contains(v.warnings, warning) {
+		if slices.ContainsFunc(directories, v.isReplaceable) && !slices.Contains(v.warnings, warning) {
 			v.warnings = append(v.warnings, warning)
 		}
 		return nil

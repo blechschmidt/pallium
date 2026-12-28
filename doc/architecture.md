@@ -1021,7 +1021,7 @@ this from the owner and the permissions. For these directories, `view` and `buil
 
 | What a program could do | What pallium does |
 |---|---|
-| Replace a path in the profile by a symbolic link, so that the rule applies to another file | If there is a link in such a directory, the session does not start. The only exception are links that match a pattern in `blacklist`. They can only exclude more files |
+| Replace a path in the profile by a symbolic link, so that the rule applies to another file | If there is a link in such a directory, or in one below it, the session does not start. The only exception are links that match a pattern in `blacklist`. They can only exclude more files |
 | Rename a directory that contains an excluded file or the place of another mount | The kernel does not permit to rename the place of a mount. If necessary, the directory is therefore mounted on itself (`needsProtection`) |
 | Rename the excluded file | It is the place of a mount as well. This is only a protection in the mount namespace of the sandbox, see below |
 | Make sure that nothing is at the path of an excluded file at the start of a session, or only a link that leads nowhere | pallium shows a warning, because the file could have another name |

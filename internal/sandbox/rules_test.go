@@ -922,7 +922,10 @@ func TestPathRules(t *testing.T) {
 		if err := errors.Join(os.Chmod(h.root+directory, 0o755), os.Chmod(h.root+path.Dir(file), 0o755)); err != nil {
 			t.Fatal(err)
 		}
-		result, err := build(h, &config.Paths{Mode: config.PathModeBase, Whitelist: []string{"/home/john/project"}, Blacklist: []string{file}}, nil)
+		exclude := func(name string) (layout, error) {
+			return build(h, &config.Paths{Mode: config.PathModeBase, Whitelist: []string{"/home/john/project"}, Blacklist: []string{name}}, nil)
+		}
+		result, err := exclude(file)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -932,6 +935,16 @@ func TestPathRules(t *testing.T) {
 		}
 		if !slices.Contains(targets, directory) || !slices.Equal(result.excluded, []string{file}) {
 			t.Errorf("got mounts at %q and the excluded files %q, want also a mount at %s", targets, result.excluded, directory)
+		}
+		// Then, they could create a new directory with another link, or without the file.
+		writeFiles(t, h, directory+"/link -> ../code")
+		want := directory + "/link is a symbolic link, and the programs in the sandbox could change where it leads. Use the path /home/john/project/code instead"
+		if result, err := exclude(directory + "/link"); err == nil || err.Error() != want {
+			t.Errorf("got (%v, %v), want the error %q", result, err, want)
+		}
+		want = "The sandbox does not exclude " + directory + "/secret/missing, because there is no such file."
+		if result, err := exclude(directory + "/secret/missing"); err != nil || len(result.warnings) != 1 || !strings.HasPrefix(result.warnings[0], want) {
+			t.Errorf("got the warnings %q (error: %v), want %q", result.warnings, err, want)
 		}
 	})
 

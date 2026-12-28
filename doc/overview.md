@@ -535,11 +535,12 @@ not excluded in this session.
   excluded, it is not available under any other path either. This also applies to files in a directory that `bind` makes
   available at another place. You can still use an excluded file, or one in an excluded directory, as the source of
   `bind` itself.
+- If programs can replace such a link, pallium does not start the session. Otherwise, a program could let the link
+  lead to another of your files. Specify the path of the file itself instead. The only exception are links that match
+  a pattern in `blacklist`: the files to which they lead are excluded as long as the links exist.
 - The paths in `blacklist` are those that programs see. For example, `/home/johndoe/.ssh` stands for a directory of the
   virtual user `johndoe`, and with `"bind": [["/mnt", "/home/you/Downloads"]]`, `/mnt/private` stands for
   `/home/you/Downloads/private`. The paths in `whitelist` are always those of the host.
-- If programs can create files in the directory of such a link, pallium does not start the session. Otherwise, a program
-  could let the link lead to another of your files. Specify the path of the file itself instead.
 - A symbolic link in a mount can lead to one file in the sandbox and to another one on the host. If it is part of a
   path in `blacklist`, both are excluded. For example, `/var/run` usually is a link to `/run`. If `bind` makes `/`
   available at `/host`, the path `/host/var/run/docker.sock` therefore also stands for `/run/docker.sock` on the host.
