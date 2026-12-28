@@ -373,13 +373,14 @@ before each run.
 
 | Job | Content |
 |---|---|
-| Formatting, vet and unit tests | Also checks the modules, the shell scripts and the workflows, and looks for data races |
+| Formatting, vet and unit tests | Also runs `staticcheck`, checks the modules, the shell scripts and the workflows, and looks for data races |
+| Known vulnerabilities | Looks for known vulnerabilities in the standard library of Go and in the libraries that pallium uses. This job can fail without a change in the repository, so "Result" does not depend on it. |
 | Other systems than Linux | The only thing that pallium does on macOS is to say that it does not work there |
 | Release | The workflow [`build.yml`](../.github/workflows/build.yml): builds the files of a release, starts each one on its architecture, which QEMU emulates, compares them with those that another system builds, uses Tor and gVisor on 64-bit ARM, and runs each shard of the group `distributions` in a job |
 | Disk image | Creates the [disk image](#updating-the-disk-image) if it has changed. The cache contains it for the following jobs and runs. |
 | Integration tests | One job for each other group |
 | Installation | The group `installation`, but only if somebody has started the workflow manually |
-| Result | Succeeds if all others do. Rules for branches can require this one. |
+| Result | Succeeds if all others do, except for "Known vulnerabilities". Rules for branches can require this one. |
 
 The summary of a run shows the results of the shards. Each job with virtual machines uploads their
 [logs](#running-the-tests), which stay available for two weeks.
@@ -391,10 +392,14 @@ Set `PALLIUM_VM_ACCEL` to `kvm` if it should fail instead.
 succeeded, it creates attestations for the files and a draft of the release, which a maintainer has to publish. If
 somebody starts it manually for a branch, there is no draft, and the files are an artifact of the run.
 
-The workflows refer to the actions of others by commits, because tags can change. `actionlint` checks the workflows:
+The workflows refer to the actions of others by commits, because tags can change. These commands run the same checks as
+the workflow:
 
 ```sh
-go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+go vet ./...
+go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12      # only the workflows
 ```
 
 ## Testing the harness
