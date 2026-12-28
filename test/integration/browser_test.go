@@ -40,7 +40,7 @@ const report = reason => location = "/problem?" + encodeURIComponent(reason)
 tone.onerror = () => report(tone.error.message)
 tone.onended = () => location = "/file"
 document.cookie = "visited=yes; max-age=1000000"
-fetch("/permission").then(() => tone.play()).catch(report)
+fetch("/permission").then(response => response.ok && tone.play()).catch(report)
 </script>
 `
 	// Chromium accepts text without any question, even if somebody could have changed it on the way.
@@ -59,8 +59,8 @@ type website struct {
 	before int
 
 	mu sync.Mutex
-	// permission is closed as soon as the page may play the tone during the current visit.
-	permission chan struct{}
+	// permission is closed as soon as the page may play the tone during the current visit, and over at the end of the visit.
+	permission, over chan struct{}
 }
 
 // addWebsite adds the page to the web server of the lab.
@@ -74,12 +74,14 @@ func (c palliumClient) addWebsite() *website {
 	w.server.Handle("/tone.wav", func(response http.ResponseWriter, r *http.Request) {
 		http.ServeContent(response, r, "tone.wav", time.Time{}, bytes.NewReader(waveFile(toneDuration)))
 	})
-	w.server.Handle("/permission", func(_ http.ResponseWriter, r *http.Request) {
+	w.server.Handle("/permission", func(response http.ResponseWriter, r *http.Request) {
 		w.mu.Lock()
-		permission := w.permission
+		permission, over := w.permission, w.over
 		w.mu.Unlock()
 		select {
 		case <-permission:
+		case <-over:
+			response.WriteHeader(http.StatusForbidden)
 		case <-r.Context().Done():
 		}
 	})
@@ -152,13 +154,18 @@ func (w *website) expectClient(t *testing.T, addresses ...netip.Addr) {
 	}
 }
 
-// startVisit has to be called before a browser starts.
+// startVisit has to be called before a browser starts. It ends the previous visit, whose browser possibly still runs. Its page then
+// gets the answer that it must not play the tone. Without an answer, it could report a problem during the new visit, because Firefox
+// gives up a request that waits for five seconds after a change of the network, such as the end of the check for duplicate addresses.
 func (w *website) startVisit() {
-	w.before = len(w.server.Requests())
-	w.cookies.clear()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.permission = make(chan struct{})
+	if w.over != nil {
+		close(w.over)
+	}
+	w.permission, w.over = make(chan struct{}), make(chan struct{})
+	w.before = len(w.server.Requests())
+	w.cookies.clear()
 }
 
 // configure creates a file in the directory /etc of the client, which ends together with the lab.
