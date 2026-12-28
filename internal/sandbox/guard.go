@@ -66,6 +66,9 @@ func (g *guard) close() []string {
 // newPlace returns the current path of the file if it is another one than at the beginning.
 func (f guardedFile) newPlace() string {
 	place, err := os.Readlink(sysutil.DescriptorPath(f.File))
+	if errors.Is(err, unix.ENAMETOOLONG) { // It is possible to create such a path in several steps.
+		return fmt.Sprintf("a path with more than %d bytes", unix.PathMax-1)
+	}
 	if err != nil || place == f.place {
 		return ""
 	}

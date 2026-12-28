@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestGuard(t *testing.T) {
@@ -54,6 +56,42 @@ func TestGuard(t *testing.T) {
 	}
 	if again := g.close(); again != nil {
 		t.Errorf("got the warnings %q for the second time", again)
+	}
+}
+
+// TestGuardLongPath moves a file to a path that is too long for most system calls.
+func TestGuardLongPath(t *testing.T) {
+	directory := newHost(t, "/secret").root
+	g := newGuard([]string{directory + "/secret"})
+	defer g.close()
+	where, err := os.OpenRoot(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range unix.PathMax/unix.NAME_MAX + 1 {
+		name := strings.Repeat("x", unix.NAME_MAX)
+		if err := where.Mkdir(name, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		next, err := where.OpenRoot(name)
+		where.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		where = next
+	}
+	defer where.Close()
+	below, err := where.Open(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer below.Close()
+	if err := unix.Renameat(unix.AT_FDCWD, directory+"/secret", int(below.Fd()), "new"); err != nil {
+		t.Fatal(err)
+	}
+	want := directory + "/secret, which the profile excludes, is now at a path with more than 4095 bytes."
+	if got := g.close(); len(got) != 1 || !strings.HasPrefix(got[0], want) {
+		t.Errorf("got the warnings %q, want %q", got, want)
 	}
 }
 
