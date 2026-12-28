@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -136,6 +137,11 @@ func (n *node) contains(f func(*node) bool) bool {
 
 func (n *node) hasRule(kind kind) bool { return n != nil && n.rule != nil && n.rule.kind == kind }
 
+// isPlace says whether there is a mount in this directory. If the directory does not exist, the init process creates it.
+func (n *node) isPlace() bool {
+	return n.contains(func(child *node) bool { return child.hasRule(allowed) || child.hasRule(mounted) })
+}
+
 // apply adds a rule for a file or directory.
 func (n *node) apply(r rule) error {
 	switch old := n.rule; {
@@ -164,10 +170,45 @@ func (v *view) isVisible(name string) bool {
 	return visible
 }
 
+// source returns the path on the host of the file that programs see at a path in the sandbox, as far as the rules so far are concerned.
+// The path must not contain links. If there is no file of the host, the result is empty. This function does not consider what is
+// excluded. It also returns the node with the path, if there is one.
+func (v *view) source(name string) (string, *node) {
+	file, n := "", &v.root
+	for _, part := range splitPath(name) {
+		n = n.child(part)
+		switch {
+		case n.hasRule(allowed):
+			file = n.path
+		case n.hasRule(mounted) && isBind(n.rule.mount):
+			file = n.rule.mount.Source
+		case n.hasRule(mounted):
+			file = ""
+		case file != "":
+			file = path.Join(file, part)
+		}
+	}
+	return file, n
+}
+
 // isAvailable says whether programs see a file of the host at any path.
-func (v *view) isAvailable(name string) bool {
-	return v.isVisible(name) || v.root.contains(func(n *node) bool {
-		if !n.hasRule(mounted) || !isBind(n.rule.mount) || !isInside(name, n.rule.mount.Source) {
+func (v *view) isAvailable(name string) bool { return v.isVisible(name) || v.isMounted(name, false) }
+
+// isChangeable says whether the programs can change what is in a directory of the host, regardless of the path at which they see it. In
+// /etc, they usually only change the files of the session.
+func (v *view) isChangeable(directory string) bool {
+	isAvailable := v.isAvailable(directory)
+	if isInside(directory, etcDirectory) {
+		isAvailable = v.isMounted(directory, true)
+	}
+	return isAvailable && v.host.canChange(directory)
+}
+
+// isMounted says whether programs see a file of the host because of a bind mount. The last argument says whether it has to be the
+// original, see [netns.Mount].
+func (v *view) isMounted(name string, original bool) bool {
+	return v.root.contains(func(n *node) bool {
+		if !n.hasRule(mounted) || !isBind(n.rule.mount) || original && !n.rule.mount.Original || !isInside(name, n.rule.mount.Source) {
 			return false
 		}
 		source, isExcluded := v.existing(n.rule.mount.Source), false
@@ -187,128 +228,108 @@ func isInside(name, directory string) bool {
 	return directory == "/" || name == directory || strings.HasPrefix(name, directory+"/")
 }
 
-// canChange says whether the programs could change what is in a directory of the host. If the directory is not the original, it is
-// that of the session.
-func (v *view) canChange(directory string, original bool) bool {
-	return (original || !isInside(directory, etcDirectory)) && v.host.canChange(directory)
+// add adds a rule for all files of the host that match a path or pattern. Those that do not exist are ignored.
+func (v *view) add(pattern string, r rule) error {
+	return v.addFound(&lookup{host: v.host}, pattern, r)
 }
 
-// add adds a rule for all files that match a path or pattern. Those that do not exist are ignored.
-func (v *view) add(pattern string, r rule) error { return v.addIn("/", splitPath(pattern), pattern, r) }
+// excludeVisible excludes the files that programs see at a path or pattern. They can be other ones than those of the host with this path,
+// because of the mounts and because the links on the way lead to another place. The rule is always at the path on the host, so that a
+// file is not available at any path. All mounts have to be known already.
+func (v *view) excludeVisible(pattern string) error {
+	return v.addFound(&lookup{host: v.host, sandbox: v}, pattern, rule{kind: denied, custom: true})
+}
 
-// addIn is like add, but the names are the part of the pattern that is relative to a directory.
-func (v *view) addIn(directory string, names []string, pattern string, r rule) error {
-	search := lookup{host: v.host}
-	paths, err := search.find(directory, names, pattern)
+// addFound adds a rule for everything that matches a path or pattern.
+func (v *view) addFound(search *lookup, pattern string, r rule) error {
+	matches, err := search.find(pattern)
 	if err != nil {
 		return err
 	}
-	name := path.Join(append([]string{directory}, names...)...)
-	isSingle := !isPattern(pattern) || slices.Equal(paths, []string{name})
+	name := path.Join("/", pattern)
+	isSingle := !isPattern(pattern) || len(matches) == 1 && matches[0].name == name
 	r.pattern = !isSingle
-	for _, name := range paths {
-		file, links := search.trace(name)
+	for _, m := range matches {
 		if r.kind == allowed {
-			for _, link := range links {
+			for _, link := range m.links {
 				v.node(link.path).link = link.text
 			}
 		}
-		if inProc(file) {
+		if inProc(m.file) {
 			switch {
-			case r.kind == allowed || len(links) > 0: // All of it is accessible anyway, but maybe not a link to it.
+			case r.kind == allowed || len(m.links) > 0: // All of it is accessible anyway, but maybe not a link to it.
 				continue
-			case v.host.ofProcess(file) && r.pattern:
+			case v.host.ofProcess(m.file) && r.pattern:
 				continue
-			case v.host.ofProcess(file):
+			case v.host.ofProcess(m.file):
 				return errProc
 			}
 		}
-		if file == "" {
+		if !m.exists {
 			continue
 		}
-		if file == "/" && r.kind == allowed {
+		if m.file == "/" && r.kind == allowed {
 			return fmt.Errorf("%s stands for the root directory, which cannot be available as a whole. Use the pattern /* instead", pattern)
 		}
-		if r.custom && (r.kind == allowed || isSingle) {
-			v.checkLinks(links, file, r.kind)
+		if r.kind == allowed && r.custom {
+			v.checkLinks(search, m.destination)
+		}
+		file, n := search.locate(m.file)
+		if file == "" || n.hasRule(mounted) || search.isNew(m.file) { // The rule is about the mount itself, or about a directory for it.
+			file = m.file
 		}
 		if err := v.node(file).apply(r); err != nil {
 			return err
 		}
 	}
-	if r.kind == denied && isSingle && len(paths) == 0 && len(search.failures) == 0 {
-		v.checkMissing(pattern, name)
+	if r.kind == denied && isSingle {
+		target := search.trace(name)
+		exists := len(matches) > 0 && matches[0].exists && !search.isNew(target.file)
+		if exists || len(search.failures) > 0 {
+			v.checkLinks(search, target)
+		} else {
+			v.checkMissing(search, target, pattern)
+		}
 	}
 	v.checkFailures(pattern, r.kind, search.failures)
 	return nil
 }
 
-// excludeMounted applies a rule to the files that programs see at the path or pattern because of a mount. As the host has them at
-// another path, the rule moves there, so that they are not available at any path. The mounts have to be known already.
-func (v *view) excludeMounted(pattern string) error {
-	names, r := splitPath(pattern), rule{kind: denied, custom: true, pattern: isPattern(pattern)}
-	count := len(names) // of those before the first one that stands for several files
-	if r.pattern {
-		count = slices.IndexFunc(names, isPattern)
-	}
-	directory, _, err := v.follow("/"+path.Join(names[:count]...), true)
-	if err != nil {
-		return nil // Programs do not find anything there either.
-	}
-	names = append(splitPath(directory), names[count:]...)
-	var mounts []*node
-	v.root.contains(func(n *node) bool {
-		if n.hasRule(mounted) {
-			mounts = append(mounts, n)
-		}
-		return false
-	})
-	slices.SortStableFunc(mounts, func(a, b *node) int { return len(splitPath(b.path)) - len(splitPath(a.path)) })
-	for _, n := range mounts {
-		rests, err := remainders(names, splitPath(n.path))
-		if err != nil {
-			return err
-		}
-		for _, rest := range rests {
-			isSame := len(rest) == 0 || slices.Equal(rest, []string{"**"})
-			switch m := n.rule.mount; {
-			case isSame && !r.pattern:
-				err = n.apply(r)
-			case !isSame && isBind(m) && m.Source != n.path: // Otherwise, the pattern does not matter, or the rule exists already.
-				err = v.addIn(m.Source, rest, pattern, r)
-			}
-			if err != nil {
-				return err
-			}
-		}
-		if !r.pattern && len(rests) > 0 {
-			break // Programs only see what is in the innermost mount.
-		}
-	}
-	return nil
-}
-
 // checkLinks makes sure that the programs do not decide where the path of a rule leads. In the next session, a link could lead to
-// another file. If it is excluded, this only matters if programs can access the present one otherwise.
-func (v *view) checkLinks(links []link, file string, kind kind) {
-	for _, link := range links {
+// another file. The one of this session could already be in the place of a file that the user has excluded.
+func (v *view) checkLinks(search *lookup, target destination) {
+	file, _ := search.locate(target.file)
+	for _, link := range target.links {
+		name, _ := search.locate(link.path)
+		if name == "" {
+			continue // Programs cannot change the links that only exist because of the rules.
+		}
 		v.checks = append(v.checks, func() error {
-			directory := path.Dir(link.path)
-			if !v.isAvailable(directory) || !v.canChange(directory, false) || kind == denied && !v.isAvailable(path.Dir(file)) {
+			if !v.isChangeable(path.Dir(name)) {
 				return nil
 			}
-			return fmt.Errorf("%s is a symbolic link, and the programs in the sandbox could change where it leads. Use the path %s instead", link.path, file)
+			return fmt.Errorf("%s is a symbolic link, and the programs in the sandbox could change where it leads. Use the path %s instead",
+				name, cmp.Or(file, target.file))
 		})
 	}
 }
 
-// checkMissing warns the user if a path that does not exist should be excluded, but only if the programs could have renamed it. The
-// path in the profile can be another one.
-func (v *view) checkMissing(pattern, name string) {
+// checkMissing warns the user if a path that does not exist should be excluded, but only if the programs could have renamed the file, or
+// could have replaced something on the way to it by a link.
+func (v *view) checkMissing(search *lookup, target destination, pattern string) {
+	var directories []string
+	if file, _ := search.locate(target.file); file != "" {
+		directories = append(directories, v.nearestDirectory(file))
+	}
+	for _, link := range target.links {
+		if name, _ := search.locate(link.path); name != "" {
+			directories = append(directories, path.Dir(name))
+		}
+	}
 	v.checks = append(v.checks, func() error {
-		if directory := v.nearestDirectory(name); v.isAvailable(directory) && v.canChange(directory, false) {
-			v.warnings = append(v.warnings, fmt.Sprintf("The sandbox does not exclude %s, because there is no such file. If it has got another "+
-				"name, programs can access it.", pattern))
+		warning := fmt.Sprintf("The sandbox does not exclude %s, because there is no such file. If it has got another name, programs can access it.", pattern)
+		if slices.ContainsFunc(directories, v.isChangeable) && !slices.Contains(v.warnings, warning) {
+			v.warnings = append(v.warnings, warning)
 		}
 		return nil
 	})
@@ -337,10 +358,9 @@ func (v *view) checkFailures(pattern string, kind kind, failures []failure) {
 // nearestDirectory returns the real path of a directory if it is accessible, or else of the next one above it.
 func (v *view) nearestDirectory(name string) string {
 	for {
-		search := lookup{host: v.host}
 		if _, err := v.host.stat(name); err == nil {
-			if directory, _ := search.trace(name); directory != "" {
-				return directory
+			if target := (&lookup{host: v.host}).trace(name); target.exists {
+				return target.file
 			}
 		}
 		if name = path.Dir(name); name == "/" {
@@ -368,35 +388,34 @@ func (h host) ofProcess(name string) bool {
 
 // place adds a mount. The files of the host that are visible have to be known already, because the path can contain links.
 func (v *view) place(m netns.Mount, custom bool) error {
-	search := lookup{host: v.host}
+	search := &lookup{host: v.host}
 	if isBind(m) && custom {
-		file, links := search.trace(m.Source)
-		if file == "" {
+		source := search.trace(m.Source)
+		if !source.exists {
 			err := error(unix.ENOENT)
 			if len(search.failures) > 0 {
 				err = search.failures[0].err
 			}
 			return fmt.Errorf("cannot mount %v: %w", m, &fs.PathError{Op: "open", Path: m.Source, Err: err})
 		}
-		v.checkLinks(links, file, allowed)
-		m.Source = file
+		v.checkLinks(search, source)
+		m.Source = source.file
 	}
-	where, links, err := v.follow(m.Target, false)
+	target, err := v.mountPoint(m.Target)
 	if err != nil {
 		return fmt.Errorf("cannot mount %v: %w", m, err)
 	}
-	v.checkLinks(links, where, allowed)
-	m.Target = where
+	v.checkLinks(search, target)
+	m.Target = target.file
 	if inProc(m.Target) && v.host.ofProcess(m.Target) {
 		return errProc
 	}
 	return v.node(m.Target).apply(rule{kind: mounted, mount: m, custom: custom})
 }
 
-// follow returns the real path of a file in the sandbox, and the symbolic links on the way. As far as it is in a mount that exists
-// already, these links are not included. The last argument says whether to follow a link at the end that only exists because of the
-// rules. A mount would replace it.
-func (v *view) follow(name string, last bool) (string, []link, error) {
+// mountPoint returns where the path for a mount leads. As far as it is in another mount, the links are not included, because the order of
+// the mounts in the profile must not matter. If there is a link at the end that only exists because of the rules, the mount replaces it.
+func (v *view) mountPoint(name string) (destination, error) {
 	where, names := "/", splitPath(name)
 	var links []link
 	for len(names) > 0 {
@@ -405,7 +424,7 @@ func (v *view) follow(name string, last bool) (string, []link, error) {
 		text := ""
 		if v.isVisible(next) {
 			text, _ = (&lookup{host: v.host}).readLink(next)
-		} else if n := v.existing(next); n != nil && n.rule == nil && (len(names) > 0 || last) {
+		} else if n := v.existing(next); n != nil && n.rule == nil && len(names) > 0 {
 			text = n.link
 		}
 		if text == "" {
@@ -413,14 +432,14 @@ func (v *view) follow(name string, last bool) (string, []link, error) {
 			continue
 		}
 		if links = append(links, link{next, text}); len(links) > maxLinks {
-			return "", nil, unix.ELOOP
+			return destination{}, unix.ELOOP
 		}
 		if path.IsAbs(text) {
 			where = "/"
 		}
 		names = append(splitPath(text), names...)
 	}
-	return where, links, nil
+	return destination{file: where, links: links}, nil
 }
 
 // layout is the result of the rules.
@@ -503,7 +522,7 @@ func (b *builder) add(target string, n *node, c content) {
 		if isBind(m) {
 			c = content{kind: hostFile, origin: m.Source, rules: b.view.existing(m.Source), original: m.Original}
 		}
-		if isBind(m) && m.Source == "/" && !m.Original {
+		if isBind(m) && m.Source == "/" && !m.Original && !n.child(path.Base(etcDirectory)).hasRule(mounted) {
 			// This directory is the only one that belongs to the session, so it needs other settings, see mounts.
 			b.mounts = append(b.mounts, netns.Mount{Source: etcDirectory, Target: path.Join(target, etcDirectory)})
 		}
@@ -554,7 +573,8 @@ func (b *builder) addEntries(target string, n *node, c content) {
 			}
 		}
 	}
-	changeable := c.kind == hostFile && b.view.canChange(c.origin, c.original)
+	isLost := isInside(c.origin, etcDirectory) && !c.original // Then, the changes only have an effect in this session.
+	changeable := c.kind == hostFile && !isLost && b.view.host.canChange(c.origin)
 	for _, name := range names {
 		b.add(path.Join(target, name), n.child(name), c.entry(name, changeable))
 	}
@@ -592,10 +612,8 @@ func (b *builder) needsProtection(n *node, c content) bool {
 	if !hasRules {
 		return false
 	}
-	// The place of a mount does not have to exist yet.
-	search := lookup{host: b.view.host}
-	name, links := search.trace(c.origin)
-	return name != "" && len(links) == 0
+	file := (&lookup{host: b.view.host}).trace(c.origin)
+	return file.exists && len(file.links) == 0 // The place of a mount does not have to exist yet.
 }
 
 // emptyDirectory returns a mount for a directory that only contains what other mounts put into it. Many programs do not work if they

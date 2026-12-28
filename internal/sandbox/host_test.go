@@ -48,6 +48,16 @@ func writeFiles(t *testing.T, h host, files ...string) {
 	}
 }
 
+// matchNames returns the paths that match, in alphabetical order.
+func matchNames(matches []match) []string {
+	var names []string
+	for _, m := range matches {
+		names = append(names, m.name)
+	}
+	slices.Sort(names)
+	return names
+}
+
 func TestFind(t *testing.T) {
 	h := newHost(t,
 		"/dev/video0", "/dev/video1", "/dev/video10", "/dev/video-link -> video0", "/dev/dangling -> missing", "/dev/.hidden", "/dev/null",
@@ -75,7 +85,7 @@ func TestFind(t *testing.T) {
 		"set":                   {"/dev/video[0-9]", []string{"/dev/video0", "/dev/video1"}},
 		"negated set":           {"/dev/video[!0]*", []string{"/dev/video-link", "/dev/video1", "/dev/video10"}},
 		"everything":            {"/*", []string{"/a", "/data", "/dev"}},
-		"not hidden":            {"/dev/*d*n", []string{}},
+		"not hidden":            {"/dev/*d*n", nil},
 		"hidden":                {"/dev/.*", []string{"/dev/.hidden"}},
 		"in directory":          {"/a/*/file", []string{"/a/b/file", "/a/link/file"}},
 		"slash after pattern":   {"/a/*/", []string{"/a/b", "/a/link"}},
@@ -101,9 +111,8 @@ func TestFind(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			search := lookup{host: h}
-			got, err := search.find("/", splitPath(test.pattern), test.pattern)
-			slices.Sort(got)
-			if err != nil || !slices.Equal(got, test.want) || len(search.failures) > 0 {
+			matches, err := search.find(test.pattern)
+			if got := matchNames(matches); err != nil || !slices.Equal(got, test.want) || len(search.failures) > 0 {
 				t.Errorf("%s: got (%q, %v), want %q; failures: %v", test.pattern, got, err, test.want, search.failures)
 			}
 		})
@@ -111,14 +120,20 @@ func TestFind(t *testing.T) {
 
 	t.Run("invalid", func(t *testing.T) {
 		const want = "the pattern /dev/[z-a] is invalid"
-		if got, err := (&lookup{host: h}).find("/dev", []string{"[z-a]"}, "/dev/[z-a]"); err == nil || !strings.HasPrefix(err.Error(), want) {
-			t.Errorf("got (%q, %v), want the error %q", got, err, want)
+		if got, err := (&lookup{host: h}).find("/dev/[z-a]"); err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("got (%+v, %v), want the error %q", got, err, want)
 		}
 	})
-	t.Run("in a directory", func(t *testing.T) { // Its path is not a pattern.
-		h := newHost(t, "/*/file", "/x/file")
-		if got, err := (&lookup{host: h}).find("/*", []string{"f*"}, "/data/f*"); err != nil || !slices.Equal(got, []string{"/*/file"}) {
-			t.Errorf("got (%q, %v)", got, err)
+	t.Run("destinations", func(t *testing.T) {
+		h := newHost(t, "/a/b/file", "/a/link -> b", "/a/other -> /missing/x", "/data -> a")
+		got, err := (&lookup{host: h}).find("/data/*")
+		want := []match{
+			{"/data/b", destination{"/a/b", []link{{"/data", "a"}}, true}},
+			{"/data/link", destination{"/a/b", []link{{"/data", "a"}, {"/a/link", "b"}}, true}},
+			{"/data/other", destination{"/missing/x", []link{{"/data", "a"}, {"/a/other", "/missing/x"}}, false}},
+		}
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("got (%+v, %v), want %+v", got, err, want)
 		}
 	})
 	t.Run("without permission", func(t *testing.T) {
@@ -133,17 +148,17 @@ func TestFind(t *testing.T) {
 			t.Cleanup(func() { os.Chmod(h.root+name, 0o700) })
 		}
 		for pattern, test := range map[string]struct{ files, failures []string }{
-			"/*/*":                    {[]string{"/open/file"}, []string{"/unreadable", "/closed/directory"}},
+			"/*/*":                    {[]string{"/open/file"}, []string{"/closed/directory", "/unreadable"}},
 			"/*/file":                 {[]string{"/open/file", "/unreadable/file"}, []string{"/closed/file"}},
-			"/closed/directory/file":  {nil, []string{"/closed/directory/file"}},
+			"/closed/directory/file":  {nil, []string{"/closed/directory"}},
 			"/closed/directory/":      {nil, []string{"/closed/directory"}},
 			"/unreadable/**/file":     {[]string{"/unreadable/file"}, []string{"/unreadable"}},
-			"/closed/**/file":         {nil, []string{"/closed/directory", "/closed/file"}},
+			"/closed/**/file":         {nil, []string{"/closed/directory", "/closed/file", "/closed/directory/file"}},
 			"/open/file/below/a/file": {},
 		} {
 			search := lookup{host: h}
-			files, err := search.find("/", splitPath(pattern), pattern)
-			slices.Sort(files)
+			matches, err := search.find(pattern)
+			files := matchNames(matches)
 			var failures []string
 			for _, failure := range search.failures {
 				if failures = append(failures, failure.path); !errors.Is(failure.err, fs.ErrPermission) {
@@ -157,39 +172,6 @@ func TestFind(t *testing.T) {
 	})
 }
 
-func TestRemainders(t *testing.T) {
-	for _, test := range []struct {
-		pattern, directory string
-		want               []string
-	}{
-		{"/data/secret", "/data", []string{"secret"}},
-		{"/data/secret", "/", []string{"data/secret"}},
-		{"/data", "/data", []string{""}},
-		{"/data", "/data/secret", nil},
-		{"/data/secret", "/dat", nil},
-		{"/home/*/.ssh/*", "/home/jane", []string{".ssh/*"}},
-		{"/home/*/.ssh", "/home/.jane", nil},
-		{"/home/.*/key", "/home/.jane", []string{"key"}},
-		{"/**/key", "/home/jane", []string{"**/key"}},
-		{"/**/key", "/home/.jane", nil},
-		{"/**/jane/**/key", "/home/jane/a", []string{"**/jane/**/key", "**/key"}},
-		{"/**/a/b", "/a/a", []string{"**/a/b", "b"}},
-		{"/**/**/a", "/a/a", []string{"**/**/a", "**/a", ""}},
-		{"/home/**", "/home/jane", []string{"**"}},
-		{"/home/jane/**/key", "/home/jane", []string{"**/key"}},
-		{"/[ab]/?/c", "/a/b", []string{"c"}},
-	} {
-		rests, err := remainders(splitPath(test.pattern), splitPath(test.directory))
-		var got []string
-		for _, rest := range rests {
-			got = append(got, strings.Join(rest, "/"))
-		}
-		if err != nil || !slices.Equal(got, test.want) {
-			t.Errorf("%s in %s: got (%q, %v), want %q", test.pattern, test.directory, got, err, test.want)
-		}
-	}
-}
-
 func TestTrace(t *testing.T) {
 	h := newHost(t,
 		"/usr/bin/tool", "/bin -> usr/bin", "/absolute -> /bin/tool", "/a/b/absolute -> /usr", "/a/b/up -> ../../bin", "/a/b/beyond -> ../../../../usr", "/loop -> loop",
@@ -198,45 +180,40 @@ func TestTrace(t *testing.T) {
 	)
 	h.replaced = []string{"/etc/resolv.conf"}
 	for name, test := range map[string]struct {
-		path, want string
-		links      []link
+		path string
+		want destination
 	}{
-		"file":         {"/usr/bin/tool", "/usr/bin/tool", nil},
-		"root":         {"/", "/", nil},
-		"missing":      {"/usr/missing", "", nil},
-		"link":         {"/bin", "/usr/bin", []link{{"/bin", "usr/bin"}}},
-		"below link":   {"/bin/tool", "/usr/bin/tool", []link{{"/bin", "usr/bin"}}},
-		"chain":        {"/absolute", "/usr/bin/tool", []link{{"/absolute", "/bin/tool"}, {"/bin", "usr/bin"}}},
-		"to directory": {"/a/b/absolute/bin", "/usr/bin", []link{{"/a/b/absolute", "/usr"}}},
-		"parent":       {"/a/b/up/tool", "/usr/bin/tool", []link{{"/a/b/up", "../../bin"}, {"/bin", "usr/bin"}}},
-		"beyond root":  {"/a/b/beyond", "/usr", []link{{"/a/b/beyond", "../../../../usr"}}},
-		"to root":      {"/root", "/", []link{{"/root", "/"}}},
-		"same":         {"/self/usr", "/usr", []link{{"/self", "."}}},
-		"dangling":     {"/dangling", "", []link{{"/dangling", "missing/file"}}},
-		"in proc":      {"/mounts", "/proc/self/mounts", []link{{"/mounts", "/proc/self/mounts"}}},
-		"through proc": {"/proc-parent", "/usr/bin", []link{{"/proc-parent", "/proc/../bin"}, {"/bin", "usr/bin"}}},
-		"replaced":     {"/etc/resolv.conf", "", nil}, // The directory does not exist.
-		"through file": {"/through-file", "", []link{{"/through-file", "usr/bin/tool/../tool"}}},
-		"in file":      {"/in-file", "", []link{{"/in-file", "usr/bin/tool/."}}},
-		"file as path": {"/usr/bin/tool/..", "", nil},
+		"file":         {"/usr/bin/tool", destination{"/usr/bin/tool", nil, true}},
+		"root":         {"/", destination{"/", nil, true}},
+		"missing":      {"/usr/missing/file", destination{"/usr/missing/file", nil, false}},
+		"link":         {"/bin", destination{"/usr/bin", []link{{"/bin", "usr/bin"}}, true}},
+		"below link":   {"/bin/tool", destination{"/usr/bin/tool", []link{{"/bin", "usr/bin"}}, true}},
+		"chain":        {"/absolute", destination{"/usr/bin/tool", []link{{"/absolute", "/bin/tool"}, {"/bin", "usr/bin"}}, true}},
+		"to directory": {"/a/b/absolute/bin", destination{"/usr/bin", []link{{"/a/b/absolute", "/usr"}}, true}},
+		"parent":       {"/a/b/up/tool", destination{"/usr/bin/tool", []link{{"/a/b/up", "../../bin"}, {"/bin", "usr/bin"}}, true}},
+		"beyond root":  {"/a/b/beyond", destination{"/usr", []link{{"/a/b/beyond", "../../../../usr"}}, true}},
+		"to root":      {"/root", destination{"/", []link{{"/root", "/"}}, true}},
+		"same":         {"/self/usr", destination{"/usr", []link{{"/self", "."}}, true}},
+		"dangling":     {"/dangling/x", destination{"/missing/file/x", []link{{"/dangling", "missing/file"}}, false}},
+		"loop":         {"/loop", destination{"/loop", slices.Repeat([]link{{"/loop", "loop"}}, maxLinks+1), false}},
+		"in proc":      {"/mounts", destination{"/proc/self/mounts", []link{{"/mounts", "/proc/self/mounts"}}, true}},
+		"through proc": {"/proc-parent", destination{"/usr/bin", []link{{"/proc-parent", "/proc/../bin"}, {"/bin", "usr/bin"}}, true}},
+		"replaced":     {"/etc/resolv.conf", destination{"/etc/resolv.conf", nil, false}}, // The directory does not exist.
+		"through file": {"/through-file", destination{"/usr/bin/tool", []link{{"/through-file", "usr/bin/tool/../tool"}}, false}},
+		"in file":      {"/in-file", destination{"/usr/bin/tool", []link{{"/in-file", "usr/bin/tool/."}}, false}},
+		"file as path": {"/usr/bin/tool/..", destination{"/usr/bin", nil, false}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, links := (&lookup{host: h}).trace(test.path)
-			if got != test.want || !reflect.DeepEqual(links, test.links) {
-				t.Errorf("%s: got (%q, %q), want (%q, %q)", test.path, got, links, test.want, test.links)
+			if got := (&lookup{host: h}).trace(test.path); !reflect.DeepEqual(got, test.want) {
+				t.Errorf("%s: got %+v, want %+v", test.path, got, test.want)
 			}
 		})
 	}
-	t.Run("loop", func(t *testing.T) {
-		if got, links := (&lookup{host: h}).trace("/loop"); got != "" || len(links) != maxLinks+1 {
-			t.Errorf("got (%q, %q)", got, links)
-		}
-	})
 	t.Run("replaced link", func(t *testing.T) {
 		h := newHost(t, "/etc/resolv.conf -> /run/missing")
 		h.replaced = []string{"/etc/resolv.conf"}
-		if got, links := (&lookup{host: h}).trace("/etc/resolv.conf"); got != "/etc/resolv.conf" || links != nil {
-			t.Errorf("got (%q, %q)", got, links)
+		if got, want := (&lookup{host: h}).trace("/etc/resolv.conf"), (destination{"/etc/resolv.conf", nil, true}); !reflect.DeepEqual(got, want) {
+			t.Errorf("got %+v, want %+v", got, want)
 		}
 	})
 }

@@ -662,12 +662,24 @@ func TestExcludedFiles(t *testing.T) {
 	})
 	t.Run("virtual home", func(t *testing.T) {
 		// The path is the one that programs see. A file with the same path on the host does not matter.
-		virtualUser(t, "excluding")
+		home := virtualUser(t, "excluding") + "/home"
 		const properties = `"virtuser": {"name": "excluding", "skeleton": false}`
 		inSandbox(t, "{"+user+properties+"}", "mkdir hidden; for path in visible key hidden/file; do echo $path > $path; done")
 		script := `cat visible; for path in key hidden/file; do cat $path 2>&1 | sed 's/.*: //'; done; mv key new 2>&1 | sed 's/.*: //'`
-		expectText(t, inSandbox(t, "{"+user+properties+`, "paths": {"blacklist": ["/home/excluding/key", "/home/excluding/hid*"]}}`, script),
-			"visible\n"+strings.Repeat("Permission denied\n", 2)+"Device or resource busy\n")
+		excluding := "{" + user + properties + `, "paths": {"blacklist": ["/home/excluding/key", "/home/excluding/hid*"]}}`
+		expectText(t, inSandbox(t, excluding, script), "visible\n"+strings.Repeat("Permission denied\n", 2)+"Device or resource busy\n")
+
+		// Without this rule, a program can prepare the next session. The link only leads to the file in the sandbox.
+		inSandbox(t, "{"+user+properties+"}", "mv key .new; ln -s /home/excluding/.new key")
+		pallium(t, "exec", fmt.Sprintf(`{"sandbox": %s}`, excluding), "true").expect(t, 1, "", fmt.Sprintf("Error: cannot restrict the file system: "+
+			"%s/key is a symbolic link, and the programs in the sandbox could change where it leads. Use the path %[1]s/.new instead\n", home))
+		for _, link := range []string{"true", "ln -s /nowhere key"} {
+			inSandbox(t, "{"+user+properties+"}", "rm -f key; "+link)
+			got := runCommand(t, exec.Command("pallium", "exec", fmt.Sprintf(`{"sandbox": %s}`, excluding), "cat", ".new"), "")
+			if got.status != 0 || got.stdout != "key\n" || !strings.Contains(got.stderr, "The sandbox does not exclude /home/excluding/key, because there is no such file.") {
+				t.Errorf("%s: got %+v, want a warning", link, got)
+			}
+		}
 	})
 	t.Run("etc", func(t *testing.T) {
 		expectText(t, inSandbox(t, profile, `(echo x > /etc/resolv.conf) 2>&1 | sed 's/.*: //'; (echo x > /etc/new) 2>&1 | sed 's/.*: //'`), strings.Repeat("Read-only file system\n", 2))

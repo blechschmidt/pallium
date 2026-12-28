@@ -1,13 +1,11 @@
 package sandbox
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -37,14 +35,16 @@ type host struct {
 	programs *netns.User
 }
 
-// lookup searches for files of the host. It also remembers the files about which it could not find out anything, although they
-// may exist.
+// lookup searches for files. It also remembers the files of the host about which it could not find out anything, although they may
+// exist. Only find and trace expect paths with symbolic links. For the other methods, there can only be one at the end.
 type lookup struct {
 	host
+	// sandbox is the file system to which the paths belong. If it is nil, this is the host.
+	sandbox  *view
 	failures []failure
 }
 
-// failure is the reason why nothing is known about a file, or about the entries of a directory.
+// failure is the reason why nothing is known about a file of the host, or about the entries of a directory.
 type failure struct {
 	path string
 	err  error
@@ -67,102 +67,75 @@ func splitPath(path string) []string {
 // isPattern says whether a path can stand for several files.
 func isPattern(path string) bool { return strings.ContainsAny(path, "*?[") }
 
-// find returns the files in a directory that a path or a pattern stands for. The names are its part that is relative to the
-// directory. As in a shell, "*", "?" and "[…]" do not stand for a dot at the beginning of a name. In this way, a pattern does not
-// include hidden files by accident. "**" as a whole name stands for any number of directories, including none, but it does not
-// follow symbolic links.
-func (l *lookup) find(directory string, names []string, pattern string) ([]string, error) {
-	paths := []string{strings.TrimSuffix(directory, "/")}
+// destination is where a path leads.
+type destination struct {
+	file   string // the path without symbolic links, or the one that the file would have if it does not exist
+	links  []link // the links on the way
+	exists bool
+}
+
+// match is a file or directory for which a path or pattern stands.
+type match struct {
+	name string // the path that matches
+	destination
+}
+
+// find returns everything that matches a path or pattern, including links that lead nowhere. As in a shell, "*", "?" and "[…]" do not
+// stand for a dot at the beginning of a name. In this way, a pattern does not include hidden files by accident. "**" as a whole name
+// stands for any number of directories, including none, but it does not follow symbolic links.
+func (l *lookup) find(pattern string) ([]match, error) {
+	matches := []match{{destination: destination{file: "/", exists: true}}}
+	names := splitPath(pattern)
 	for i, name := range names {
 		if name == "**" && i == len(names)-1 {
 			break // A rule for a directory applies to everything in it.
 		}
-		matches, err := compilePattern(name)
+		fits, err := compilePattern(name)
 		if err != nil {
 			return nil, fmt.Errorf("the pattern %s is invalid: %w", pattern, err)
 		}
-		var next []string
-		for _, directory := range paths {
+		var next []match
+		for _, directory := range matches {
 			switch {
+			case !directory.exists:
 			case name == "**":
 				next = append(next, l.directoriesIn(directory)...)
 			case isPattern(name):
-				next = append(next, l.entries(directory, matches)...)
+				for _, entry := range l.entries(directory.file) {
+					if fits(entry.name) {
+						next = append(next, l.enter(directory, entry.name)...)
+					}
+				}
 			default:
-				next = append(next, directory+"/"+name)
+				next = append(next, l.enter(directory, name)...)
 			}
 		}
-		paths = next
+		matches = next
 	}
-	return slices.DeleteFunc(paths, func(path string) bool {
-		if strings.HasSuffix(pattern, "/") { // This stands for a directory.
-			_, err := l.stat(path)
-			l.failed(path, err)
-			return err != nil
-		}
-		_, exists := l.readLink(path)
-		return !exists
-	}), nil
+	if strings.HasSuffix(pattern, "/") { // This stands for a directory.
+		matches = slices.DeleteFunc(matches, func(m match) bool { return !m.exists || !l.isDirectory(m.file) })
+	}
+	return matches, nil
 }
 
-// entries returns the entries of a directory whose names match.
-func (l *lookup) entries(directory string, matches func(name string) bool) []string {
-	entries, err := os.ReadDir(l.root + directory + "/")
-	l.failed(directory, err)
-	var paths []string
-	for _, entry := range entries {
-		if matches(entry.Name()) {
-			paths = append(paths, directory+"/"+entry.Name())
-		}
+// enter returns what has the given name in a directory, or nothing.
+func (l *lookup) enter(directory match, name string) []match {
+	if _, exists := l.readLink(path.Join(directory.file, name)); !exists {
+		return nil
 	}
-	return paths
+	return []match{{directory.name + "/" + name, l.follow(directory.destination, []string{name})}}
 }
 
 // directoriesIn returns the directory itself and all directories below it that are not hidden.
-func (l *lookup) directoriesIn(directory string) []string {
-	result := []string{directory}
-	for _, path := range l.entries(directory, func(name string) bool { return !strings.HasPrefix(name, ".") }) {
-		info, err := os.Lstat(l.root + path)
-		l.failed(path, err)
-		if err == nil && info.IsDir() {
-			result = append(result, l.directoriesIn(path)...)
+func (l *lookup) directoriesIn(directory match) []match {
+	result := []match{directory}
+	for _, entry := range l.entries(directory.file) {
+		if entry.isDirectory && !strings.HasPrefix(entry.name, ".") {
+			below := destination{file: path.Join(directory.file, entry.name), links: directory.links, exists: true}
+			result = append(result, l.directoriesIn(match{directory.name + "/" + entry.name, below})...)
 		}
 	}
 	return result
-}
-
-// remainders returns the parts of a pattern that remain for what is in a directory if the beginning matches the path of the
-// directory. Because of "**", there can be several ones.
-func remainders(pattern, directory []string) ([][]string, error) {
-	var result [][]string
-	switch {
-	case len(directory) == 0:
-		return [][]string{pattern}, nil
-	case len(pattern) == 0:
-		return nil, nil
-	case pattern[0] == "**":
-		if !strings.HasPrefix(directory[0], ".") {
-			var err error
-			if result, err = remainders(pattern, directory[1:]); err != nil {
-				return nil, err
-			}
-		}
-		others, err := remainders(pattern[1:], directory)
-		if err != nil {
-			return nil, err
-		}
-		for _, other := range others {
-			if !slices.ContainsFunc(result, func(known []string) bool { return len(known) == len(other) }) {
-				result = append(result, other)
-			}
-		}
-		return result, nil
-	}
-	matches, err := compilePattern(pattern[0])
-	if err != nil || !matches(directory[0]) {
-		return nil, err
-	}
-	return remainders(pattern[1:], directory[1:])
 }
 
 // compilePattern returns a function that compares names with a pattern.
@@ -217,56 +190,120 @@ func compilePattern(pattern string) (func(name string) bool, error) {
 // link is a symbolic link.
 type link struct{ path, text string }
 
-// trace follows the symbolic links in a path. It returns the path of the file itself, or nothing if the file does not exist,
-// and all links on the way.
-func (l *lookup) trace(name string) (string, []link) {
-	var links []link
-	where := ""
-	for names := splitPath(name); len(names) > 0; {
-		if names[0] == "." || names[0] == ".." { // This is only possible in a directory.
-			if _, err := l.stat(where); err != nil {
-				l.failed(where, err)
-				return "", links
-			}
-		}
-		next := path.Join("/", where, names[0]) // This also resolves "..".
-		names = names[1:]
-		text, exists := l.readLink(next)
-		if !exists {
-			return "", links
-		}
-		if text == "" {
+// trace follows a path and the symbolic links in it.
+func (l *lookup) trace(name string) destination {
+	return l.follow(destination{file: "/"}, splitPath(name))
+}
+
+// follow is like trace, but the names continue a path that leads to an existing file or directory.
+func (l *lookup) follow(start destination, names []string) destination {
+	where, links := start.file, slices.Clip(start.links)
+	for len(names) > 0 {
+		if inProc(where) && !slices.Contains(names, "..") {
 			// The links in /proc depend on the process that uses them. In the sandbox, there is a new /proc.
-			if where = next; where == "/proc" && !slices.Contains(names, "..") {
-				return path.Join(append([]string{where}, names...)...), links
-			}
+			break
+		}
+		next := path.Join(where, names[0]) // This also resolves "..".
+		text, exists := l.readLink(next)
+		if names[0] == "." || names[0] == ".." { // This is only possible in a directory.
+			exists = l.isDirectory(where)
+		}
+		if !exists {
+			return destination{file: path.Join(append([]string{where}, names...)...), links: links}
+		}
+		names = names[1:]
+		if text == "" {
+			where = next
 			continue
 		}
 		if links = append(links, link{next, text}); len(links) > maxLinks {
-			return "", links
+			return destination{file: next, links: links}
 		}
-		if filepath.IsAbs(text) {
-			where = ""
-		} else {
-			where = path.Dir(next)
+		if path.IsAbs(text) {
+			where = "/"
 		}
 		names = append(splitPath(text), names...)
 	}
-	return path.Join("/", where), links
+	return destination{file: path.Join(append([]string{where}, names...)...), links: links, exists: true}
 }
 
-// readLink says whether a file exists. If it is a symbolic link, it also returns its text.
-func (l *lookup) readLink(path string) (text string, exists bool) {
-	if slices.Contains(l.replaced, path) {
+// locate returns the path of a file on the host. If this is not a file of the host, the path is empty. The node contains the rules for
+// the path in the sandbox, if there are any.
+func (l *lookup) locate(name string) (string, *node) {
+	if l.sandbox == nil {
+		return name, nil
+	}
+	return l.sandbox.source(name)
+}
+
+// readLink says whether there is something at a path. If it is a symbolic link, the function also returns its text.
+func (l *lookup) readLink(name string) (text string, exists bool) {
+	file, n := l.locate(name)
+	switch {
+	case file == "" && n != nil && n.rule == nil: // It only exists because of the rules.
+		return n.link, true
+	case file == "":
+		return "", n != nil
+	case slices.Contains(l.replaced, file):
 		return "", true
 	}
-	name := l.root + cmp.Or(path, "/")
-	info, err := os.Lstat(name)
+	info, err := os.Lstat(l.root + file)
 	if err == nil && info.Mode()&fs.ModeSymlink != 0 {
-		text, err = os.Readlink(name)
+		text, err = os.Readlink(l.root + file)
 	}
-	l.failed(path, err)
-	return text, err == nil
+	l.failed(file, err)
+	return text, err == nil || n.isPlace()
+}
+
+// isDirectory says whether a path that exists is that of a directory.
+func (l *lookup) isDirectory(name string) bool {
+	file, n := l.locate(name)
+	if file == "" {
+		text, _ := l.readLink(name)
+		return text == ""
+	}
+	_, err := l.stat(file)
+	l.failed(file, err)
+	return err == nil || n.isPlace()
+}
+
+// isNew says whether a directory is only necessary for a mount in it, but does not exist on the host yet.
+func (l *lookup) isNew(name string) bool {
+	file, n := l.locate(name)
+	if file == "" || !n.isPlace() {
+		return false
+	}
+	_, err := os.Lstat(l.root + file)
+	return err != nil
+}
+
+// entry is something in a directory.
+type entry struct {
+	name        string
+	isDirectory bool
+}
+
+// entries returns what is in a directory.
+func (l *lookup) entries(directory string) []entry {
+	file, n := l.locate(directory)
+	var result []entry
+	if n != nil { // The rules can replace or add something.
+		for _, child := range n.children {
+			text, exists := l.readLink(child.path)
+			result = append(result, entry{path.Base(child.path), exists && text == "" && l.isDirectory(child.path)})
+		}
+	}
+	if file == "" {
+		return result
+	}
+	files, err := os.ReadDir(l.root + file + "/")
+	l.failed(file, err)
+	for _, info := range files {
+		if n.child(info.Name()) == nil {
+			result = append(result, entry{info.Name(), info.IsDir()})
+		}
+	}
+	return result
 }
 
 // stat returns information about a directory of the host. It follows symbolic links.

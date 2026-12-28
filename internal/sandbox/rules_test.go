@@ -33,11 +33,16 @@ const (
 
 // look returns what programs see at a path after the given mounts. It follows the symbolic links on the way, but not the last
 // one.
-func look(t *testing.T, h host, mounts []netns.Mount, name string) string {
-	t.Helper()
+func look(h host, mounts []netns.Mount, name string) string { return follow(h, mounts, name, 1) }
+
+// open is like look, but it also follows the last link.
+func open(h host, mounts []netns.Mount, name string) string { return follow(h, mounts, name, 0) }
+
+// follow follows the symbolic links in a path, except for the given number of names at the end.
+func follow(h host, mounts []netns.Mount, name string, except int) string {
 	names := splitPath(name)
 	where := "/"
-	for links := 0; len(names) > 1; {
+	for links := 0; len(names) > except; {
 		next := path.Join(where, names[0])
 		names = names[1:]
 		text, isLink := strings.CutPrefix(lookAt(h, mounts, next), arrow)
@@ -108,9 +113,9 @@ func checkMounts(t *testing.T, h host, mounts []netns.Mount, demanded ...config.
 			t.Errorf("%v: ReadOnly is %v", m, m.ReadOnly)
 		}
 		if isBind(m) && m.Exact {
-			search := lookup{host: h}
-			if file, links := search.trace(m.Source); len(links) > 0 || file != m.Source && !strings.HasPrefix(m.Source, "/homes/") {
-				t.Errorf("%v: the path of the source is not the real one, because of the links %v", m, links)
+			source := (&lookup{host: h}).trace(m.Source)
+			if len(source.links) > 0 || !source.exists && !strings.HasPrefix(m.Source, "/homes/") {
+				t.Errorf("%v: the path of the source is not the real one, because of the links %v", m, source.links)
 			}
 		}
 		if link := linkBefore(h, mounts[:i], m.Target); link != "" && !isForeign(mounts[:i], link) {
@@ -174,6 +179,7 @@ func TestPathRules(t *testing.T) {
 	for group, tests := range map[string]map[string]struct {
 		paths      *config.Paths
 		additional []netns.Mount
+		files      []string          // additional ones of the host
 		changeable []string          // directories that the programs can change
 		see        map[string]string // what programs see at a path
 		mounts     []string          // sources of mounts that have no visible effect
@@ -432,6 +438,10 @@ func TestPathRules(t *testing.T) {
 				see:    map[string]string{"/data/pallium": covered, "/data/hosts": "/etc/hosts", "/all/etc/pallium": covered, "/all/etc/hosts": "/etc/hosts"},
 				mounts: []string{"/etc"}, // This one is read-only, because the directory belongs to the session.
 			},
+			"replaced in another path": { // Then, this is another directory, which programs can change.
+				paths: &config.Paths{Mode: config.PathModeAppend, Bind: []config.BindMount{{Target: "/all", Source: "/"}, {Target: "/all/etc", Source: "/opt/app"}}},
+				see:   map[string]string{"/all/etc/run": "/opt/app/run", "/all/etc/hosts": missing, "/all/usr/bin/ls": "/usr/bin/ls"},
+			},
 			"cache": { // It contains programs that pallium starts without a sandbox.
 				paths: &config.Paths{Mode: config.PathModeAppend, Whitelist: []string{"/var"}},
 				see:   map[string]string{"/var/cache/pallium": covered, "/var/cache/other": "/var/cache/other"},
@@ -490,6 +500,23 @@ func TestPathRules(t *testing.T) {
 					"/data/.ssh": covered, "/data/project/.secret": covered, "/data/project/code": "/home/john/project/code", "/home/john/project/.secret": covered,
 				},
 			},
+			"path in the sandbox and on the host": {
+				files: []string{"/data/.ssh/other"},
+				paths: &config.Paths{
+					Mode: config.PathModeAppend, Blacklist: []string{"/data/.ssh"},
+					Bind: []config.BindMount{{Target: "/data", Source: "/home/john"}, {Target: "/x", Source: "/home/john"}, {Target: "/y", Source: "/data"}},
+				},
+				see: map[string]string{"/data/.ssh": covered, "/x/.ssh": covered, "/y/.ssh": covered},
+			},
+			"pattern for the home of a virtual user": { // The directory does not exist on the host.
+				additional: []netns.Mount{{Source: "/home/john", Target: "/home/jane"}},
+				paths:      &config.Paths{Mode: config.PathModeAppend, Blacklist: []string{"/home/ja*/.ssh"}},
+				see:        map[string]string{"/home/jane/.ssh": covered, "/home/jane/project": "/home/john/project"},
+			},
+			"pattern for any directory": { // It does not follow links, not even those in the path of another rule.
+				paths: &config.Paths{Mode: config.PathModeAppend, Blacklist: []string{"/home/**/run"}, Whitelist: []string{"/home/john", "/home/john/apps/app"}},
+				see:   map[string]string{"/home/john/apps": arrow + "../../opt", "/opt/app/run": "/opt/app/run"},
+			},
 			"home of virtual user": {
 				additional: []netns.Mount{{Source: "/home/john", Target: "/home/jane"}},
 				paths:      &config.Paths{Mode: config.PathModeAppend, Blacklist: []string{"/home/jane/.ssh/", "/**/secret"}},
@@ -516,11 +543,13 @@ func TestPathRules(t *testing.T) {
 			},
 			"path in the innermost mount": {
 				paths: &config.Paths{
-					Mode: config.PathModeAppend, Blacklist: []string{"/data/project/config/app", "/data/project/code"},
-					Bind:    []config.BindMount{{Target: "/data", Source: "/home/john"}, {Target: "/data/project/config", Source: "/srv"}, {Target: "/other", Source: "/home/john/project"}},
+					Mode: config.PathModeAppend, Blacklist: []string{"/data/project/config/app", "/data/project/code", "/data/.ssh/id"},
+					Bind:    []config.BindMount{{Target: "/data", Source: "/home/john"}, {Target: "/data/project/config", Source: "/srv"}, {Target: "/other", Source: "/home/john"}},
 					FSMount: []config.FSMount{{Target: "/data/.ssh", Type: "tmpfs"}},
 				},
-				see: map[string]string{"/other/config/app": "/home/john/project/config/app", "/other/code": covered, "/data/project/code": covered},
+				see: map[string]string{
+					"/other/project/config/app": "/home/john/project/config/app", "/other/project/code": covered, "/data/project/code": covered, "/other/.ssh/id": "/home/john/.ssh/id",
+				},
 			},
 			"replaced directory": { // This is not a reason to hide the original one elsewhere.
 				paths: &config.Paths{
@@ -528,6 +557,79 @@ func TestPathRules(t *testing.T) {
 					FSMount: []config.FSMount{{Target: "/home/john/project", Type: "tmpfs"}},
 				},
 				see: map[string]string{"/data/project/code": "/home/john/project/code", "/home/john/project": "tmpfs"},
+			},
+		},
+		"excluded links": { // They can lead to another file in the sandbox than on the host.
+			"in a mount": {
+				files: []string{"/srv/private -> /data/hidden", "/srv/hidden/key", "/srv/directory/above -> /data"},
+				paths: &config.Paths{
+					Mode: config.PathModeAppend, Blacklist: []string{"/data/private", "/data/directory/above/reason"}, Bind: []config.BindMount{{Target: "/data", Source: "/srv"}},
+				},
+				see: map[string]string{"/data/private": arrow + "/data/hidden", "/data/hidden": covered, "/data/reason": covered, "/data/why?": "/srv/why?"},
+			},
+			"another file on the host": {
+				files: []string{"/srv/private -> /data/hidden", "/srv/hidden/key", "/data/hidden/other"},
+				paths: &config.Paths{
+					Mode: config.PathModeAppend, Blacklist: []string{"/data/private/key"}, Bind: []config.BindMount{{Target: "/data", Source: "/srv"}, {Target: "/x", Source: "/data"}},
+				},
+				see: map[string]string{"/data/hidden/key": covered, "/x/hidden/other": "/data/hidden/other"},
+			},
+			"in the home of a virtual user": {
+				files:      []string{"/homes/jane/.ssh -> /home/jane/.hidden", "/homes/jane/.hidden/key"},
+				additional: []netns.Mount{{Source: "/homes/jane", Target: "/home/jane", Original: true}},
+				paths:      &config.Paths{Mode: config.PathModeAppend, Blacklist: []string{"/home/jane/.ssh"}, Bind: []config.BindMount{{Target: "/data", Source: "/homes/jane"}}},
+				see:        map[string]string{"/home/jane/.hidden": covered, "/data/.hidden": covered},
+			},
+			"from one mount to another": {
+				paths: &config.Paths{
+					Mode: config.PathModeAppend, Blacklist: []string{"/data/apps/reason"}, Bind: []config.BindMount{{Target: "/data", Source: "/home/john"}, {Target: "/opt", Source: "/srv"}},
+				},
+				see: map[string]string{"/data/apps": arrow + "../../opt", "/opt/reason": covered},
+			},
+			"from a permitted directory to a mount": {
+				files: []string{"/opt/app/keys -> /data/.ssh"},
+				paths: &config.Paths{
+					Mode: config.PathModeAppend, Whitelist: []string{"/opt/app"}, Blacklist: []string{"/opt/app/keys/id"}, Bind: []config.BindMount{{Target: "/data", Source: "/home/john"}},
+				},
+				see: map[string]string{"/opt/app/run": "/opt/app/run", "/data/.ssh": "/home/john/.ssh", "/data/.ssh/id": covered},
+			},
+			"from a mount to a permitted directory": {
+				files: []string{"/srv/project -> /home/john/project"},
+				paths: &config.Paths{
+					Mode: config.PathModeAppend, Whitelist: []string{"/home/john/project/config"}, Blacklist: []string{"/data/project/config/app"}, Bind: []config.BindMount{{Target: "/data", Source: "/srv"}},
+				},
+				see: map[string]string{"/data/project/config/secret": "/home/john/project/config/secret", "/home/john/project/config/app": covered},
+			},
+			"permitted link to a mount": { // Without the mount, it would lead nowhere.
+				files: []string{"/opt/keys -> /data/.ssh"},
+				paths: &config.Paths{
+					Mode: config.PathModeAppend, Whitelist: []string{"/opt/keys"}, Blacklist: []string{"/opt/keys"}, Bind: []config.BindMount{{Target: "/data", Source: "/home/john"}},
+				},
+				see: map[string]string{"/opt/keys": arrow + "/data/.ssh", "/data/.ssh": covered, "/data/project": "/home/john/project"},
+			},
+			"pattern": {
+				files: []string{"/srv/links/a.key -> /data/a", "/srv/links/b.key -> /data/missing", "/srv/links/more -> /data/directory", "/srv/directory/c.key", "/srv/a"},
+				paths: &config.Paths{
+					Mode: config.PathModeAppend, Blacklist: []string{"/data/links/*.key", "/data/links/*/*.key"}, Bind: []config.BindMount{{Target: "/data", Source: "/srv"}},
+				},
+				see: map[string]string{"/data/a": covered, "/data/directory/c.key": covered, "/data/reason": "/srv/reason"},
+			},
+			"through the place of a mount": { // The directory does not exist yet.
+				files: []string{"/srv/link -> new/app"},
+				paths: &config.Paths{
+					Mode: config.PathModeAppend, Blacklist: []string{"/data/link/run"}, Bind: []config.BindMount{{Target: "/data", Source: "/srv"}, {Target: "/data/new/app", Source: "/opt/app"}},
+				},
+				see: map[string]string{"/data/new": directory, "/data/new/app": "/opt/app", "/data/new/app/run": covered},
+			},
+			"default file system": { // The rule applies to it like a rule for its own path.
+				files: []string{"/srv/temporary -> /tmp"},
+				paths: &config.Paths{Mode: config.PathModeAppend, Blacklist: []string{"/data/temporary"}, Bind: []config.BindMount{{Target: "/data", Source: "/srv"}}},
+				see:   map[string]string{"/tmp": missing, "/data/temporary": arrow + "/tmp", "/var/tmp": "tmpfs"},
+			},
+			"to nothing": {
+				files: []string{"/srv/x -> /data/x", "/srv/y -> missing", "/srv/z -> /proc/kcore"},
+				paths: &config.Paths{Mode: config.PathModeAppend, Blacklist: []string{"/data/x", "/data/y", "/data/z"}, Bind: []config.BindMount{{Target: "/data", Source: "/srv"}}},
+				see:   map[string]string{"/data/x": arrow + "/data/x", "/data/y": arrow + "missing", "/data/z": arrow + "/proc/kcore", "/data/reason": "/srv/reason"},
 			},
 		},
 		"home directory": { // Programs can store files in it, but they do not see those of the host.
@@ -620,19 +722,22 @@ func TestPathRules(t *testing.T) {
 					"/home/john/project/ssh/id": "/home/john/.ssh/id", "/tmp/share/project/config/app": covered, "/home/john/project/code": missing, "/data/run": "/opt/app/run",
 				},
 			},
-			"excluded links": { // Programs do not have access to the files anyway.
+			"links that match a pattern": { // They can only exclude more files.
 				changeable: []string{"/home/john"},
-				paths: &config.Paths{
-					Mode: config.PathModeAppend, Whitelist: []string{"/home/john/project"}, Blacklist: []string{"/home/john/project/ssh", "/home/john/project/d*a"},
-				},
-				see:      map[string]string{"/home/john/project/ssh": arrow + "../.ssh", "/home/john/.ssh": missing, "/home/john/project/config": covered},
-				excluded: []string{"/home/john/project/config"},
+				paths:      &config.Paths{Mode: config.PathModeAppend, Whitelist: []string{"/home/john/project"}, Blacklist: []string{"/home/john/project/s*h", "/home/john/project/d*a"}},
+				see:        map[string]string{"/home/john/project/ssh": arrow + "../.ssh", "/home/john/.ssh": missing, "/home/john/project/config": covered},
+				excluded:   []string{"/home/john/project/config"},
 			},
 		},
 		"proc": {
 			"files": {
 				paths: &config.Paths{Mode: config.PathModeAppend, Blacklist: []string{"/proc/kcore", "/proc/sys", "/proc*"}, Whitelist: []string{"/proc", "/proc/sys/x"}},
 				see:   map[string]string{"/proc/kcore": covered, "/proc/sys": covered},
+			},
+			"links of a process": { // They lead somewhere else for every program.
+				files: []string{"/proc/1/cwd -> /home/john/project/config"},
+				paths: &config.Paths{Mode: config.PathModeAppend, Blacklist: []string{"/proc/*/cwd"}, Whitelist: []string{"/home/john/project"}},
+				see:   map[string]string{"/home/john/project/config": "/home/john/project/config", "/proc/1/cwd": arrow + "/home/john/project/config"},
 			},
 			"pattern": {
 				paths: &config.Paths{Mode: config.PathModeAppend, Blacklist: []string{"/proc/*", "/dev/fd"}},
@@ -647,6 +752,7 @@ func TestPathRules(t *testing.T) {
 			for name, test := range tests {
 				t.Run(name, func(t *testing.T) {
 					h := typicalHost(t)
+					writeFiles(t, h, test.files...)
 					h.open(t, test.changeable...)
 					result, err := build(h, test.paths, test.additional)
 					if err != nil {
@@ -667,7 +773,7 @@ func TestPathRules(t *testing.T) {
 						t.Errorf("got the additional mounts %q, the excluded files %q and the warnings %q", sources, result.excluded, result.warnings)
 					}
 					for path, want := range test.see {
-						if got := look(t, h, mounts, path); got != want {
+						if got := look(h, mounts, path); got != want {
 							t.Errorf("%s: programs see %q, want %q", path, got, want)
 						}
 					}
@@ -769,6 +875,10 @@ func TestPathRules(t *testing.T) {
 			"file system at new path": {
 				config.Paths{Blacklist: []string{"/new/"}, FSMount: []config.FSMount{{Target: "/new", Type: "tmpfs"}}}, "the rules for /new contradict each other: it is both replaced and excluded",
 			},
+			"mount in another one": {
+				config.Paths{Blacklist: []string{"/new/x/y"}, Bind: []config.BindMount{{Target: "/new", Source: "/opt"}, {Target: "/new/x/y", Source: "/root"}}},
+				"the rules for /new/x/y contradict each other: it is both replaced and excluded",
+			},
 			"file in a mount": {
 				config.Paths{Blacklist: []string{"/new/app"}, Whitelist: []string{"/opt/app"}, Bind: []config.BindMount{{Target: "/new", Source: "/opt"}}},
 				"the rules for /opt/app contradict each other: it is both permitted and excluded",
@@ -804,57 +914,81 @@ func TestPathRules(t *testing.T) {
 // TestChangedLinks changes the files as a program in the sandbox could do, and applies the same rules again.
 func TestChangedLinks(t *testing.T) {
 	const secret = "/home/john/.ssh"
+	home := []netns.Mount{{Source: "/etc/pallium/virtuser/jane", Target: "/home/jane", Original: true}} // the home directory of a virtual user
+	project := []config.BindMount{{Target: "/data", Source: "/home/john/project"}}
 	for name, test := range map[string]struct {
-		paths config.Paths
-		link  string // The program replaces this by a link to the secret directory.
-		path  string // to which the user should change the profile
+		paths      config.Paths
+		additional []netns.Mount
+		link       string // The program replaces this file by a link.
+		text       string // Without it, the link leads to the secret directory.
+		path       string // to which the user should change the profile
 	}{
-		"permitted directory": {config.Paths{Whitelist: []string{"/home/john/project", "/home/john/project/config"}}, "/home/john/project/config", secret},
-		"directory above": {
-			config.Paths{Whitelist: []string{"/home/john/project", "/home/john/project/config/app"}}, "/home/john/project/config", secret + "/app",
+		"permitted directory": {
+			paths: config.Paths{Whitelist: []string{"/home/john/project", "/home/john/project/config"}}, link: "/home/john/project/config", path: secret,
 		},
-		"pattern": {config.Paths{Whitelist: []string{"/home/john/project", "/home/john/project/conf*"}}, "/home/john/project/config", secret},
+		"directory above": {
+			paths: config.Paths{Whitelist: []string{"/home/john/project", "/home/john/project/config/app"}}, link: "/home/john/project/config", path: secret + "/app",
+		},
+		"pattern": {
+			paths: config.Paths{Whitelist: []string{"/home/john/project", "/home/john/project/conf*"}}, link: "/home/john/project/config", path: secret,
+		},
 		"below excluded directory": {
-			config.Paths{Whitelist: []string{"/home/john/project", "/home/john/project/config/secret"}, Blacklist: []string{"/home/john/project/config"}},
-			"/home/john/project/config", secret + "/secret",
+			paths: config.Paths{Whitelist: []string{"/home/john/project", "/home/john/project/config/secret"}, Blacklist: []string{"/home/john/project/conf*"}},
+			link:  "/home/john/project/config", path: secret + "/secret",
 		},
 		"source of a mount": {
-			config.Paths{Whitelist: []string{"/home/john/project"}, Bind: []config.BindMount{{Target: "/data", Source: "/home/john/project/config"}}},
-			"/home/john/project/config", secret,
+			paths: config.Paths{Whitelist: []string{"/home/john/project"}, Bind: []config.BindMount{{Target: "/data", Source: "/home/john/project/config"}}},
+			link:  "/home/john/project/config", path: secret,
 		},
 		"in the source of a mount": {
-			config.Paths{Whitelist: []string{"/home/john/project/config/app"}, Bind: []config.BindMount{{Target: "/data", Source: "/home/john/project"}}},
-			"/home/john/project/config", secret + "/app",
+			paths: config.Paths{Whitelist: []string{"/home/john/project/config/app"}, Bind: project}, link: "/home/john/project/config", path: secret + "/app",
 		},
 		"place of a mount": {
-			config.Paths{Whitelist: []string{"/home/john/project"}, Bind: []config.BindMount{{Target: "/home/john/project/config", Source: "/opt/app"}}},
-			"/home/john/project/config", secret,
+			paths: config.Paths{Whitelist: []string{"/home/john/project"}, Bind: []config.BindMount{{Target: "/home/john/project/config", Source: "/opt/app"}}},
+			link:  "/home/john/project/config", path: secret,
 		},
 		"place of a file system": {
-			config.Paths{Whitelist: []string{"/home/john/project"}, FSMount: []config.FSMount{{Target: "/home/john/project/config/new", Type: "tmpfs"}}},
-			"/home/john/project/config", secret + "/new",
+			paths: config.Paths{Whitelist: []string{"/home/john/project"}, FSMount: []config.FSMount{{Target: "/home/john/project/config/new", Type: "tmpfs"}}},
+			link:  "/home/john/project/config", path: secret + "/new",
 		},
 		"excluded directory": { // Another rule permits it, so the program could remove the link and get access to it.
-			config.Paths{Whitelist: []string{"/home/john"}, Blacklist: []string{"/home/john/project/config"}}, "/home/john/project/config", secret,
+			paths: config.Paths{Whitelist: []string{"/home/john"}, Blacklist: []string{"/home/john/project/config"}}, link: "/home/john/project/config", path: secret,
+		},
+		"excluded directory, link to an unavailable file": { // The directory has got another name, under which it is available.
+			paths: config.Paths{Whitelist: []string{"/home/john/project"}, Blacklist: []string{"/home/john/project/config"}}, link: "/home/john/project/config", path: secret,
+		},
+		"excluded directory in a mount": {
+			paths: config.Paths{Blacklist: []string{"/data/config"}, Bind: project}, link: "/home/john/project/config", text: "/data/.secret", path: "/home/john/project/.secret",
+		},
+		"excluded directory in a mount, link to the host": {
+			paths: config.Paths{Blacklist: []string{"/home/john/project/config"}, Bind: project}, link: "/home/john/project/config", path: secret,
+		},
+		"excluded directory in a mount, link to a file system": {
+			paths: config.Paths{Blacklist: []string{"/data/config"}, Bind: project, FSMount: []config.FSMount{{Target: "/new/tmp", Type: "tmpfs"}}},
+			link:  "/home/john/project/config", text: "/new", path: "/new",
+		},
+		"excluded directory of a virtual user": {
+			paths: config.Paths{Blacklist: []string{"/home/jane/mail/private"}}, additional: home,
+			link: "/etc/pallium/virtuser/jane/mail", text: "/home/jane/.hidden", path: "/etc/pallium/virtuser/jane/.hidden/private",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := typicalHost(t)
-			writeFiles(t, h, secret+"/app", secret+"/secret/file")
-			h.open(t, "/home/john")
+			writeFiles(t, h, secret+"/app", secret+"/secret/file", "/etc/pallium/virtuser/jane/mail/private/x", "/etc/pallium/virtuser/jane/.hidden/private/x")
+			h.open(t, "/home/john", "/etc/pallium/virtuser/jane")
 			test.paths.Mode = config.PathModeBase
-			if _, err := build(h, &test.paths, nil); err != nil {
+			if _, err := build(h, &test.paths, test.additional); err != nil {
 				t.Fatal(err)
 			}
-			if err := errors.Join(os.Rename(h.root+test.link, h.root+test.link+".old"), os.Symlink("../.ssh", h.root+test.link)); err != nil {
+			if err := errors.Join(os.Rename(h.root+test.link, h.root+test.link+".old"), os.Symlink(cmp.Or(test.text, "../.ssh"), h.root+test.link)); err != nil {
 				t.Fatal(err)
 			}
 			want := test.link + " is a symbolic link, and the programs in the sandbox could change where it leads. Use the path " + test.path + " instead"
-			if result, err := build(h, &test.paths, nil); err == nil || err.Error() != want {
+			if result, err := build(h, &test.paths, test.additional); err == nil || err.Error() != want {
 				t.Errorf("got (%v, %v), want the error %q", result.mounts, err, want)
 			}
 			h.programs = nil // The programs of the real root could change everything anyway.
-			if _, err := build(h, &test.paths, nil); err != nil {
+			if _, err := build(h, &test.paths, test.additional); err != nil {
 				t.Errorf("got the error %v for root", err)
 			}
 		})
@@ -876,7 +1010,7 @@ func TestWarnings(t *testing.T) {
 		return "The sandbox does not exclude " + name + ", because there is no such file. If it has got another name, programs can access it."
 	}
 	h := typicalHost(t)
-	h.open(t, "/home/john", "/opt")
+	h.open(t, "/home/john", "/opt", "/etc") // The programs only see the files in /etc that belong to the session.
 	h.programs = &netns.User{UID: os.Getuid() + 1}
 	paths := &config.Paths{
 		Mode: config.PathModeAppend, Whitelist: []string{"/home/john/project", "/missing"},
@@ -893,6 +1027,24 @@ func TestWarnings(t *testing.T) {
 	paths.Bind = []config.BindMount{{Target: "/data", Source: "/opt/app"}, {Target: "/other", Source: "/srv"}}
 	want = []string{missing("/home/jane/new"), missing("/data/new")}
 	if result, err := build(h, paths, []netns.Mount{{Source: "/home/john", Target: "/home/jane"}}); err != nil || !slices.Equal(result.warnings, want) {
+		t.Errorf("got the warnings %q (error: %v), want %q", result.warnings, err, want)
+	}
+
+	// A program could have left a link that leads nowhere, but not those in /srv.
+	writeFiles(t, h, "/srv/link -> /nowhere", "/srv/project -> ../home/john/project", "/opt/link -> /nowhere", "/opt/loop -> loop", "/opt/usr -> ../usr",
+		"/etc/pallium/virtuser/jane/link -> /nowhere")
+	paths = &config.Paths{
+		Mode: config.PathModeAppend, Whitelist: []string{"/opt", "/srv", "/home/john/project"},
+		Blacklist: []string{
+			"/srv/link", "/srv/project/new", "/opt/link", "/opt/loop", "/opt/usr/new", "/opt/l*", "/home/jane/link", "/home/jane/new", "/data/link", "/etc/pallium/virtuser/jane/link",
+		},
+		Bind: []config.BindMount{{Target: "/data", Source: "/etc"}, {Target: "/home/jane/new/app", Source: "/opt/app"}}, // The second one needs a new directory.
+	}
+	want = []string{
+		missing("/srv/project/new"), missing("/opt/link"), missing("/opt/loop"), missing("/opt/usr/new"), missing("/etc/pallium/virtuser/jane/link"),
+		missing("/home/jane/link"), missing("/home/jane/new"),
+	}
+	if result, err := build(h, paths, []netns.Mount{{Source: "/etc/pallium/virtuser/jane", Target: "/home/jane", Original: true}}); err != nil || !slices.Equal(result.warnings, want) {
 		t.Errorf("got the warnings %q (error: %v), want %q", result.warnings, err, want)
 	}
 }
@@ -919,7 +1071,7 @@ func TestInaccessibleFiles(t *testing.T) {
 	}{
 		"excluded":                     {config.Paths{Whitelist: []string{"/home/john"}, Blacklist: []string{"/home/john/project/config/app"}}, current, "lstat /home/john/project/config/app", ""},
 		"excluded for another user":    {config.Paths{Whitelist: []string{"/home/john"}, Blacklist: []string{"/home/john/project/config/app"}}, other, "lstat /home/john/project/config/app", ""},
-		"excluded deeper":              {config.Paths{Whitelist: []string{"/home/john"}, Blacklist: []string{"/home/john/project/config/secret/key"}}, current, "lstat /home/john/project/config/secret/key", ""},
+		"excluded deeper":              {config.Paths{Whitelist: []string{"/home/john"}, Blacklist: []string{"/home/john/project/config/secret/key"}}, current, "lstat /home/john/project/config/secret", ""},
 		"excluded pattern":             {config.Paths{Whitelist: []string{"/opt"}, Blacklist: []string{"/opt/*/r*"}}, current, "open /opt/app/", ""},
 		"excluded by root":             {config.Paths{Whitelist: []string{"/home/john"}, Blacklist: []string{"/home/john/project/config/app"}}, nil, "", ""},
 		"not available":                {config.Paths{Whitelist: []string{"/home/john/project/code"}, Blacklist: []string{"/home/john/project/config/app"}}, current, "", ""},
@@ -958,6 +1110,15 @@ func TestInaccessibleFiles(t *testing.T) {
 			}
 		})
 	}
+	t.Run("excluded link", func(t *testing.T) { // A program could have created it, and the file could be the only one that is not available.
+		writeFiles(t, h, "/srv/private/link -> /home/john/project/config/app")
+		h.programs = current
+		paths := &config.Paths{Mode: config.PathModeBase, Blacklist: []string{"/srv/private/link"}, Bind: []config.BindMount{{Target: "/data", Source: "/srv/private"}}}
+		const want = "/srv/private/link is a symbolic link, and the programs in the sandbox could change where it leads. Use the path /home/john/project/config/app instead"
+		if result, err := build(h, paths, nil); err == nil || err.Error() != want {
+			t.Errorf("got (%v, %v), want the error %q", result, err, want)
+		}
+	})
 }
 
 // outcome is what random rules lead to.
@@ -1043,8 +1204,8 @@ func checkRandomRules(t *testing.T, seed uint64) outcome {
 		case 1:
 			err = os.WriteFile(h.root+name, nil, 0o644)
 		case 2, 3:
-			var text string
-			if text, err = filepath.Rel(path.Dir(name), pick(universe)); err == nil {
+			var text string // Some of the links only lead to something in the sandbox.
+			if text, err = filepath.Rel(path.Dir(name), pick(append([]string{"/x/a", "/x/b", "/x/c", "/y/z/a", "/y/z/b"}, universe...))); err == nil {
 				err = os.Symlink(text, h.root+name)
 			}
 		default:
@@ -1058,11 +1219,18 @@ func checkRandomRules(t *testing.T, seed uint64) outcome {
 	// The rules
 	paths := &config.Paths{Mode: config.PathModeBase}
 	sources, permitted, excluded := make(map[string]string), make(map[string]bool), make(map[string]bool)
+	links := make(map[string]string) // those that programs see because the path of a rule contains them
 	for range random.IntN(6) {
 		name := pick(universe)
 		paths.Whitelist = append(paths.Whitelist, name)
 		permitted[real(name)] = true
+		if _, err := os.Lstat(h.root + name); err == nil {
+			for _, link := range (&lookup{host: h}).trace(name).links {
+				links[link.path] = link.text
+			}
+		}
 	}
+	delete(permitted, "")
 	for range random.IntN(6) {
 		paths.Blacklist = append(paths.Blacklist, pick(append([]string{"/x/a", "/x/b/c", "/x/c", "/y/z", "/y/z/a", "/y/z/b/a"}, universe...)))
 	}
@@ -1074,25 +1242,54 @@ func checkRandomRules(t *testing.T, seed uint64) outcome {
 		paths.Bind = append(paths.Bind, config.BindMount{Target: target, Source: source})
 		sources[target] = real(source)
 	}
-	contradicts := false
-	if len(sources) > 0 { // Links to an excluded file in a mount have other tests.
-		paths.Blacklist = slices.DeleteFunc(paths.Blacklist, func(name string) bool {
-			_, err := os.Readlink(h.root + name)
-			return err == nil && real(name) == "" || linkBefore(h, []netns.Mount{{Source: "/", Target: "/"}}, name) != ""
-		})
+	// nearest returns the last path on the way from a directory, which does not count, to a file for which the function is true.
+	nearest := func(directory, name string, f func(string) bool) string {
+		for ; name != "/" && name != directory; name = path.Dir(name) {
+			if f(name) {
+				return name
+			}
+		}
+		return ""
 	}
+	// original returns the path on the host of what programs would see at a path without links if nothing was excluded.
+	original := func(name string) string {
+		switch own := nearest("", name, func(name string) bool { return permitted[name] || sources[name] != "" }); {
+		case sources[own] != "":
+			return path.Join(sources[own], strings.TrimPrefix(name, own))
+		case own != "":
+			return name
+		}
+		return ""
+	}
+	contradicts := false
 	for _, name := range paths.Blacklist {
 		excluded[real(name)] = true
-		target := name // that of the mount in which programs would find the file
-		for target != "/" && sources[target] == "" {
-			target = path.Dir(target)
+		// Programs can find another file at this path.
+		where, names := "/", splitPath(name)
+		for count := 0; len(names) > 0 && count <= maxLinks; {
+			next := path.Join(where, names[0])
+			names = names[1:]
+			text, isLink := links[next]
+			if file := original(next); file != "" {
+				var err error
+				text, err = os.Readlink(h.root + file)
+				isLink = err == nil
+			}
+			if !isLink {
+				where = next
+				continue
+			}
+			names = append(splitPath(text), names...)
+			count++
 		}
-		if target != "/" {
-			contradicts = contradicts || target == name
-			excluded[real(path.Join(sources[target], strings.TrimPrefix(name, target)))] = true
+		if len(names) > 0 {
+			continue // The links lead nowhere.
+		}
+		contradicts = contradicts || sources[where] != ""
+		if file := original(where); file != "" && contains(file) {
+			excluded[file] = true
 		}
 	}
-	delete(permitted, "")
 	delete(excluded, "")
 	for name := range permitted {
 		contradicts = contradicts || excluded[name] || sources[name] != ""
@@ -1150,7 +1347,7 @@ func checkRandomRules(t *testing.T, seed uint64) outcome {
 	}
 
 	for _, name := range paths.Blacklist {
-		if got := look(t, h, result.mounts, name); strings.HasPrefix(got, "/") {
+		if got := open(h, result.mounts, name); strings.HasPrefix(got, "/") {
 			t.Errorf("programs see %s at the excluded path %s", got, name)
 		}
 	}
@@ -1158,18 +1355,12 @@ func checkRandomRules(t *testing.T, seed uint64) outcome {
 		t.FailNow()
 	}
 
-	// nearest returns the last path on the way from a directory, which does not count, to a file for which the function is true.
-	nearest := func(directory, name string, f func(string) bool) string {
-		for ; name != "/" && name != directory; name = path.Dir(name) {
-			if f(name) {
-				return name
-			}
-		}
-		return ""
-	}
 	// expected returns the file of the host that programs should see at a path, or nothing.
 	expected := func(name string) string {
 		own := nearest("", name, func(name string) bool { return permitted[name] || excluded[name] || sources[name] != "" })
+		if excluded[own] && excluded[original(own)] && original(own) != own { // Then, the rules for the file in the mount decide.
+			own = nearest("", name, func(name string) bool { return sources[name] != "" })
+		}
 		switch {
 		case own == "" || excluded[own]:
 			return ""

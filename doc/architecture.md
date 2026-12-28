@@ -992,10 +992,13 @@ profile has no influence.
 
 **Files at two places.** With `bind`, a file of the host can appear at another path. The rules for its own path apply
 there, too, unless there is a rule for the path in the sandbox. A file that a profile excludes is therefore not
-available at any place. If the path in `blacklist` only exists in the sandbox, for example because it is in the home
-directory of a virtual user, `excludeMounted` moves the rule to the file of the host. For a path, the innermost mount
-counts, because this is what programs would see. A pattern can stand for files in several mounts, so it applies to all
-of them.
+available at any place.
+
+The paths in `blacklist` are also those that programs see. In the sandbox, they can lead to another file than on the
+host: the home directory of a virtual user exists only there, and a link in a mount can lead somewhere else. That is why
+pallium looks them up twice, first on the host and then, as soon as all mounts are known, in the file system of the
+sandbox (`excludeVisible`). In both cases, the rule is at the path on the host. `lookup` has the same functions for both
+file systems.
 
 **Directories without a rule.** The root directory, and others that are only there because of what is in them, are new
 and empty. The home directory is a private one in memory (`host.home`), and all others are read-only.
@@ -1013,7 +1016,7 @@ this from the owner and the permissions. For these directories, `view` and `buil
 | Replace a path in the profile by a symbolic link, so that the rule applies to another file | If there is a link in such a directory, the session does not start. The only exception are links that match a pattern in `blacklist`. They can only exclude more files |
 | Rename a directory that contains an excluded file or the place of another mount | The kernel does not permit to rename the place of a mount. If necessary, the directory is therefore mounted on itself (`needsProtection`) |
 | Rename the excluded file | It is the place of a mount as well. This is only a protection in the mount namespace of the sandbox, see below |
-| Make sure that nothing is at the path of an excluded file at the start of a session | pallium shows a warning, because the file could have another name |
+| Make sure that nothing is at the path of an excluded file at the start of a session, or only a link that leads nowhere | pallium shows a warning, because the file could have another name |
 | Withdraw the permission for a directory, so that it is unknown what is in it | If a rule may exclude something in it, and if programs could access it, the session does not start |
 
 A program can create a mount namespace in a user namespace of its own, and remove all mounts there. The kernel makes

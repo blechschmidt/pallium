@@ -153,14 +153,14 @@ func build(h host, paths *config.Paths, additional []netns.Mount) (layout, error
 	}
 	search := lookup{host: h}
 	for _, directory := range h.hidden {
-		if directory, _ := search.trace(directory); directory != "" {
-			if err := v.node(directory).apply(rule{kind: denied}); err != nil {
+		if hidden := search.trace(directory); hidden.exists {
+			if err := v.node(hidden.file).apply(rule{kind: denied}); err != nil {
 				return layout{}, err
 			}
 		}
 	}
-	if home, _ := search.trace(h.home.Target); h.home.Target != "" && home != "" {
-		v.host.home.Target = home
+	if home := search.trace(h.home.Target); h.home.Target != "" && home.exists {
+		v.host.home.Target = home.file
 	}
 	for _, list := range []struct {
 		kind     kind
@@ -200,7 +200,7 @@ func build(h host, paths *config.Paths, additional []netns.Mount) (layout, error
 		}
 	}
 	for _, pattern := range paths.Blacklist {
-		if err := v.excludeMounted(pattern); err != nil {
+		if err := v.excludeVisible(pattern); err != nil {
 			return layout{}, err
 		}
 	}
