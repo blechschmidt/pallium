@@ -3,8 +3,10 @@ package session
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"os"
+	"os/user"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -18,6 +20,7 @@ import (
 	"github.com/blechschmidt/pallium/internal/netns"
 	"github.com/blechschmidt/pallium/internal/network"
 	"github.com/blechschmidt/pallium/internal/reexec"
+	"github.com/blechschmidt/pallium/internal/sandbox"
 	"github.com/blechschmidt/pallium/internal/tunnel"
 )
 
@@ -160,6 +163,46 @@ func TestPrivateDirectories(t *testing.T) {
 	}
 	if sorted := slices.Compact(slices.Sorted(slices.Values(got))); !slices.Equal(got, sorted) {
 		t.Errorf("the directories %q are not sorted, or some of them are there several times", got)
+	}
+}
+
+func TestCreatePrivateDirectories(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", "")
+	if os.Getuid() == 0 { // The programs run as another user, who has no home directory and must not get one.
+		nobody, err := user.Lookup("nobody")
+		if err != nil {
+			t.Fatal(err)
+		}
+		account, err := sandbox.FindAccount(config.Sandbox{User: nobody.Username})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(nobody.HomeDir); err == nil {
+			t.Skip(nobody.HomeDir, "exists")
+		}
+		if err := createPrivateDirectories(config.Dirs{}, account); !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("got the error %v", err)
+		}
+		if _, err := os.Stat(nobody.HomeDir); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s exists: %v", nobody.HomeDir, err)
+		}
+		return
+	}
+	dirs, err := config.FindDirs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // The second time, they already exist.
+		if err := createPrivateDirectories(dirs, sandbox.Account{}); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{".config/pallium", ".cache/pallium"} {
+			if info, err := os.Stat(filepath.Join(home, name)); err != nil || info.Mode() != fs.ModeDir|0o700 {
+				t.Errorf("%s: got (%v, %v)", name, info, err)
+			}
+		}
 	}
 }
 

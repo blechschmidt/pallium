@@ -450,6 +450,21 @@ func TestPaths(t *testing.T) {
 		}
 		script = "cd " + available + "; for path in .cache/pallium .config/pallium; do ls -A $path 2>&1 | sed 's/.*: //'; done; ls -Ad .config"
 		expectText(t, inSandbox(t, "{"+user+`"paths": {"whitelist": ["`+available+`"]}}`, script), strings.Repeat("Permission denied\n", 2)+".config\n")
+		t.Run("missing", func(t *testing.T) { // A program cannot create them either. Otherwise, later sessions would use what it puts there.
+			for _, name := range []string{".cache/pallium", ".config/pallium"} {
+				path := available + "/" + name
+				if err := os.Rename(path, path+"-original"); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := errors.Join(os.RemoveAll(path), os.Rename(path+"-original", path)); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			script := "cd " + available + "; for path in .cache/pallium .config/pallium; do mkdir -p $path/new 2>&1 | sed 's/.*: //'; done"
+			expectText(t, inSandbox(t, "{"+user+`"paths": {"whitelist": ["`+available+`/.cache", "`+available+`/.config"]}}`, script), strings.Repeat("Permission denied\n", 2))
+		})
 		if os.Getuid() == 0 { // under sudo
 			t.Setenv("SUDO_UID", testerAccount(t).Uid)
 			expectText(t, inSandbox(t, sandbox(`{"whitelist": ["%s"]}`, available), script), ".config\n")

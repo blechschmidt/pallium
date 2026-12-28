@@ -480,7 +480,8 @@ The directories in which pallium stores your profiles, the home directories of t
 are never available, not even if they are in a directory that is. For root, these are `/etc/pallium` and
 `/var/cache/pallium`, and for other users `~/.config/pallium` and `~/.cache/pallium`. Only a rule for exactly such a
 directory or for something in it changes this. If root starts the session, this also applies to the directories of the
-user who has called `sudo`, and of the one who [runs the programs](#real-users).
+user who has called `sudo`, and of the one who [runs the programs](#real-users). If a profile contains `paths`, pallium
+creates missing directories for the user who runs the programs, so that programs cannot put anything there.
 
 The object `paths` changes this selection:
 

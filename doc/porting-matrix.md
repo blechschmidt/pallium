@@ -471,7 +471,7 @@ program for WebAssembly (`GOOS=wasip1`) showed the error on the computer of the 
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| SBX-01 | The file system is restricted if `virtuser` or `paths` is set | `doc/overview.md:94`, `pallium/sandbox.py:593` | `pallium/sandbox.py` | `internal/sandbox`, `internal/config`, `internal/session` | `TestPathRules/defaults`, `TestPrivate`, `TestPrivateDirectories`, `integration.TestDefaultIsolation`, `integration.TestPaths/without_virtuser` | pass |
+| SBX-01 | The file system is restricted if `virtuser` or `paths` is set | `doc/overview.md:94`, `pallium/sandbox.py:593` | `pallium/sandbox.py` | `internal/sandbox`, `internal/config`, `internal/session` | `TestPathRules/defaults`, `TestPrivate`, `TestPrivateDirectories`, `TestCreatePrivateDirectories`, `integration.TestDefaultIsolation`, `integration.TestPaths/without_virtuser`, `integration.TestPaths/home_directory` | pass |
 | SBX-02 | File system restrictions work without a virtual user | `README.md:10` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestPaths/without_virtuser` | pass |
 | SBX-03 | A virtual user gets its own mount and PID namespaces and fresh file systems at `/tmp`, `/run` and similar locations ([F39](#findings)) | `doc/overview.md:98`, `pallium/sandbox.py:124` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestVirtualUser/isolation` | pass |
 | SBX-04 | The home of a virtual user is kept at `~/.config/pallium/virtuser/<name>/home` | `doc/overview.md:101` | `pallium/virtuser.py` | `internal/sandbox` | `integration.TestVirtualUser/persistent_home` | pass |

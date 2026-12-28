@@ -107,6 +107,11 @@ func Start(ctx context.Context, dirs config.Dirs, profile *config.Profile, optio
 			return nil, err
 		}
 	}
+	if profile.Config.Sandbox.Paths != nil { // Otherwise, the sandbox does not contain any directory in which they could be.
+		if err := createPrivateDirectories(dirs, p.Account); err != nil {
+			slog.Debug("the sandbox cannot hide directories of pallium that do not exist", "error", err)
+		}
+	}
 	if !root {
 		p.TrustedFiles = tunnel.TrustedFiles(profile.Config.Network.Chain)
 	}
@@ -146,6 +151,18 @@ func privateDirectories(dirs config.Dirs, users ...int) []string {
 	}
 	slices.Sort(directories)
 	return slices.Compact(directories)
+}
+
+// createPrivateDirectories creates the private directories of the user who runs the programs, because the sandbox can only hide what
+// exists. Otherwise, a program that can change the directory above could create them with programs or profiles for later sessions.
+func createPrivateDirectories(dirs config.Dirs, account sandbox.Account) error {
+	if account.User != nil {
+		var err error
+		if dirs, err = config.DirsOf(account.User.UID); err != nil {
+			return err
+		}
+	}
+	return account.WithAccess(func() error { return errors.Join(dirs.CreateConfig(), dirs.CreateCache()) })
 }
 
 // newPlan returns a plan with the configuration. It returns an error if the supervisor would get a different one.

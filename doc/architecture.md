@@ -1005,7 +1005,9 @@ and empty. The home directory is a private one in memory (`host.home`), and all 
 
 **Files of pallium.** The directories with the configuration and the cache contain passwords, the files of all virtual
 users, and programs that pallium starts outside of the sandbox. They are excluded by default. If a session of root
-involves another user, this includes the directories of this user (`Settings.Hidden`).
+involves another user, this includes the directories of this user (`Settings.Hidden`). As this is only possible for
+directories that exist, `createPrivateDirectories` creates them if the profile contains `paths`. Otherwise, a program
+that can change `~/.cache` could put its own Tor there, for example, and pallium would start it in the next session.
 
 **Protection of the rules.** The meaning of a rule must not change because programs have changed files in a previous
 session. This is only possible in directories in which they can create and rename files. `host.canChange` determines
