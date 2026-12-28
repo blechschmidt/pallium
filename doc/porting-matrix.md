@@ -174,8 +174,8 @@ builds them, and each of them starts there, if necessary with the emulation of i
 | PRF-22 | With `Profile.debug`, `tcpdump` records the traffic of every interface. In Go, this is the command `capture` of `debug --pyshell`, or the option `CaptureDir` of the Go package. It does not need `tcpdump` | `pallium/debugging.py:17` | `pallium/debugging.py`, `pallium/profiles.py` | `internal/session`, `internal/capture` | `integration.TestDebugCapture`, `integration.TestCapture` | pass |
 | PRF-23 | Other systems than Linux are rejected | `pallium/cmd.py:355` | `pallium/cmd.py` | `cmd/pallium` | ci | pass |
 
-The job `other-systems` in [`run-tests.yml`](../.github/workflows/run-tests.yml) checks PRF-23 on macOS. The same
-program for WebAssembly (`GOOS=wasip1`) showed the error on the computer of the port.
+The job `other-systems` in [`run-tests.yml`](../.github/workflows/run-tests.yml) checks PRF-23. It compiles pallium for
+macOS and runs the same code as WebAssembly, because GitHub does not always have a free computer with macOS.
 
 ## Command line
 

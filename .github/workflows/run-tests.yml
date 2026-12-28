@@ -82,9 +82,11 @@ jobs:
       - name: Look for vulnerabilities in Go and in the libraries
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
+  # GitHub does not always have a free computer with macOS. This job does not need one, because pallium consists of the same
+  # code on all systems other than Linux, and Node.js can run it as WebAssembly.
   other-systems:
     name: Other systems than Linux
-    runs-on: macos-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -96,11 +98,17 @@ jobs:
           go-version-file: go.mod
           cache: false
 
+      - name: Pallium for macOS has the same code as for WebAssembly
+        run: |
+          GOOS=darwin go build -o "$RUNNER_TEMP/pallium-for-macos" ./cmd/pallium
+          diff <(GOOS=darwin go list -f '{{.GoFiles}} {{.Imports}}' ./cmd/pallium) \
+            <(GOOS=js GOARCH=wasm go list -f '{{.GoFiles}} {{.Imports}}' ./cmd/pallium)
+
       - name: Pallium only says that it does not work
         run: |
-          go build -o pallium-for-macos ./cmd/pallium
+          GOOS=js GOARCH=wasm go build -o "$RUNNER_TEMP/pallium.wasm" ./cmd/pallium
           status=0
-          output=$(./pallium-for-macos list 2>&1) || status=$?
+          output=$("$(go env GOROOT)/lib/wasm/go_js_wasm_exec" "$RUNNER_TEMP/pallium.wasm" list 2>&1) || status=$?
           echo "$output"
           [ "$status $output" = "1 Incompatible operating system. Only Linux is supported." ]
 

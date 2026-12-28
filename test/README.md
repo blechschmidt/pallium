@@ -375,7 +375,7 @@ before each run.
 |---|---|
 | Formatting, vet and unit tests | Also runs `staticcheck`, checks the modules, the shell scripts and the workflows, and looks for data races |
 | Known vulnerabilities | Looks for known vulnerabilities in the standard library of Go and in the libraries that pallium uses. This job can fail without a change in the repository, so "Result" does not depend on it. |
-| Other systems than Linux | The only thing that pallium does on macOS is to say that it does not work there |
+| Other systems than Linux | The only thing that pallium does there is to say that it does not work. The job compiles it for macOS and runs the same code with Node.js, because GitHub does not always have a free computer with macOS. |
 | Release | The workflow [`build.yml`](../.github/workflows/build.yml): builds the files of a release, starts each one on its architecture, which QEMU emulates, compares them with those that another system builds, uses Tor and gVisor on 64-bit ARM, and runs each shard of the group `distributions` in a job |
 | Disk image | Creates the [disk image](#updating-the-disk-image) if it has changed. The cache contains it for the following jobs and runs. |
 | Integration tests | One job for each other group |
