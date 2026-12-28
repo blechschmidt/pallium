@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/user"
+	"slices"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -59,6 +62,23 @@ type User struct {
 	UID, GID int
 	// Groups are the supplementary groups. Without root privileges, they cannot be changed and have no effect.
 	Groups []int
+}
+
+// UserOf returns the identity of a user of the system, with all of their groups.
+func UserOf(entry *user.User) (*User, error) {
+	groups, err := entry.GroupIds()
+	if err != nil {
+		return nil, err
+	}
+	var ids []int
+	for _, text := range append([]string{entry.Uid, entry.Gid}, groups...) {
+		id, err := strconv.Atoi(text)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return &User{UID: ids[0], GID: ids[1], Groups: slices.Compact(slices.Sorted(slices.Values(ids[1:])))}, nil
 }
 
 // The following types are messages between the client that starts a program and the init process.

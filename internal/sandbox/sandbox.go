@@ -258,6 +258,3 @@ func (s *Sandbox) Start(ctx context.Context, set *netns.Namespace) error {
 	}
 	return set.StartGuest(ctx)
 }
-
-// sortedCopy returns the elements of a list without duplicates.
-func sortedCopy(list []int) []int { return slices.Compact(slices.Sorted(slices.Values(list))) }

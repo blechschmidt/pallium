@@ -62,7 +62,7 @@ func FindAccount(c config.Sandbox) (Account, error) {
 		if err != nil {
 			return Account{}, fmt.Errorf("cannot find the user %q: %w", c.User, err)
 		}
-		if account.User, err = identityOf(entry); err != nil {
+		if account.User, err = netns.UserOf(entry); err != nil {
 			return Account{}, fmt.Errorf("cannot determine the IDs of the user %q: %w", c.User, err)
 		}
 		account.UID, account.GID = account.User.UID, account.User.GID
@@ -89,7 +89,7 @@ func OwnerOf(owner security.User, root bool) (Account, error) {
 	if err != nil {
 		return Account{}, fmt.Errorf("cannot find the user with the ID %d: %w", owner.UID, err)
 	}
-	other, err := identityOf(entry)
+	other, err := netns.UserOf(entry)
 	if err != nil {
 		return Account{}, fmt.Errorf("cannot determine the IDs of the user %q: %w", entry.Username, err)
 	}
@@ -144,22 +144,6 @@ func (a Account) PrivateDirectory(path string) netns.Mount {
 
 // RuntimeDir returns the directory in which programs expect the sockets of services that belong to a user.
 func RuntimeDir(uid int) string { return "/run/user/" + strconv.Itoa(uid) }
-
-func identityOf(entry *user.User) (*netns.User, error) {
-	groups, err := entry.GroupIds()
-	if err != nil {
-		return nil, err
-	}
-	var ids []int
-	for _, text := range append([]string{entry.Uid, entry.Gid}, groups...) {
-		id, err := strconv.Atoi(text)
-		if err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return &netns.User{UID: ids[0], GID: ids[1], Groups: sortedCopy(ids[1:])}, nil
-}
 
 // shellOf returns the shell of a user from the content of /etc/passwd. If the user has no entry there, for example because a
 // server stores all accounts, it returns the given alternative.

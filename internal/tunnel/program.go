@@ -128,21 +128,12 @@ func accountOf(name string) (account, error) {
 	if err != nil {
 		return account{}, fmt.Errorf("cannot find the user %q: %w", name, err)
 	}
-	ids := []string{entry.Uid, entry.Gid}
-	groups, err := entry.GroupIds()
+	identity, err := netns.UserOf(entry)
 	if err != nil {
-		return account{}, fmt.Errorf("cannot determine the groups of the user %q: %w", name, err)
-	}
-	numbers := make([]int, 0, len(ids)+len(groups))
-	for _, id := range append(ids, groups...) {
-		number, err := strconv.Atoi(id)
-		if err != nil {
-			return account{}, fmt.Errorf("the user %q has the invalid ID %q", name, id)
-		}
-		numbers = append(numbers, number)
+		return account{}, fmt.Errorf("cannot determine the IDs of the user %q: %w", name, err)
 	}
 	return account{
-		user: &netns.User{UID: numbers[0], GID: numbers[1], Groups: numbers[2:]},
+		user: identity,
 		env:  sysutil.SetVariables(os.Environ(), "HOME="+entry.HomeDir, "USER="+entry.Username, "LOGNAME="+entry.Username),
 	}, nil
 }
