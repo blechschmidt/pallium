@@ -192,6 +192,31 @@ func TestInsideReset(t *testing.T) {
 	}
 }
 
+// TestInsideResetAfterEnd checks that a program gets everything that precedes the end of the stream, although the connection is
+// reset before it reads the data.
+func TestInsideResetAfterEnd(t *testing.T) {
+	data := make([]byte, 2*window)
+	rand.NewChaCha8([32]byte{}).Read(data)
+	for _, complete := range []bool{false, true} {
+		stream, program, kernel := connectInside(t)
+		if err := stream.Send(data); err != nil {
+			t.Fatal(err)
+		}
+		if complete {
+			stream.CloseWrite()
+		}
+		waitFor(t, func() bool { return unread(t, kernel) > 0 })
+		stream.Reset()
+		got, err := io.ReadAll(program)
+		if complete && (err != nil || !bytes.Equal(got, data)) {
+			t.Errorf("The program has got %d of %d bytes (%v).", len(got), len(data), err)
+		}
+		if !complete && err == nil {
+			t.Error("The program mistakes the data for complete.")
+		}
+	}
+}
+
 // TestInsideInterruption checks that a stream tells an interruption from the regular end of both directions.
 func TestInsideInterruption(t *testing.T) {
 	for name, test := range map[string]struct {

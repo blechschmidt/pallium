@@ -36,7 +36,9 @@ type Stream interface {
 	// Delivered says whether the computer of the other side has confirmed the receipt of all data. If the connection does
 	// not exist any more, the result is true.
 	Delivered() bool
-	// Reset ends the connection in such a way that the other side notices an error. Receive and Send return.
+	// Reset ends the connection in such a way that the other side notices an error. Receive and Send return. If the other side
+	// has not received everything yet that precedes CloseWrite, it still gets the rest, and only notices the error when it sends
+	// something.
 	Reset()
 	// Close releases the connection after both directions have ended.
 	Close() error

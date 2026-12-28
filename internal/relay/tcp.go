@@ -136,9 +136,11 @@ func (c *TCP) Delivered() bool {
 	return err != nil || info.State == unix.BPF_TCP_CLOSE || info.Unacked == 0 && info.Notsent_bytes == 0
 }
 
-// Reset implements [Stream].
+// Reset implements [Stream]. The kernel completes the transfer after CloseWrite, as at the end of the current process.
 func (c *TCP) Reset() {
-	c.conn.SetLinger(0)
+	if c.Delivered() {
+		c.conn.SetLinger(0)
+	}
 	c.conn.Close()
 }
 

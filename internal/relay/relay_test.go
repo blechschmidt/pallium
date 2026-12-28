@@ -378,6 +378,30 @@ func TestRunUnread(t *testing.T) {
 	}
 }
 
+// TestRunSlowReceiver checks that a receiver gets everything, no matter how long it takes, if the sender has ended the stream. The
+// system of the sender forgets the connection after some time if the program has closed it, and then answers a keep-alive
+// probe with a reset.
+func TestRunSlowReceiver(t *testing.T) {
+	defer func(original time.Duration) { deliveryTimeout = original }(deliveryTimeout)
+	deliveryTimeout = 50 * time.Millisecond
+	sender, receiver, ended := startRun(t)
+	data := bytes.Repeat([]byte("0123456789"), 100_000) // more than the kernel of the receiver takes before it reads something
+	if _, err := sender.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := sender.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, newStream(t, sender).Delivered)
+	reset(sender)
+	expectEnd(t, ended)
+	expect(t, receiver, data, nil)
+	waitFor(t, func() bool { // The receiver finds out that nobody is interested in its answer.
+		_, err := receiver.Write([]byte("answer"))
+		return err != nil
+	})
+}
+
 func TestRunUrgentData(t *testing.T) {
 	first, second, ended := startRun(t)
 	raw, err := first.SyscallConn()

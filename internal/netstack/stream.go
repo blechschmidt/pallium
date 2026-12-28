@@ -216,7 +216,13 @@ func (c *inside) Delivered() bool {
 }
 
 // Reset implements [relay.Stream].
-func (c *inside) Reset() { c.end(c.endpoint.Abort) }
+func (c *inside) Reset() {
+	if c.finished.Load() && !c.Delivered() {
+		c.end(c.endpoint.Close) // The stack continues to deliver the data.
+	} else {
+		c.end(c.endpoint.Abort)
+	}
+}
 
 // Close implements [relay.Stream].
 func (c *inside) Close() error {
