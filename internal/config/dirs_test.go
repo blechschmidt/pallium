@@ -95,6 +95,36 @@ func TestProfilePath(t *testing.T) {
 	})
 }
 
+func TestPrivate(t *testing.T) {
+	database := func(uid int) (string, error) { return fmt.Sprintf("/users/%d", uid), nil }
+	for name, test := range map[string]struct {
+		system system
+		want   []string
+	}{
+		"user":           {system{uid: 1000, home: "/home/jane", homeOf: noDatabase}, []string{"/home/jane/.config/pallium", "/home/jane/.cache/pallium"}},
+		"own cache":      {system{uid: 1000, home: "/home/jane", cache: "/cache", homeOf: noDatabase}, []string{"/home/jane/.config/pallium", "/cache/pallium"}},
+		"no environment": {system{uid: 1000, homeOf: database}, []string{"/users/1000/.config/pallium", "/users/1000/.cache/pallium"}},
+		"root":           {system{homeOf: noDatabase}, []string{"/etc/pallium", "/var/cache/pallium"}},
+	} {
+		dirs, err := findDirs(test.system)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := dirs.Private(); !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s: got %q, want %q", name, got, test.want)
+		}
+	}
+	// The environment is that of the current user, and says nothing about others.
+	t.Setenv("HOME", "/home/jane")
+	t.Setenv("XDG_CACHE_HOME", "/cache")
+	if dirs, err := DirsOf(0); err != nil || !reflect.DeepEqual(dirs.Private(), []string{"/etc/pallium", "/var/cache/pallium"}) {
+		t.Errorf("got %+v (%v) for root", dirs, err)
+	}
+	if dirs, err := DirsOf(os.Getuid()); err == nil && strings.HasPrefix(dirs.Config(), "/home/jane/") || err == nil && strings.HasPrefix(dirs.Cache(), "/cache/") {
+		t.Errorf("got %+v for the current user", dirs)
+	}
+}
+
 func checkProfilePath(t *testing.T, dirs Dirs, nameOrPath, want string) {
 	t.Helper()
 	if got, err := dirs.ProfilePath(nameOrPath); err != nil || got != want {

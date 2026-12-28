@@ -57,8 +57,8 @@ type (
 		Account sandbox.Account
 		// Homes is the directory with the home directories of the virtual users.
 		Homes ipc.Bytes
-		// ConfigDir contains the whole configuration of pallium.
-		ConfigDir ipc.Bytes
+		// Hidden contains the directories that programs in the sandbox must not access.
+		Hidden []ipc.Bytes
 		// Programs contains the paths of external programs: those from the global configuration, and those of programs that are
 		// part of pallium.
 		Programs map[string]ipc.Bytes
@@ -132,7 +132,7 @@ func runSession(ctx context.Context, end context.CancelCauseFunc, p plan, resour
 	}
 	slog.Debug("the session starts", "index", index, "directory", string(directory))
 	restrictions, err := sandbox.New(ctx, sandbox.Settings{
-		Config: p.Config.Sandbox, Root: p.Root, Account: p.Account, Homes: string(p.Homes), ConfigDir: string(p.ConfigDir),
+		Config: p.Config.Sandbox, Root: p.Root, Account: p.Account, Homes: string(p.Homes), Hidden: ipc.Convert[string](p.Hidden),
 		Programs: p.programs(),
 	})
 	if err != nil {

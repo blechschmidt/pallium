@@ -35,14 +35,19 @@ func FindDirs() (Dirs, error) {
 		runtime:      os.Getenv("XDG_RUNTIME_DIR"),
 		runtimeOfAll: "/run/user",
 		sharedMemory: "/dev/shm",
-		homeOf: func(uid int) (string, error) {
-			entry, err := user.LookupId(strconv.Itoa(uid))
-			if err != nil {
-				return "", err
-			}
-			return entry.HomeDir, nil
-		},
+		homeOf:       homeOf,
 	})
+}
+
+// DirsOf returns the directories of another user, as far as they do not depend on the environment of this user.
+func DirsOf(uid int) (Dirs, error) { return findDirs(system{uid: uid, homeOf: homeOf}) }
+
+func homeOf(uid int) (string, error) {
+	entry, err := user.LookupId(strconv.Itoa(uid))
+	if err != nil {
+		return "", err
+	}
+	return entry.HomeDir, nil
 }
 
 // system contains everything that determines the directories of a user.
@@ -164,6 +169,9 @@ func (d Dirs) ProfileNames() ([]string, error) {
 
 // Cache returns the directory for files that pallium can create again at any time. It does not have to exist.
 func (d Dirs) Cache() string { return d.cache }
+
+// Private returns the directories that no program in a sandbox should be able to access. They do not have to exist.
+func (d Dirs) Private() []string { return []string{d.config, d.cache} }
 
 // CreateCache creates the directory for the cache, unless it exists. As with the directory for the configuration, everybody can
 // read that of root.

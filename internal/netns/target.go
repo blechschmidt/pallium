@@ -17,11 +17,17 @@ import (
 // maxLinks is the maximum number of symbolic links on the way to a target. It is the same as that of the kernel.
 const maxLinks = 40
 
-// createTarget opens the place of a mount. If necessary, it creates the directories on the way and, at the end, another
-// directory or an empty file. For exact, see [Mount.Exact].
-func createTarget(path string, directory, exact bool) (*os.File, error) {
-	return openTarget(path, exact, func(name string, last bool) func(parent int) error {
-		return createEntry(name, directory || !last)
+// targets creates the places of mounts.
+type targets struct {
+	// substitutes are open directories that have taken the place of others in which nothing can be created.
+	substitutes []*os.File
+}
+
+// create opens the place of a mount. If necessary, it creates the directories on the way and, at the end, another directory or an
+// empty file. For exact, see [Mount.Exact].
+func (t *targets) create(path string, directory, exact bool) (*os.File, error) {
+	return openTarget(path, exact, func(parent *os.File, name string, last bool) (*os.File, error) {
+		return t.createIn(parent, createEntry(name, directory || !last))
 	})
 }
 
@@ -41,7 +47,7 @@ func createEntry(name string, directory bool) func(parent int) error {
 
 // createIn calls a function that creates something in a directory. If this is not permitted, a new directory with the same entries
 // takes its place. The result is the directory that is there afterwards, even if there is an error.
-func createIn(directory *os.File, create func(parent int) error) (*os.File, error) {
+func (t *targets) createIn(directory *os.File, create func(parent int) error) (*os.File, error) {
 	// The user to whom the directory belongs can change it at any time. Root therefore has no more permissions than this user
 	// meanwhile, and the new file belongs to them.
 	owner, err := status(directory)
@@ -61,6 +67,11 @@ func createIn(directory *os.File, create func(parent int) error) (*os.File, erro
 	if err != nil {
 		return directory, err
 	}
+	second, err := openPath(sysutil.DescriptorPath(replacement))
+	if err != nil {
+		return directory, errors.Join(err, replacement.Close())
+	}
+	t.substitutes = append(t.substitutes, second)
 	directory.Close()
 	return replacement, createAs(0, 0, replacement, create)
 }
@@ -89,13 +100,13 @@ func status(file *os.File) (unix.Stat_t, error) {
 }
 
 // createLink creates a symbolic link and the directories on the way to it. It is no error if the same link already exists.
-func createLink(text, path string, exact bool) error {
-	parent, err := createTarget(filepath.Dir(path), true, exact)
+func (t *targets) createLink(text, path string, exact bool) error {
+	parent, err := t.create(filepath.Dir(path), true, exact)
 	if err != nil {
 		return err
 	}
 	name := filepath.Base(path)
-	parent, err = createIn(parent, func(fd int) error { return unix.Symlinkat(text, fd, name) })
+	parent, err = t.createIn(parent, func(fd int) error { return unix.Symlinkat(text, fd, name) })
 	//lint:ignore SA5001 The function returns a directory even if there is an error.
 	defer parent.Close()
 	if err == unix.EEXIST && linkIn(parent, name) == text {
@@ -124,12 +135,15 @@ func isForbidden(err error) bool {
 }
 
 // openTarget opens a file or directory as a location in the file system. For everything on the way that does not exist, it calls
-// the result of the given function, unless this function is nil. If the path must be exact, a symbolic link is an error.
+// the given function, unless it is nil. The function returns the directory that is there afterwards, even if there is an error. If
+// the path must be exact, a symbolic link is an error.
 //
 // In contrast to the kernel, it does not follow the symbolic links in /proc. Those in /proc/self/fd could lead out of the
 // root directory, because this process has opened files of the host. A program of a former session can have prepared a path
 // to them in a directory that it could change, such as the home directory of a virtual user.
-func openTarget(path string, exact bool, create func(name string, last bool) func(parent int) error) (_ *os.File, err error) {
+func openTarget(
+	path string, exact bool, create func(parent *os.File, name string, last bool) (*os.File, error),
+) (_ *os.File, err error) {
 	directory, err := openPath("/")
 	if err != nil {
 		return nil, err
@@ -161,7 +175,7 @@ func openTarget(path string, exact bool, create func(name string, last bool) fun
 		}
 		next, openErr := openEntry(directory, name)
 		if openErr == unix.ENOENT && create != nil {
-			directory, openErr = createIn(directory, create(name, len(names) == 0))
+			directory, openErr = create(directory, name, len(names) == 0)
 			if openErr == nil {
 				next, openErr = openEntry(directory, name)
 			}

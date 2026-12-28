@@ -495,6 +495,8 @@ func testSubstitute(t *testing.T) {
 	}
 	shell(t, set.Start, "echo changed > "+parent+"/pallium-test-2/file")
 	checkFile(t, directory+"/file", "changed\n")
+	// The new directories do not give the user more permissions, for example for a library that the programs of root use.
+	expectOutput(t, set.Start, "cd "+parent+"; for path in new lib/new pallium-test/new pallium-test/a/new; do ! mkdir $path || echo $path; done 2> /dev/null", "")
 	if after := describeTree(t, parent); after != before {
 		t.Errorf("%s has changed on the host", parent)
 	}
@@ -665,6 +667,24 @@ func TestRootMount(t *testing.T) {
 
 	t.Run("denied", func(t *testing.T) { testDeniedPaths(t) })
 	t.Run("later files", func(t *testing.T) { testLaterFiles(t) })
+	t.Run("read-only", func(t *testing.T) { testReadOnlyRoot(t) })
+}
+
+// testReadOnlyRoot checks that programs cannot change a read-only root directory, in contrast to what other mounts put into it.
+func testReadOnlyRoot(t *testing.T) {
+	const flags = unix.MS_NOSUID | unix.MS_NODEV
+	directory := t.TempDir()
+	writeFile(t, directory+"/file", "content")
+	set := createSet(t, netns.Config{Mounts: []netns.Mount{
+		{Target: "/", Type: "tmpfs", Flags: flags, ReadOnly: true}, {Source: "/usr", Target: "/usr"}, {Source: "/dev/null", Target: "/dev/null"},
+		{Source: "usr/bin", Target: "/bin", Link: true}, {Source: "usr/lib", Target: "/lib", Link: true}, {Source: "usr/lib64", Target: "/lib64", Link: true},
+		{Target: "/home/own", Type: "tmpfs"}, {Target: "/home/fixed", Type: "tmpfs", Flags: flags | unix.MS_NOEXEC, ReadOnly: true}, {Source: directory, Target: "/home/fixed/a/b"},
+	}})
+	expectOutput(t, set.Start, `echo x > /home/own/file; echo changed > /home/fixed/a/b/file
+		for path in / /home /home/fixed /home/fixed/a; do ! mkdir $path/new || echo $path; done 2> /dev/null; ! rm /lib64 2> /dev/null || echo removed
+		while read -r _ _ _ _ target options _; do case $target in /|/home/*) echo $target $options;; esac; done < /proc/self/mountinfo`,
+		"/ ro,nosuid,nodev,relatime\n/home/own rw,relatime\n/home/fixed ro,nosuid,nodev,noexec,relatime\n/home/fixed/a/b rw,relatime")
+	checkFile(t, directory+"/file", "changed\n")
 }
 
 // testLaterFiles replaces files in /etc after the start of a program. Programs only see the new versions where they have seen
@@ -741,11 +761,13 @@ func testDeniedPaths(t *testing.T) {
 	for _, link := range []string{"bin", "lib", "lib64"} {
 		mounts = append(mounts, netns.Mount{Source: "usr/" + link, Target: "/" + link, Link: true})
 	}
-	mounts = append(mounts, netns.Mount{Source: directory, Target: "/data"})
+	mounts = append(mounts, netns.Mount{Source: directory, Target: "/data"}, netns.Mount{Source: "/", Target: "/host"})
 	for _, name := range []string{"secret", "link", "missing", "visible/missing"} {
 		mounts = append(mounts, netns.Mount{Target: "/data/" + name, Deny: true})
 	}
 	set := createSet(t, netns.Config{Mounts: mounts})
+	// Nothing remains of the file that covers the others, and it does not hide anything of the system.
+	expectOutput(t, set.Start, "ls -A /; cat /host"+directory+"/visible", "bin\ndata\netc\nhost\nlib\nlib64\nproc\nusr\ncontent")
 	const script = `cd /data; ls -A; stat --format '%a %F' secret file; cat visible; for f in file link; do cat $f 2>&1 || true; done
 		ls -A secret 2>&1 || true; for f in file link secret/file; do (echo changed > $f) 2>&1 | sed 's/.*: //'; done; rm -f file 2>&1 || true`
 	const names = "file\nlink\nsecret\nvisible\n0 directory\n0 regular empty file\ncontent"

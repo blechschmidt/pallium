@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -367,6 +368,8 @@ func testAdministrativeNamespace(t *testing.T) {
 		"umount /tmp", "umount --lazy /home/johndoe", "umount /etc/passwd", "umount /proc", "mount -t tmpfs x /mnt", "mount -o remount,rw /usr", "hostname changed",
 		"ip link set lo down", "ip address add 192.0.2.1/32 dev lo", "ip route add 192.0.2.0/24 dev lo", "nft add table changed", "echo 1 > /proc/sys/net/ipv4/ip_forward",
 		"chroot / true", "mknod /tmp/device b 8 0", "chown 1 /tmp",
+		// files that programs of root use, such as those of "pallium exec --root"
+		"touch /.bashrc", "mkdir /new", "mv /lib64 /new", "ln --symbolic --force --no-dereference /tmp /lib64", "touch /etc/ld.so.preload", "touch /home/new", "mv /home/johndoe /home/new",
 		// ways to the init process and out of the sandbox
 		"nsenter --target 1 --mount true", "nsenter --target 1 --user true", "nsenter --target 1 --net true", "ls /proc/1/root/", "ls /proc/1/cwd/", "ls /proc/1/fd/0",
 		"cat /proc/1/environ", "cat /proc/1/mem", "cat /proc/1/maps", "cp /bin/true /proc/1/exe", "echo 0 > /proc/1/uid_map", "echo x > /proc/1/comm",
@@ -419,6 +422,50 @@ func TestPaths(t *testing.T) {
 			".:\ndevices\ntree\n\ndevices:\nvideo0\nvideo1\n\ntree:\nkey\nsecret\nvisible\n01")
 		checkFile(t, "tree/visible", "changed\n")
 		writeFile(t, "tree/visible", "visible")
+	})
+
+	t.Run("home_directory", func(t *testing.T) {
+		// If a part of it is available, programs can store files in it, but only in memory.
+		home := cmp.Or(os.Getenv("HOME"), "/root") // It is unknown to services of the system.
+		t.Setenv("HOME", home)
+		project := home + "/pallium-test-project"
+		writeFile(t, project+"/file", "project")
+		t.Cleanup(func() { os.RemoveAll(project) })
+		script := "cd; ls -A; stat --format %a .; echo new > new; cat new pallium-test-project/file; echo changed > pallium-test-project/file; mkdir ../new 2> /dev/null || echo unchangeable"
+		expectText(t, inSandbox(t, sandbox(`{"whitelist": ["%s"]}`, project), script), "pallium-test-project\n700\nnew\nprojectunchangeable\n")
+		checkFile(t, project+"/file", "changed\n")
+		expectMissing(t, home+"/new")
+
+		// The files of pallium remain hidden even if the whole directory is available. Those of other users can matter, too.
+		available, user := home, ""
+		if os.Getuid() == 0 {
+			account := testerAccount(t)
+			available, user = account.HomeDir, `"user": "tester", `
+			succeedsCommand(t, "runuser", "--user", "tester", "--", "mkdir", "--parents", available+"/.cache/pallium", available+"/.config/pallium")
+		}
+		for _, name := range []string{".cache/pallium", ".config/pallium"} {
+			path := available + "/" + name + "/pallium-test"
+			writeFile(t, path, "secret")
+			t.Cleanup(func() { os.Remove(path) })
+		}
+		script = "cd " + available + "; for path in .cache/pallium .config/pallium; do ls -A $path 2>&1 | sed 's/.*: //'; done; ls -Ad .config"
+		expectText(t, inSandbox(t, "{"+user+`"paths": {"whitelist": ["`+available+`"]}}`, script), strings.Repeat("Permission denied\n", 2)+".config\n")
+		if os.Getuid() == 0 { // under sudo
+			t.Setenv("SUDO_UID", testerAccount(t).Uid)
+			expectText(t, inSandbox(t, sandbox(`{"whitelist": ["%s"]}`, available), script), ".config\n")
+		}
+	})
+
+	t.Run("unchangeable", func(t *testing.T) {
+		if os.Getuid() == 0 {
+			t.Skip("nothing restricts root")
+		}
+		// A program could prepare libraries or settings for the programs of root in these places. The first one takes the place of a directory of the host.
+		rules := sandbox(`{"mode": "base", "whitelist": ["/bin", "/lib", "/lib64", "/usr", "/dev/null"], "bind": [["/usr/new/file", "%s/single"], ["/host", "/"]]}`, directory)
+		script := `for path in /new /usr/new/file2 /usr/new2 /etc/ld.so.preload /host/etc/new; do
+				! mkdir -p $(dirname $path) || ! touch $path || echo $path
+			done 2> /dev/null; ln -sfn /tmp /lib64 2> /dev/null || echo unchangeable; cat /usr/new/file /host` + directory + `/single`
+		expectText(t, inSandbox(t, rules, script), "unchangeable\nsinglesingle")
 	})
 
 	t.Run("blacklist", func(t *testing.T) {
@@ -606,6 +653,15 @@ func TestExcludedFiles(t *testing.T) {
 		expectText(t, inSandbox(t, fill(sandbox(`"bind": [["/data", "%s/tree"]], `+rules)), script),
 			strings.Repeat("Permission denied\n", 3)+"Device or resource busy\na/b/visible")
 		unchanged(t)
+	})
+	t.Run("virtual home", func(t *testing.T) {
+		// The path is the one that programs see. A file with the same path on the host does not matter.
+		virtualUser(t, "excluding")
+		const properties = `"virtuser": {"name": "excluding", "skeleton": false}`
+		inSandbox(t, "{"+user+properties+"}", "mkdir hidden; for path in visible key hidden/file; do echo $path > $path; done")
+		script := `cat visible; for path in key hidden/file; do cat $path 2>&1 | sed 's/.*: //'; done; mv key new 2>&1 | sed 's/.*: //'`
+		expectText(t, inSandbox(t, "{"+user+properties+`, "paths": {"blacklist": ["/home/excluding/key", "/home/excluding/hid*"]}}`, script),
+			"visible\n"+strings.Repeat("Permission denied\n", 2)+"Device or resource busy\n")
 	})
 	t.Run("etc", func(t *testing.T) {
 		expectText(t, inSandbox(t, profile, `(echo x > /etc/resolv.conf) 2>&1 | sed 's/.*: //'; (echo x > /etc/new) 2>&1 | sed 's/.*: //'`), strings.Repeat("Read-only file system\n", 2))

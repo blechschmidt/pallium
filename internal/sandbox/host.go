@@ -27,8 +27,11 @@ type host struct {
 	root string // Tests use another root directory. By default, it is empty.
 	// replaced contains files for which the session has its own version. On the host, some of them do not exist, or are links.
 	replaced []string
-	// hidden is a directory that programs only see if the profile contains a rule for it, or for something in it.
-	hidden string
+	// hidden contains directories that programs only see if the profile contains a rule for them, or for something in them.
+	hidden []string
+	// home is the mount for the home directory of the programs. It is only necessary if the profile makes something in this directory
+	// available, but not the directory itself. Without a target, there is no such directory.
+	home netns.Mount
 	// programs is the user who runs the programs, with the IDs that this process sees. It is nil if mounts do not restrict the
 	// programs, because they run as root.
 	programs *netns.User
@@ -64,11 +67,12 @@ func splitPath(path string) []string {
 // isPattern says whether a path can stand for several files.
 func isPattern(path string) bool { return strings.ContainsAny(path, "*?[") }
 
-// find returns the files that a path or a pattern stands for. As in a shell, "*", "?" and "[…]" do not stand for a dot at the
-// beginning of a name. In this way, a pattern does not include hidden files by accident. "**" as a whole name stands for any
-// number of directories, including none, but it does not follow symbolic links.
-func (l *lookup) find(pattern string) ([]string, error) {
-	paths, names := []string{""}, splitPath(pattern)
+// find returns the files in a directory that a path or a pattern stands for. The names are its part that is relative to the
+// directory. As in a shell, "*", "?" and "[…]" do not stand for a dot at the beginning of a name. In this way, a pattern does not
+// include hidden files by accident. "**" as a whole name stands for any number of directories, including none, but it does not
+// follow symbolic links.
+func (l *lookup) find(directory string, names []string, pattern string) ([]string, error) {
+	paths := []string{strings.TrimSuffix(directory, "/")}
 	for i, name := range names {
 		if name == "**" && i == len(names)-1 {
 			break // A rule for a directory applies to everything in it.
@@ -125,6 +129,40 @@ func (l *lookup) directoriesIn(directory string) []string {
 		}
 	}
 	return result
+}
+
+// remainders returns the parts of a pattern that remain for what is in a directory if the beginning matches the path of the
+// directory. Because of "**", there can be several ones.
+func remainders(pattern, directory []string) ([][]string, error) {
+	var result [][]string
+	switch {
+	case len(directory) == 0:
+		return [][]string{pattern}, nil
+	case len(pattern) == 0:
+		return nil, nil
+	case pattern[0] == "**":
+		if !strings.HasPrefix(directory[0], ".") {
+			var err error
+			if result, err = remainders(pattern, directory[1:]); err != nil {
+				return nil, err
+			}
+		}
+		others, err := remainders(pattern[1:], directory)
+		if err != nil {
+			return nil, err
+		}
+		for _, other := range others {
+			if !slices.ContainsFunc(result, func(known []string) bool { return len(known) == len(other) }) {
+				result = append(result, other)
+			}
+		}
+		return result, nil
+	}
+	matches, err := compilePattern(pattern[0])
+	if err != nil || !matches(directory[0]) {
+		return nil, err
+	}
+	return remainders(pattern[1:], directory[1:])
 }
 
 // compilePattern returns a function that compares names with a pattern.

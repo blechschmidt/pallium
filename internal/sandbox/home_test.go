@@ -339,6 +339,29 @@ func TestNew(t *testing.T) {
 			}
 		}
 	})
+	t.Run("directories of the user", func(t *testing.T) {
+		// The profile makes a part of the home directory available, in which there are also files of pallium.
+		h := newHost(t, "/home/project/pallium/profile", "/home/project/cache/", "/home/other")
+		home := h.root + "/home"
+		t.Setenv("HOME", home+"/project/..")
+		s, err := New(t.Context(), Settings{
+			Config: config.Sandbox{Paths: &config.Paths{Mode: config.PathModeBase, Whitelist: []string{home + "/project"}}},
+			Hidden: []string{home + "/project/pallium", home + "/project/cache", home + "/missing"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		own := Account{}.PrivateDirectory(home)
+		own.Exact = true
+		want := []netns.Mount{
+			emptyDirectory("/"), own, {Source: home + "/project", Target: home + "/project", Exact: true},
+			{Target: home + "/project/pallium", Deny: true, Exact: true}, {Target: home + "/project/cache", Deny: true, Exact: true},
+		}
+		want[0].Exact = true
+		if got := s.layout.mounts; !reflect.DeepEqual(got, want) {
+			t.Errorf("got the mounts\n%+v\nwant\n%+v", got, want)
+		}
+	})
 	t.Run("invalid rules", func(t *testing.T) {
 		c := config.Sandbox{Paths: &config.Paths{Mode: config.PathModeAppend, Blacklist: []string{"/proc"}}}
 		const want = "cannot restrict the file system: /proc and the directories of the processes in it"

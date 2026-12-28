@@ -918,7 +918,8 @@ the runtime directory remains hidden at the target, too. Two kinds are not mount
 `openTarget` finds the place of a mount and creates what does not exist on the way to it, also in directories of the host
 if nothing is mounted there. In a directory of another user, it only has the permissions of this user, and the new files
 belong to them. If it is not allowed to create anything, for example in `/usr`, it mounts a new directory with the same
-entries on this one (`substitute`) and creates the rest in there.
+entries on this one (`substitute`) and creates the rest in there. In a user namespace, the new directory belongs to the
+user, who could replace the links in it. It is therefore read-only as soon as all mounts exist.
 
 Programs of an earlier session can have changed the files in some directories, for example in the home directory of a
 virtual user, and programs of another session can change them at the same time. A mount must not end up elsewhere because
@@ -929,7 +930,7 @@ of this:
   init process has open.
 - With `Mount.Exact`, a symbolic link in the source or the target is an error.
 
-A bind mount with `Mount.ReadOnly` becomes read-only only after all other mounts, because their targets can be in it.
+A mount with `Mount.ReadOnly` becomes read-only only after all other mounts, because their targets can be in it.
 
 A new file system for the root directory needs an additional step, because it does not take effect for processes that
 are already running. The init process mounts it elsewhere and then exchanges it for the old one with `pivot_root`. The
@@ -962,7 +963,17 @@ profile has no influence.
 
 **Files at two places.** With `bind`, a file of the host can appear at another path. The rules for its own path apply
 there, too, unless there is a rule for the path in the sandbox. A file that a profile excludes is therefore not
-available at any place.
+available at any place. If the path in `blacklist` only exists in the sandbox, for example because it is in the home
+directory of a virtual user, `excludeMounted` moves the rule to the file of the host. For a path, the innermost mount
+counts, because this is what programs would see. A pattern can stand for files in several mounts, so it applies to all
+of them.
+
+**Directories without a rule.** The root directory, and others that are only there because of what is in them, are new
+and empty. The home directory is a private one in memory (`host.home`), and all others are read-only.
+
+**Files of pallium.** The directories with the configuration and the cache contain passwords, the files of all virtual
+users, and programs that pallium starts outside of the sandbox. They are excluded by default. If a session of root
+involves another user, this includes the directories of this user (`Settings.Hidden`).
 
 **Protection of the rules.** The meaning of a rule must not change because programs have changed files in a previous
 session. This is only possible in directories in which they can create and rename files. `host.canChange` determines
@@ -987,9 +998,10 @@ If root runs the programs, none of this is necessary, because nothing restricts 
 gVisor. pallium does not examine directories that are not available in the session, although programs in a session of
 another profile could change them.
 
-**Read-only files.** The programs cannot change anything in `/etc`. Otherwise, a file that belongs to the user could for
-example determine which libraries a program loads that runs as root of the set. The init process changes these files
-through its own descriptor.
+**Read-only files.** The programs cannot change anything in `/etc`, also not where `bind` makes the root directory of
+the host available, and nothing in the directories without a rule. Otherwise, a file or a link that belongs to the user,
+such as `/etc/ld.so.preload` or `/lib64`, could determine which libraries a program loads that runs as root of the set.
+The init process changes the files in `/etc` through its own descriptor.
 
 **New files on the host.** Only the target of a mount can create files on the host, see [Mounts](#mounts). The home
 directory of a new virtual user has another name until the skeleton has been copied, and a lock makes a second session

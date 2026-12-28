@@ -134,6 +134,25 @@ func TestPlan(t *testing.T) {
 	}
 }
 
+func TestPrivateDirectories(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", "")
+	dirs, err := config.FindDirs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const unknown = 1<<31 - 5 // without a home directory
+	got := privateDirectories(dirs, 0, os.Getuid(), 0, unknown)
+	for _, want := range append(dirs.Private(), "/etc/pallium", "/var/cache/pallium") {
+		if !slices.Contains(got, want) {
+			t.Errorf("got the directories %q without %s", got, want)
+		}
+	}
+	if sorted := slices.Compact(slices.Sorted(slices.Values(got))); !slices.Equal(got, sorted) {
+		t.Errorf("the directories %q are not sorted, or some of them are there several times", got)
+	}
+}
+
 func TestCompleteChain(t *testing.T) {
 	dns := []hops.DNSServer{{Address: netip.MustParseAddrPort("1.1.1.1:53")}}
 	dummy, withDNS, socks := &hops.Dummy{}, &hops.Dummy{Options: hops.Options{DNS: dns}}, &hops.SOCKS{}

@@ -101,7 +101,7 @@ func TestFind(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			search := lookup{host: h}
-			got, err := search.find(test.pattern)
+			got, err := search.find("/", splitPath(test.pattern), test.pattern)
 			slices.Sort(got)
 			if err != nil || !slices.Equal(got, test.want) || len(search.failures) > 0 {
 				t.Errorf("%s: got (%q, %v), want %q; failures: %v", test.pattern, got, err, test.want, search.failures)
@@ -111,8 +111,14 @@ func TestFind(t *testing.T) {
 
 	t.Run("invalid", func(t *testing.T) {
 		const want = "the pattern /dev/[z-a] is invalid"
-		if got, err := (&lookup{host: h}).find("/dev/[z-a]"); err == nil || !strings.HasPrefix(err.Error(), want) {
+		if got, err := (&lookup{host: h}).find("/dev", []string{"[z-a]"}, "/dev/[z-a]"); err == nil || !strings.HasPrefix(err.Error(), want) {
 			t.Errorf("got (%q, %v), want the error %q", got, err, want)
+		}
+	})
+	t.Run("in a directory", func(t *testing.T) { // Its path is not a pattern.
+		h := newHost(t, "/*/file", "/x/file")
+		if got, err := (&lookup{host: h}).find("/*", []string{"f*"}, "/data/f*"); err != nil || !slices.Equal(got, []string{"/*/file"}) {
+			t.Errorf("got (%q, %v)", got, err)
 		}
 	})
 	t.Run("without permission", func(t *testing.T) {
@@ -136,7 +142,7 @@ func TestFind(t *testing.T) {
 			"/open/file/below/a/file": {},
 		} {
 			search := lookup{host: h}
-			files, err := search.find(pattern)
+			files, err := search.find("/", splitPath(pattern), pattern)
 			slices.Sort(files)
 			var failures []string
 			for _, failure := range search.failures {
@@ -149,6 +155,39 @@ func TestFind(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRemainders(t *testing.T) {
+	for _, test := range []struct {
+		pattern, directory string
+		want               []string
+	}{
+		{"/data/secret", "/data", []string{"secret"}},
+		{"/data/secret", "/", []string{"data/secret"}},
+		{"/data", "/data", []string{""}},
+		{"/data", "/data/secret", nil},
+		{"/data/secret", "/dat", nil},
+		{"/home/*/.ssh/*", "/home/jane", []string{".ssh/*"}},
+		{"/home/*/.ssh", "/home/.jane", nil},
+		{"/home/.*/key", "/home/.jane", []string{"key"}},
+		{"/**/key", "/home/jane", []string{"**/key"}},
+		{"/**/key", "/home/.jane", nil},
+		{"/**/jane/**/key", "/home/jane/a", []string{"**/jane/**/key", "**/key"}},
+		{"/**/a/b", "/a/a", []string{"**/a/b", "b"}},
+		{"/**/**/a", "/a/a", []string{"**/**/a", "**/a", ""}},
+		{"/home/**", "/home/jane", []string{"**"}},
+		{"/home/jane/**/key", "/home/jane", []string{"**/key"}},
+		{"/[ab]/?/c", "/a/b", []string{"c"}},
+	} {
+		rests, err := remainders(splitPath(test.pattern), splitPath(test.directory))
+		var got []string
+		for _, rest := range rests {
+			got = append(got, strings.Join(rest, "/"))
+		}
+		if err != nil || !slices.Equal(got, test.want) {
+			t.Errorf("%s in %s: got (%q, %v), want %q", test.pattern, test.directory, got, err, test.want)
+		}
+	}
 }
 
 func TestTrace(t *testing.T) {

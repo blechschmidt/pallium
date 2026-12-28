@@ -62,8 +62,11 @@ func TestValidateMounts(t *testing.T) {
 		{mounts: []Mount{root, {Source: "/a", Target: "/b", Type: "tmpfs", Link: true}},
 			wantErr: "cannot mount a link to /a at /b: the fields contradict each other"},
 		{mounts: []Mount{{Source: "/a", Target: "/b", ReadOnly: true, Exact: true}}},
-		{mounts: []Mount{{Type: "tmpfs", Target: "/b", ReadOnly: true}},
-			wantErr: "cannot mount tmpfs file system at /b: the fields contradict each other"},
+		{mounts: []Mount{{Type: "tmpfs", Target: "/", ReadOnly: true}, {Type: "tmpfs", Target: "/b", ReadOnly: true}}},
+		{mounts: []Mount{root, {Target: "/b", Deny: true, ReadOnly: true}},
+			wantErr: "cannot mount nothing at /b: the fields contradict each other"},
+		{mounts: []Mount{root, {Source: "/a", Target: "/b", Link: true, ReadOnly: true}},
+			wantErr: "cannot mount a link to /a at /b: the fields contradict each other"},
 	} {
 		err := validateMounts(test.mounts)
 		if (err == nil) != (test.wantErr == "") || err != nil && err.Error() != test.wantErr {
@@ -98,7 +101,7 @@ func TestCreateTarget(t *testing.T) {
 	defer syscall.Umask(syscall.Umask(0o077)) // The permissions must not depend on it.
 	directory := t.TempDir()
 	create := func(path string, isDirectory bool) error {
-		file, err := createTarget(path, isDirectory, false)
+		file, err := new(targets).create(path, isDirectory, false)
 		if err != nil {
 			return err
 		}
@@ -156,17 +159,17 @@ func TestCreateTarget(t *testing.T) {
 func TestCreateLink(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "a/b/link")
 	for range 2 {
-		if err := createLink("../c", path, true); err != nil {
+		if err := new(targets).createLink("../c", path, true); err != nil {
 			t.Fatal(err)
 		}
 		if text, err := os.Readlink(path); err != nil || text != "../c" {
 			t.Errorf("the link leads to %q (%v)", text, err)
 		}
 	}
-	if err := createLink("../d", path, true); !errors.Is(err, fs.ErrExist) {
+	if err := new(targets).createLink("../d", path, true); !errors.Is(err, fs.ErrExist) {
 		t.Errorf("got the error %v for another link that already exists", err)
 	}
-	if err := createLink("../c", filepath.Dir(path), true); !errors.Is(err, fs.ErrExist) {
+	if err := new(targets).createLink("../c", filepath.Dir(path), true); !errors.Is(err, fs.ErrExist) {
 		t.Errorf("got the error %v for a link in place of a directory", err)
 	}
 }
@@ -199,7 +202,7 @@ func TestOpenTarget(t *testing.T) {
 			t.Errorf("%s: got the error %v, want %v", name, err, want)
 		}
 		if want == unix.ELOOP {
-			if file, err := createTarget(filepath.Join(directory, name), true, false); !errors.Is(err, want) {
+			if file, err := new(targets).create(filepath.Join(directory, name), true, false); !errors.Is(err, want) {
 				file.Close()
 				t.Errorf("%s: got the error %v when creating it, want %v", name, err, want)
 			}
@@ -246,7 +249,7 @@ func TestExactPath(t *testing.T) {
 		file, err := openTarget(path, true, nil)
 		check("an existing file", err)
 		file.Close()
-		file, err = createTarget(path, name == "real", true)
+		file, err = new(targets).create(path, name == "real", true)
 		check("a target", err)
 		file.Close()
 		mounter, err := newMounter([]Mount{{Source: path, Target: "/x", Exact: true}})
@@ -255,7 +258,7 @@ func TestExactPath(t *testing.T) {
 		}
 		check("a source", mounter.open(false))
 		mounter.close()
-		if err := createLink("x", path+"/new", true); link != "" {
+		if err := new(targets).createLink("x", path+"/new", true); link != "" {
 			check("the parent of a link", err)
 		}
 	}
@@ -290,13 +293,13 @@ func TestOwnerOfTarget(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"own/a/b/file", "root/file"} {
-		file, err := createTarget(filepath.Join(directory, name), false, true)
+		file, err := new(targets).create(filepath.Join(directory, name), false, true)
 		if err != nil {
 			t.Fatal(err)
 		}
 		file.Close()
 	}
-	if err := createLink("text", filepath.Join(directory, "own/a/link"), true); err != nil {
+	if err := new(targets).createLink("text", filepath.Join(directory, "own/a/link"), true); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"own/a", "own/a/b"} {

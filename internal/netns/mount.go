@@ -50,8 +50,7 @@ type Mount struct {
 	// Exact says that neither the source nor the target may contain a symbolic link. A program could have created one in order to
 	// get access to another file.
 	Exact bool
-	// ReadOnly keeps programs from changing the content of a bind mount, except for that of other mounts in it. Targets in it can
-	// still be created.
+	// ReadOnly keeps programs from changing the content, except for that of other mounts in it. Targets in it can still be created.
 	ReadOnly bool
 
 	// The following fields replace the mount by something similar. In both cases, Type is empty.
@@ -91,7 +90,7 @@ func validateMounts(mounts []Mount) error {
 			return fmt.Errorf("cannot mount %s: only the first mount can replace the root directory", m)
 		case (m.Link || m.Deny) && (filepath.Clean(m.Target) == "/" || m.Type != "" || m.Link == m.Deny):
 			return fmt.Errorf("cannot mount %s: the fields contradict each other", m)
-		case m.ReadOnly && !m.isBind():
+		case m.ReadOnly && (m.Link || m.Deny):
 			return fmt.Errorf("cannot mount %s: the fields contradict each other", m)
 		case m.Deny && !replacesRoot(mounts):
 			return fmt.Errorf("cannot mount %s: this requires a new root directory", m)
@@ -131,6 +130,7 @@ type mounter struct {
 	sources []*os.File // of the bind mounts, otherwise nil
 	// denied is an empty file without permissions. It exists only if there is a mount that needs it.
 	denied *os.File
+	targets
 }
 
 func newMounter(mounts []Mount) (*mounter, error) {
@@ -138,8 +138,8 @@ func newMounter(mounts []Mount) (*mounter, error) {
 }
 
 func (m *mounter) close() {
-	for _, source := range append(m.sources, m.denied) {
-		source.Close() // allows nil
+	for _, file := range slices.Concat(m.sources, m.substitutes, []*os.File{m.denied}) {
+		file.Close() // allows nil
 	}
 }
 
@@ -177,11 +177,6 @@ func performMounts(mounts []Mount) error {
 func (m *mounter) perform() (err error) {
 	mounts, sources := m.mounts, m.sources
 	if replacesRoot(mounts) {
-		if slices.ContainsFunc(mounts, func(m Mount) bool { return m.Deny }) {
-			if m.denied, err = createDenied(stagingDirectory); err != nil {
-				return fmt.Errorf("cannot create a file without permissions: %w", err)
-			}
-		}
 		detach, rootErr := replaceRoot(mounts[0], sources[0])
 		if rootErr != nil {
 			return fmt.Errorf("cannot replace the root directory: %w", rootErr)
@@ -189,28 +184,47 @@ func (m *mounter) perform() (err error) {
 		defer func() { err = errors.Join(err, detach()) }()
 		mounts, sources = mounts[1:], sources[1:]
 	}
+	remove, err := m.createDenied()
+	if err != nil {
+		return fmt.Errorf("cannot create a file without permissions: %w", err)
+	}
 	for i, instruction := range mounts {
 		if err := m.performSingle(instruction, sources[i]); err != nil {
-			return fmt.Errorf("cannot mount %s: %w", instruction, err)
+			return errors.Join(fmt.Errorf("cannot mount %s: %w", instruction, err), remove())
 		}
 	}
-	for _, instruction := range mounts {
-		if instruction.ReadOnly {
-			if err := makeReadOnly(instruction); err != nil {
-				return fmt.Errorf("cannot make %s read-only: %w", instruction.Target, err)
-			}
+	if err := remove(); err != nil {
+		return fmt.Errorf("cannot remove a file without permissions: %w", err)
+	}
+	return m.finish()
+}
+
+// finish keeps programs from changing what must remain as it is. Until now, further targets could be necessary there.
+func (m *mounter) finish() error {
+	for _, instruction := range m.mounts {
+		if !instruction.ReadOnly {
+			continue
+		}
+		target, err := openTarget(instruction.Target, instruction.Exact, nil)
+		if err == nil {
+			err = makeReadOnly(target)
+			target.Close()
+		}
+		if err != nil {
+			return fmt.Errorf("cannot make %s read-only: %w", instruction.Target, err)
+		}
+	}
+	for _, directory := range m.substitutes {
+		if err := makeReadOnly(directory); err != nil {
+			return fmt.Errorf("cannot make the substitute for a directory read-only: %w", err)
 		}
 	}
 	return nil
 }
 
-// makeReadOnly changes a mount that exists. It keeps the other settings, some of which the kernel does not permit to remove.
-func makeReadOnly(m Mount) error {
-	target, err := openTarget(m.Target, m.Exact, nil)
-	if err != nil {
-		return err
-	}
-	defer target.Close()
+// makeReadOnly changes the mount to which an open directory or file belongs. It keeps the other settings, some of which the kernel
+// does not permit to remove.
+func makeReadOnly(target *os.File) error {
 	var system unix.Statfs_t
 	if err := unix.Fstatfs(int(target.Fd()), &system); err != nil {
 		return os.NewSyscallError("fstatfs", err)
@@ -222,7 +236,7 @@ func makeReadOnly(m Mount) error {
 func (m *mounter) performSingle(instruction Mount, source *os.File) error {
 	switch {
 	case instruction.Link:
-		return createLink(instruction.Source, instruction.Target, instruction.Exact)
+		return m.createLink(instruction.Source, instruction.Target, instruction.Exact)
 	case instruction.Deny:
 		return deny(instruction, m.denied)
 	case instruction.SkipMissing:
@@ -240,7 +254,7 @@ func (m *mounter) performSingle(instruction Mount, source *os.File) error {
 		}
 		directory = info.IsDir()
 	}
-	target, err := createTarget(instruction.Target, directory, instruction.Exact)
+	target, err := m.create(instruction.Target, directory, instruction.Exact)
 	if err != nil {
 		return err
 	}
@@ -286,20 +300,38 @@ func mountAt(m Mount, source *os.File, target string) error {
 	return mount(name, target, m.Type, m.Flags, options)
 }
 
-// createDenied creates a file that nobody can read or change, not even its owner. For this, it mounts a file system at the
-// given directory, which has to remain until the file has been mounted elsewhere.
-func createDenied(directory string) (*os.File, error) {
-	if err := mount("tmpfs", directory, "tmpfs", systemMountFlags, "mode=0700"); err != nil {
+// createDenied creates a file that nobody can read or change, not even its owner, if there is a mount that needs it. The file is in
+// a file system of its own, which has to exist until the file has been mounted elsewhere. After that, call the returned function.
+//
+// The place of this file system is in the new root directory. In the old one, it would become a part of the bind mounts whose source
+// contains this place.
+func (m *mounter) createDenied() (remove func() error, err error) {
+	if !slices.ContainsFunc(m.mounts, func(m Mount) bool { return m.Deny }) {
+		return func() error { return nil }, nil
+	}
+	directory, err := os.MkdirTemp("/", ".pallium-")
+	if err != nil {
 		return nil, err
+	}
+	if err := mount("tmpfs", directory, "tmpfs", systemMountFlags, "mode=0700"); err != nil {
+		return nil, errors.Join(err, os.Remove(directory))
+	}
+	remove = func() error {
+		// Until now, its files are open.
+		return errors.Join(os.NewSyscallError("umount", unix.Unmount(directory, unix.MNT_DETACH)), os.Remove(directory))
 	}
 	path := filepath.Join(directory, "denied")
-	if err := os.WriteFile(path, nil, 0); err != nil {
-		return nil, err
+	err = os.WriteFile(path, nil, 0)
+	if err == nil {
+		err = mount("", directory, "", unix.MS_REMOUNT|unix.MS_RDONLY|systemMountFlags, "")
 	}
-	if err := mount("", directory, "", unix.MS_REMOUNT|unix.MS_RDONLY|systemMountFlags, ""); err != nil {
-		return nil, err
+	if err == nil {
+		m.denied, err = openPath(path)
 	}
-	return openPath(path)
+	if err != nil {
+		return nil, errors.Join(err, remove())
+	}
+	return remove, nil
 }
 
 // deny covers a file or directory, if it exists. Programs that run as root can open the replacement, but it is empty.

@@ -129,7 +129,7 @@ func (n *node) child(name string) *node {
 	return n.names[name]
 }
 
-// contains says whether the function is true for something below this path.
+// contains says whether the function is true for something below this path. It visits everything until then.
 func (n *node) contains(f func(*node) bool) bool {
 	return n != nil && slices.ContainsFunc(n.children, func(child *node) bool { return f(child) || child.contains(f) })
 }
@@ -194,13 +194,17 @@ func (v *view) canChange(directory string, original bool) bool {
 }
 
 // add adds a rule for all files that match a path or pattern. Those that do not exist are ignored.
-func (v *view) add(pattern string, r rule) error {
+func (v *view) add(pattern string, r rule) error { return v.addIn("/", splitPath(pattern), pattern, r) }
+
+// addIn is like add, but the names are the part of the pattern that is relative to a directory.
+func (v *view) addIn(directory string, names []string, pattern string, r rule) error {
 	search := lookup{host: v.host}
-	paths, err := search.find(pattern)
+	paths, err := search.find(directory, names, pattern)
 	if err != nil {
 		return err
 	}
-	isSingle := !isPattern(pattern) || slices.Equal(paths, []string{path.Clean(pattern)})
+	name := path.Join(append([]string{directory}, names...)...)
+	isSingle := !isPattern(pattern) || slices.Equal(paths, []string{name})
 	r.pattern = !isSingle
 	for _, name := range paths {
 		file, links := search.trace(name)
@@ -233,9 +237,54 @@ func (v *view) add(pattern string, r rule) error {
 		}
 	}
 	if r.kind == denied && isSingle && len(paths) == 0 && len(search.failures) == 0 {
-		v.checkMissing(pattern)
+		v.checkMissing(pattern, name)
 	}
 	v.checkFailures(pattern, r.kind, search.failures)
+	return nil
+}
+
+// excludeMounted applies a rule to the files that programs see at the path or pattern because of a mount. As the host has them at
+// another path, the rule moves there, so that they are not available at any path. The mounts have to be known already.
+func (v *view) excludeMounted(pattern string) error {
+	names, r := splitPath(pattern), rule{kind: denied, custom: true, pattern: isPattern(pattern)}
+	count := len(names) // of those before the first one that stands for several files
+	if r.pattern {
+		count = slices.IndexFunc(names, isPattern)
+	}
+	directory, _, err := v.follow("/"+path.Join(names[:count]...), true)
+	if err != nil {
+		return nil // Programs do not find anything there either.
+	}
+	names = append(splitPath(directory), names[count:]...)
+	var mounts []*node
+	v.root.contains(func(n *node) bool {
+		if n.hasRule(mounted) {
+			mounts = append(mounts, n)
+		}
+		return false
+	})
+	slices.SortStableFunc(mounts, func(a, b *node) int { return len(splitPath(b.path)) - len(splitPath(a.path)) })
+	for _, n := range mounts {
+		rests, err := remainders(names, splitPath(n.path))
+		if err != nil {
+			return err
+		}
+		for _, rest := range rests {
+			isSame := len(rest) == 0 || slices.Equal(rest, []string{"**"})
+			switch m := n.rule.mount; {
+			case isSame && !r.pattern:
+				err = n.apply(r)
+			case !isSame && isBind(m) && m.Source != n.path: // Otherwise, the pattern does not matter, or the rule exists already.
+				err = v.addIn(m.Source, rest, pattern, r)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if !r.pattern && len(rests) > 0 {
+			break // Programs only see what is in the innermost mount.
+		}
+	}
 	return nil
 }
 
@@ -253,12 +302,13 @@ func (v *view) checkLinks(links []link, file string, kind kind) {
 	}
 }
 
-// checkMissing warns the user if a path that does not exist should be excluded, but only if the programs could have renamed it.
-func (v *view) checkMissing(name string) {
+// checkMissing warns the user if a path that does not exist should be excluded, but only if the programs could have renamed it. The
+// path in the profile can be another one.
+func (v *view) checkMissing(pattern, name string) {
 	v.checks = append(v.checks, func() error {
 		if directory := v.nearestDirectory(name); v.isAvailable(directory) && v.canChange(directory, false) {
 			v.warnings = append(v.warnings, fmt.Sprintf("The sandbox does not exclude %s, because there is no such file. If it has got another "+
-				"name, programs can access it.", name))
+				"name, programs can access it.", pattern))
 		}
 		return nil
 	})
@@ -331,28 +381,9 @@ func (v *view) place(m netns.Mount, custom bool) error {
 		v.checkLinks(links, file, allowed)
 		m.Source = file
 	}
-	where, names := "/", splitPath(m.Target)
-	var links []link
-	for len(names) > 0 {
-		next := path.Join(where, names[0])
-		names = names[1:]
-		text := ""
-		if v.isVisible(next) {
-			text, _ = search.readLink(next)
-		} else if n := v.existing(next); n != nil && n.rule == nil && len(names) > 0 { // At the end, the mount replaces the link.
-			text = n.link
-		}
-		if text == "" {
-			where = next
-			continue
-		}
-		if links = append(links, link{next, text}); len(links) > maxLinks {
-			return fmt.Errorf("cannot mount %v: %w", m, unix.ELOOP)
-		}
-		if path.IsAbs(text) {
-			where = "/"
-		}
-		names = append(splitPath(text), names...)
+	where, links, err := v.follow(m.Target, false)
+	if err != nil {
+		return fmt.Errorf("cannot mount %v: %w", m, err)
 	}
 	v.checkLinks(links, where, allowed)
 	m.Target = where
@@ -360,6 +391,36 @@ func (v *view) place(m netns.Mount, custom bool) error {
 		return errProc
 	}
 	return v.node(m.Target).apply(rule{kind: mounted, mount: m, custom: custom})
+}
+
+// follow returns the real path of a file in the sandbox, and the symbolic links on the way. As far as it is in a mount that exists
+// already, these links are not included. The last argument says whether to follow a link at the end that only exists because of the
+// rules. A mount would replace it.
+func (v *view) follow(name string, last bool) (string, []link, error) {
+	where, names := "/", splitPath(name)
+	var links []link
+	for len(names) > 0 {
+		next := path.Join(where, names[0])
+		names = names[1:]
+		text := ""
+		if v.isVisible(next) {
+			text, _ = (&lookup{host: v.host}).readLink(next)
+		} else if n := v.existing(next); n != nil && n.rule == nil && (len(names) > 0 || last) {
+			text = n.link
+		}
+		if text == "" {
+			where = next
+			continue
+		}
+		if links = append(links, link{next, text}); len(links) > maxLinks {
+			return "", nil, unix.ELOOP
+		}
+		if path.IsAbs(text) {
+			where = "/"
+		}
+		names = append(splitPath(text), names...)
+	}
+	return where, links, nil
 }
 
 // layout is the result of the rules.
@@ -442,6 +503,10 @@ func (b *builder) add(target string, n *node, c content) {
 		if isBind(m) {
 			c = content{kind: hostFile, origin: m.Source, rules: b.view.existing(m.Source), original: m.Original}
 		}
+		if isBind(m) && m.Source == "/" && !m.Original {
+			// This directory is the only one that belongs to the session, so it needs other settings, see mounts.
+			b.mounts = append(b.mounts, netns.Mount{Source: etcDirectory, Target: path.Join(target, etcDirectory)})
+		}
 	case n.hasRule(allowed):
 		if c.kind != hostFile || !isHost {
 			b.mounts = append(b.mounts, netns.Mount{Source: target, Target: target})
@@ -464,8 +529,12 @@ func (b *builder) add(target string, n *node, c content) {
 		b.mounts = append(b.mounts, netns.Mount{Source: c.origin, Target: target, Original: c.original})
 		c.kind = hostFile
 	}
-	if len(b.mounts) == count && b.needsProtection(n, c) {
+	switch {
+	case len(b.mounts) > count: // The rules already determine what is there.
+	case b.needsProtection(n, c):
 		b.mounts = append(b.mounts, netns.Mount{Source: c.origin, Target: target, Original: c.original})
+	case c.kind == nothing && target == b.view.host.home.Target && permitsBelow(n, c):
+		b.mounts = append(b.mounts, b.emptyDirectory(target))
 	}
 	b.addEntries(target, n, c)
 }
@@ -496,16 +565,20 @@ func (b *builder) exclude(target string, n *node, c content, exact bool) {
 	if c.kind == nothing {
 		return
 	}
-	permits := n.contains(func(child *node) bool { return child.link != "" || child.rule != nil && child.rule.kind != denied }) ||
-		c.rules.contains(func(child *node) bool { return child.hasRule(allowed) })
-	if permits {
-		b.mounts = append(b.mounts, emptyDirectory(target))
+	if permitsBelow(n, c) {
+		b.mounts = append(b.mounts, b.emptyDirectory(target))
 	} else {
 		b.mounts = append(b.mounts, netns.Mount{Target: target, Deny: true, Exact: exact})
 	}
 	if c.kind == hostFile && c.changeable {
 		b.excluded = append(b.excluded, c.origin)
 	}
+}
+
+// permitsBelow says whether programs can access something in a directory whose other content they do not see.
+func permitsBelow(n *node, c content) bool {
+	return n.contains(func(child *node) bool { return child.link != "" || child.rule != nil && child.rule.kind != denied }) ||
+		c.rules.contains(func(child *node) bool { return child.hasRule(allowed) })
 }
 
 // needsProtection says whether the programs could rename a directory that contains a path with a rule. The rule would have no
@@ -525,10 +598,21 @@ func (b *builder) needsProtection(n *node, c content) bool {
 	return name != "" && len(links) == 0
 }
 
-// emptyDirectory returns a mount for a directory that only contains what other mounts put into it.
+// emptyDirectory returns a mount for a directory that only contains what other mounts put into it. Many programs do not work if they
+// cannot store anything in the home directory, so this one is an exception.
+func (b *builder) emptyDirectory(target string) netns.Mount {
+	if home := b.view.host.home; target == home.Target {
+		return home
+	}
+	return emptyDirectory(target)
+}
+
+// emptyDirectory is like [builder.emptyDirectory], but the directory is not the home directory. The mount is read-only. Otherwise,
+// programs could provide libraries or settings there for others that run as root of the set, for example in place of the link /lib64.
 func emptyDirectory(path string) netns.Mount {
 	return netns.Mount{
 		Source: "pallium", Target: path, Type: "tmpfs", Flags: unix.MS_NOSUID | unix.MS_NODEV, Options: map[string]string{"mode": "0755"},
+		ReadOnly: true,
 	}
 }
 

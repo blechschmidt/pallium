@@ -455,11 +455,17 @@ With a virtual user or the property `paths`, programs can only access the follow
 | `/home/<name>` | The home directory of the virtual user, if there is one |
 
 Everything else does not exist. For example, there are no home directories, no `/var/lib`, no `/opt` and no `/mnt`. The
-usual permissions apply in addition, so a program cannot read any file that you cannot read yourself.
+usual permissions apply in addition, so a program cannot read any file that you cannot read yourself. Programs also
+cannot create anything next to these files and directories, for example in the root directory.
 
-The directory with your profiles and the home directories of all virtual users is never available, not even if it is in a
-directory that is, such as `/etc/pallium` for root. It can contain passwords. Only a rule for exactly this directory or
-for something in it changes this.
+If the profile makes something in your home directory available, the home directory itself exists as well, because many
+programs need it. Apart from that, it is empty, and what programs store there is lost at the end of the session.
+
+The directories in which pallium stores your profiles, the home directories of the virtual users and downloaded programs
+are never available, not even if they are in a directory that is. For root, these are `/etc/pallium` and
+`/var/cache/pallium`, and for other users `~/.config/pallium` and `~/.cache/pallium`. Only a rule for exactly such a
+directory or for something in it changes this. If root starts the session, this also applies to the directories of the
+user who has called `sudo`, and of the one who [runs the programs](#real-users).
 
 The object `paths` changes this selection:
 
@@ -510,7 +516,12 @@ not excluded in this session.
   `/usr/lib64` and `/usr/share`. For example, `/usr/*` in `blacklist` does not exclude them, but `/usr/share` does.
 - If two rules of the profile contradict each other, pallium reports an error and does not start any program.
 - If a path is a symbolic link, or contains one, the rule applies to the file to which it leads. If this file is
-  excluded, it is not available under any other path either, not even with `bind`.
+  excluded, it is not available under any other path either. This also applies to files in a directory that `bind` makes
+  available at another place. You can still use an excluded file, or one in an excluded directory, as the source of
+  `bind` itself.
+- The paths in `blacklist` are those that programs see. For example, `/home/johndoe/.ssh` stands for a directory of the
+  virtual user `johndoe`, and with `"bind": [["/mnt", "/home/you/Downloads"]]`, `/mnt/private` stands for
+  `/home/you/Downloads/private`. The paths in `whitelist` are always those of the host.
 - If programs can create files in the directory of such a link, pallium does not start the session. Otherwise, a program
   could let the link lead to another of your files. Specify the path of the file itself instead.
 - The root directory itself cannot be in `whitelist`. The pattern `/*` stands for everything in it.

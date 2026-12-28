@@ -13,6 +13,7 @@ import (
 	"github.com/blechschmidt/pallium/internal/dns"
 	"github.com/blechschmidt/pallium/internal/gvisor"
 	"github.com/blechschmidt/pallium/internal/netns"
+	"github.com/blechschmidt/pallium/internal/sysutil"
 	"github.com/blechschmidt/pallium/internal/transfer"
 )
 
@@ -25,9 +26,9 @@ type Settings struct {
 	Account Account
 	// Homes is the directory with the files of the virtual users.
 	Homes string
-	// ConfigDir is the directory with the whole configuration of pallium. The programs must not see it, because it contains
-	// passwords, and the files of all virtual users.
-	ConfigDir string
+	// Hidden contains the directories in which pallium stores its files. The programs must not see them, because they contain
+	// passwords, the files of all virtual users, and programs that pallium starts outside of the sandbox.
+	Hidden []string
 	// Programs replaces external programs. It comes from the global configuration.
 	Programs map[string]string
 }
@@ -92,7 +93,10 @@ func New(ctx context.Context, settings Settings) (*Sandbox, error) {
 	if directory := settings.Account.RuntimeDir; directory != "" {
 		mounts = append(mounts, settings.Account.PrivateDirectory(directory))
 	}
-	h := host{replaced: append(slices.Collect(maps.Keys(s.files)), dns.ResolvConfPath), hidden: settings.ConfigDir, programs: s.programs()}
+	h := host{replaced: append(slices.Collect(maps.Keys(s.files)), dns.ResolvConfPath), hidden: settings.Hidden, programs: s.programs()}
+	if home := sysutil.Variable(settings.Account.Environment(os.Environ()), "HOME"); filepath.IsAbs(home) {
+		h.home = settings.Account.PrivateDirectory(filepath.Clean(home))
+	}
 	var err error
 	if s.layout, err = build(h, settings.Config.Paths, mounts); err != nil {
 		return nil, fmt.Errorf("cannot restrict the file system: %w", err)
@@ -147,13 +151,16 @@ func build(h host, paths *config.Paths, additional []netns.Mount) (layout, error
 			v.node(link.path).link = link.text
 		}
 	}
-	if h.hidden != "" {
-		search := lookup{host: h}
-		if directory, _ := search.trace(h.hidden); directory != "" {
+	search := lookup{host: h}
+	for _, directory := range h.hidden {
+		if directory, _ := search.trace(directory); directory != "" {
 			if err := v.node(directory).apply(rule{kind: denied}); err != nil {
 				return layout{}, err
 			}
 		}
+	}
+	if home, _ := search.trace(h.home.Target); h.home.Target != "" && home != "" {
+		v.host.home.Target = home
 	}
 	for _, list := range []struct {
 		kind     kind
@@ -189,6 +196,11 @@ func build(h host, paths *config.Paths, additional []netns.Mount) (layout, error
 	}
 	for _, m := range paths.FSMount {
 		if err := v.place(newFileSystem(m), true); err != nil {
+			return layout{}, err
+		}
+	}
+	for _, pattern := range paths.Blacklist {
+		if err := v.excludeMounted(pattern); err != nil {
 			return layout{}, err
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -97,10 +98,10 @@ func Start(ctx context.Context, dirs config.Dirs, profile *config.Profile, optio
 	if p.Owner, err = security.RealUser(); err != nil {
 		return nil, err
 	}
-	p.ConfigDir, p.Homes = ipc.Bytes(dirs.Config()), ipc.Bytes(dirs.VirtualUsers())
 	if p.Account, err = sandbox.FindAccount(profile.Config.Sandbox); err != nil {
 		return nil, err
 	}
+	p.Homes, p.Hidden = ipc.Bytes(dirs.VirtualUsers()), ipc.Convert[ipc.Bytes](privateDirectories(dirs, p.Owner.UID, p.Account.UID))
 	if user := profile.Config.Sandbox.VirtualUser; user != nil && !user.Temporary() {
 		if err := dirs.CreateConfig(); err != nil {
 			return nil, err
@@ -132,6 +133,19 @@ func Start(ctx context.Context, dirs config.Dirs, profile *config.Profile, optio
 	}
 	directory := NewProfileDir(runtimeDir, profile.Location()).Session(info.Index)
 	return &Session{directory: directory, index: info.Index, state: info.State, supervisor: s, programs: programs}, nil
+}
+
+// privateDirectories returns the directories of pallium that programs in the sandbox must not access. If root starts a session on
+// behalf of other users, or if they run the programs, these include theirs.
+func privateDirectories(dirs config.Dirs, users ...int) []string {
+	directories := dirs.Private()
+	for _, uid := range users {
+		if other, err := config.DirsOf(uid); err == nil { // Otherwise, the user has no home directory.
+			directories = append(directories, other.Private()...)
+		}
+	}
+	slices.Sort(directories)
+	return slices.Compact(directories)
 }
 
 // newPlan returns a plan with the configuration. It returns an error if the supervisor would get a different one.
