@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
@@ -61,16 +62,24 @@ type provider struct {
 	ownServer []netip.Addr
 
 	mu sync.Mutex
-	// users contains the namespaces of the hops that use the servers.
-	users []fileReplacer
+	// users contains the hops that use the servers.
+	users []*serverUser
 	// preparations contains functions of these hops that need to know the servers first.
 	preparations []func(servers ...netip.Addr) error
 	// changed is the file /etc/resolv.conf for them if the servers have changed since the start of the hop.
 	changed []byte
 }
 
-// fileReplacer is the part of [netns.Namespace] that a provider needs.
-type fileReplacer interface {
+// serverUser is a hop that uses the servers of a provider.
+type serverUser struct {
+	namespaceFiles
+	// resolvConf is the file /etc/resolv.conf as pallium has written it.
+	resolvConf []byte
+}
+
+// namespaceFiles is the part of [netns.Namespace] that a provider needs.
+type namespaceFiles interface {
+	ReadFile(ctx context.Context, path string) ([]byte, error)
 	ReplaceFiles(ctx context.Context, files map[string]netns.File) error
 	Done() <-chan struct{}
 }
@@ -84,15 +93,35 @@ func (p *provider) usable(servers tunnel.Servers) tunnel.Servers {
 	return servers
 }
 
-// addUser makes sure that a set of namespaces gets to know about changes of the servers.
-func (p *provider) addUser(ctx context.Context, set fileReplacer) error {
+// addUser makes sure that a new set of namespaces gets to know about changes of the servers. The last argument is the content of its
+// file /etc/resolv.conf.
+func (p *provider) addUser(ctx context.Context, set namespaceFiles, resolvConf []byte) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.users = append(p.users, set)
+	user := &serverUser{set, resolvConf}
+	p.users = append(p.users, user)
 	if p.changed == nil {
 		return nil
 	}
-	return set.ReplaceFiles(ctx, resolvConfFile(p.changed))
+	return user.replace(ctx, p.changed)
+}
+
+func (u *serverUser) replace(ctx context.Context, resolvConf []byte) error {
+	u.resolvConf = resolvConf
+	return u.ReplaceFiles(ctx, resolvConfFile(resolvConf))
+}
+
+// update replaces the file /etc/resolv.conf, unless a program in the namespaces has changed it. For example, the script of a VPN has
+// written the servers of its own network into the file. The next hop uses them as well, so it would also get the wrong ones.
+func (u *serverUser) update(ctx context.Context, resolvConf []byte) error {
+	current, err := u.ReadFile(ctx, dns.ResolvConfPath)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && !bytes.Equal(current, u.resolvConf) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return u.replace(ctx, resolvConf)
 }
 
 // follow calls a function whenever there are other servers, before the users get to know them. If nobody provides the servers, they
@@ -110,7 +139,7 @@ func (p *provider) follow(prepare func(servers ...netip.Addr) error) error {
 	return prepare(dns.ParseResolvConf(p.changed)...)
 }
 
-// change makes all users use other servers.
+// change makes all users use other servers, except for those that have their own ones.
 func (p *provider) change(servers tunnel.Servers) {
 	servers = p.usable(servers)
 	if len(servers.DNS) == 0 {
@@ -125,10 +154,10 @@ func (p *provider) change(servers tunnel.Servers) {
 			slog.Debug("A hop may be unable to connect again, because it cannot reach its new DNS servers.", "error", err)
 		}
 	}
-	for _, set := range p.users {
-		if err := set.ReplaceFiles(context.Background(), resolvConfFile(p.changed)); err != nil {
+	for _, user := range p.users {
+		if err := user.update(context.Background(), p.changed); err != nil {
 			select {
-			case <-set.Done():
+			case <-user.Done():
 			default:
 				slog.Warn("Programs may be unable to look up names, because they do not use the new DNS servers of a hop.", "hop", p.hop,
 					"error", err)

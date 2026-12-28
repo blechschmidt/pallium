@@ -149,11 +149,15 @@ func (c Config) startOpenVPN(ctx context.Context, hop *hops.OpenVPN, cleanup *sy
 	if err != nil {
 		return nil, err
 	}
+	uplink, err := c.knowUplinkServers()
+	if err != nil {
+		return nil, err
+	}
 	findServers := func(ctx context.Context) (Servers, error) {
 		environment, _ := control.tunnel()
 		servers := dns.ParseOpenVPNOptions(environment)
 		if len(servers) == 0 {
-			servers, err := c.addedServers(ctx) // A script in the configuration file can have changed them.
+			servers, err := c.addedServers(ctx, uplink) // A script in the configuration file can have changed them.
 			return Servers{DNS: servers}, err
 		}
 		return Servers{DNS: servers}, nil

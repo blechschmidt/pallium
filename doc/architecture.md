@@ -816,10 +816,11 @@ not exist or does not contain any server, programs on the host use the one at `1
 same as if the file contained it.
 
 **Changes:** A VPN can get other servers when it connects again. The supervisor then replaces `resolv.conf` in all sets
-that use the servers of this hop. If the next hop is a VPN client, the new servers get their routing rules before this, so
-that the client can still [find its server](#programs-with-their-own-network-interface) after an interruption. `openvpn`
-reports the servers after every connection. For `pppd` and scripts, the supervisor watches the file that they write
-(`inotify`). The DHCP server of a [bridge](#bridge) still announces the old ones.
+that use the servers of this hop, except where a program has changed the file: the script of a VPN writes the servers of
+its own network into it, for example. If the next hop is a VPN client, the new servers get their routing rules before
+this, so that the client can still [find its server](#programs-with-their-own-network-interface) after an interruption.
+`openvpn` reports the servers after every connection. For `pppd` and scripts, the supervisor watches the file that they
+write (`inotify`). The DHCP server of a [bridge](#bridge) still announces the old ones.
 
 **Name services of the host:** The C library asks services such as systemd-resolved, nscd and Avahi before it reads
 `resolv.conf`, if they are installed. They use the network of the host, so names that a program looks up would become

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/blechschmidt/pallium/internal/hops"
@@ -74,6 +75,41 @@ func TestFindServer(t *testing.T) {
 		} else if got != netip.MustParseAddr(test.want) {
 			t.Errorf("%s: got %v, want %s", test.name, got, test.want)
 		}
+	}
+}
+
+// TestUplinkServers checks that later servers of the previous hop do not look like those that a script has added.
+func TestUplinkServers(t *testing.T) {
+	addresses := func(texts ...string) []netip.Addr {
+		var result []netip.Addr
+		for _, text := range texts {
+			result = append(result, netip.MustParseAddr(text))
+		}
+		return result
+	}
+	initial := addresses("192.0.2.1")
+	var change func(servers ...netip.Addr) error
+	uplink, err := Config{Uplink: Uplink{DNS: initial, FollowServers: func(prepare func(servers ...netip.Addr) error) error {
+		change = prepare
+		return nil
+	}}}.knowUplinkServers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := change(addresses("192.0.2.2", "192.0.2.1")...); err != nil {
+			t.Error(err)
+		}
+	}
+	if want := addresses("192.0.2.1", "192.0.2.2"); !slices.Equal(uplink.servers, want) {
+		t.Errorf("got the servers %v, want %v", uplink.servers, want)
+	}
+	given := addresses("192.0.2.2", "192.0.2.3", "192.0.2.1", "2001:db8::1")
+	if got, want := uplink.others(given), addresses("192.0.2.3", "2001:db8::1"); !slices.Equal(got, want) {
+		t.Errorf("got the other servers %v, want %v", got, want)
+	}
+	if !slices.Equal(initial, addresses("192.0.2.1")) || given[0] != addresses("192.0.2.2")[0] {
+		t.Error("the arguments have changed")
 	}
 }
 

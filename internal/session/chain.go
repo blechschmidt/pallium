@@ -395,7 +395,7 @@ func (c *chain) createNamespaces(ctx context.Context, index int) (*netns.Namespa
 	}
 	c.cleanup.Add(set.Close)
 	if c.provider != nil {
-		if err := c.provider.addUser(ctx, set); err != nil {
+		if err := c.provider.addUser(ctx, set, c.resolvConf); err != nil {
 			return nil, err
 		}
 	}

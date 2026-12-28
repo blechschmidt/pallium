@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -62,11 +63,34 @@ func (c Config) externalTunnel(name string, reach network.Reach) (*Tunnel, error
 	return &Tunnel{Device: name, MTU: device.MTU, Reach: reach}, nil
 }
 
+// uplinkServers contains all DNS servers that the hop has got from the previous one so far.
+type uplinkServers struct {
+	mu      sync.Mutex
+	servers []netip.Addr
+}
+
+// knowUplinkServers returns the servers of the hop, including those that it gets later.
+func (c Config) knowUplinkServers() (*uplinkServers, error) {
+	u := &uplinkServers{servers: slices.Clone(c.Uplink.DNS)}
+	return u, c.Uplink.FollowServers(func(servers ...netip.Addr) error {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		u.servers = append(u.servers, u.others(servers)...)
+		return nil
+	})
+}
+
+// others returns those of the given servers that are not from the previous hop. The caller has locked the mutex.
+func (u *uplinkServers) others(servers []netip.Addr) []netip.Addr {
+	return slices.DeleteFunc(slices.Clone(servers), func(server netip.Addr) bool { return slices.Contains(u.servers, server) })
+}
+
 // addedServers returns the DNS servers that the programs of the hop have added to its file /etc/resolv.conf.
-func (c Config) addedServers(ctx context.Context) ([]netip.Addr, error) {
+func (c Config) addedServers(ctx context.Context, uplink *uplinkServers) ([]netip.Addr, error) {
 	content, err := c.readFile(ctx, dns.ResolvConfPath)
-	isOld := func(server netip.Addr) bool { return slices.Contains(c.Uplink.DNS, server) }
-	return slices.DeleteFunc(dns.ParseResolvConf(content), isOld), err
+	uplink.mu.Lock()
+	defer uplink.mu.Unlock()
+	return uplink.others(dns.ParseResolvConf(content)), err
 }
 
 // readFile returns the content of a file of the hop. If the file does not exist, the result is nil.

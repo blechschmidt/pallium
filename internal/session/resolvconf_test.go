@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -18,6 +19,17 @@ type recordingReplacer struct {
 	versions []string
 	err      error
 	done     chan struct{}
+
+	// content is the file as the programs see it, and readErr the reason why nobody can read it.
+	content string
+	readErr error
+}
+
+func (r *recordingReplacer) ReadFile(_ context.Context, path string) ([]byte, error) {
+	if path != dns.ResolvConfPath {
+		return nil, errors.New("this is another file")
+	}
+	return []byte(r.content), r.readErr
 }
 
 func (r *recordingReplacer) ReplaceFiles(_ context.Context, files map[string]netns.File) error {
@@ -25,7 +37,7 @@ func (r *recordingReplacer) ReplaceFiles(_ context.Context, files map[string]net
 	if !ok || len(files) != 1 || file.Mode != 0o644 {
 		return errors.New("these are other files")
 	}
-	r.versions = append(r.versions, string(file.Content))
+	r.versions, r.content = append(r.versions, string(file.Content)), string(file.Content)
 	return r.err
 }
 
@@ -53,7 +65,7 @@ func TestProvider(t *testing.T) {
 	removed.done = make(chan struct{})
 	close(removed.done)
 	for _, set := range []*recordingReplacer{broken, removed, early} {
-		if err := p.addUser(t.Context(), set); err != nil {
+		if err := p.addUser(t.Context(), set, nil); err != nil {
 			t.Error(err)
 		}
 	}
@@ -82,7 +94,7 @@ func TestProvider(t *testing.T) {
 	for _, set := range []*recordingReplacer{early, broken, removed} { // The problem of one set does not affect the others.
 		set.expect(t, first, second)
 	}
-	if err := p.addUser(t.Context(), late); err != late.err {
+	if err := p.addUser(t.Context(), late, nil); err != late.err {
 		t.Errorf("got the error %v, want %v", err, late.err)
 	}
 	late.expect(t, second)
@@ -98,5 +110,28 @@ func TestProvider(t *testing.T) {
 	}
 	if want := serversOf("192.0.2.2", "::1").DNS; !slices.Equal(servers.DNS, want) {
 		t.Errorf("the argument has changed to %v", servers.DNS)
+	}
+}
+
+// TestProviderOwnServers checks that a hop keeps the servers that one of its programs has set, for example the script of a VPN.
+func TestProviderOwnServers(t *testing.T) {
+	const original, first, second = "nameserver 192.0.2.1\n", "nameserver 192.0.2.2\n", "nameserver 192.0.2.3\n"
+	p := &provider{hop: 1}
+	var follower, own, later, removed, broken recordingReplacer
+	removed.readErr, broken.readErr = &fs.PathError{Op: "open", Path: dns.ResolvConfPath, Err: fs.ErrNotExist}, errors.New("broken")
+	for _, set := range []*recordingReplacer{&follower, &own, &later, &removed, &broken} {
+		set.content = original
+		if err := p.addUser(t.Context(), set, []byte(original)); err != nil {
+			t.Error(err)
+		}
+	}
+	own.content = "nameserver 9.9.9.9\n"
+	p.change(serversOf("192.0.2.2"))
+	later.content += "search example.org\n"
+	p.change(serversOf("192.0.2.3"))
+	follower.expect(t, first, second)
+	later.expect(t, first)
+	for _, set := range []*recordingReplacer{&own, &removed, &broken} {
+		set.expect(t)
 	}
 }
