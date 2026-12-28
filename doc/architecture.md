@@ -66,7 +66,7 @@ privileges, no user namespace is needed, but the processes are the same. There i
 
 ## Why pallium starts itself again
 
-The Python version forks and calls `unshare` and `setns` in the child. A Go program cannot do that:
+A process with a single thread can fork and call `unshare` and `setns` in the child. A Go program cannot do that:
 
 - It always has several threads. The kernel refuses `unshare(CLONE_NEWUSER)` and `setns` to a user namespace in a
   process with several threads, and `setns` to a mount namespace if the threads share their working directory, which
@@ -506,8 +506,8 @@ the link is the same as every other one.
 
 ### Decision: an own network stack
 
-The Python version requires slirpnetstack or slirp4netns for unprivileged sessions. The Go version contains a network
-stack, so that nothing has to be installed. The condition was that it supports TCP, UDP, DNS and port forwarding
+The former version in Python required slirpnetstack or slirp4netns for unprivileged sessions. pallium now contains a
+network stack, so that nothing has to be installed. The condition was that it supports TCP, UDP, DNS and port forwarding
 reliably. Several candidates were compared in a virtual machine (without hardware acceleration, so only the relations
 between the values are meaningful):
 
@@ -758,7 +758,7 @@ The following only applies to `tor`:
 
 ### Decision: an own client for proxies
 
-The Python version requires tun2socks for SOCKS, HTTP, SSH and Tor. The Go version uses the network stack that it
+The former version in Python required tun2socks for SOCKS, HTTP, SSH and Tor. pallium now uses the network stack that it
 already contains:
 
 - tun2socks is a Go program, too, and offers its functions as a package. This package has a single stack for the whole
@@ -847,9 +847,8 @@ a session must not reach them. If they could, the network namespaces would be of
 
 A network stack in user space is a program on the host. If it connects to an address of the host, the packets use the
 loopback interface, and the firewall of the host usually permits them. A session can therefore use services that the
-firewall protects from other computers, unless they only listen at a loopback address. The external programs and the
-Python version do the same, and it is useful for a proxy on the same computer. The property `routes` can exclude the
-addresses of the host.
+firewall protects from other computers, unless they only listen at a loopback address. The external programs do the
+same, and it is useful for a proxy on the same computer. The property `routes` can exclude the addresses of the host.
 
 No route leads from a session to the loopback interface, but that is not enough. Programs that run as root of their set
 can send any packet to their gateway. This is what happens to those with an address that means the host itself:
@@ -1116,9 +1115,9 @@ program.
 
 ### Decision: pallium as the helper program
 
-The Python version has a small helper program in C for gVisor, `gvisor-init`. The Go version uses its own executable. It
-is a statically linked program as well, so it works in every sandbox, and it does not have to be a separate file. There is
-no second implementation of the start of a program, and no C compiler is necessary to build pallium.
+The former version in Python had a small helper program in C for gVisor, `gvisor-init`. pallium now uses its own
+executable. It is a statically linked program as well, so it works in every sandbox, and it does not have to be a separate
+file. There is no second implementation of the start of a program, and no C compiler is necessary to build pallium.
 
 pallium starts the released program `runsc` instead of containing gVisor as a Go library. gVisor often has new releases,
 some of which fix vulnerabilities, and users should not have to wait for a new release of pallium.
@@ -1579,7 +1578,8 @@ unmodified systems of several distributions.
   has created. If root creates a directory for another user, it has to belong to root until everything in it is complete.
 - Do not open a path in a sandbox with the functions of the package `os`. Use `internal/transfer`, or `openat2` with
   `RESOLVE_IN_ROOT`.
-- A property of a profile that has no effect must be an error, see `checkSupport`.
+- A property of a profile that has no effect must be an error, see `checkSupport`. This includes unknown ones, see
+  `jsonconf.Value.Object`.
 - Do not use `netlink.NewHandleAt`, or functions of other libraries that switch to a namespace and back. They ignore
   that the way back can fail, and the scheduler would use the thread for something else. Create the handle in
   `Namespace.Do`.

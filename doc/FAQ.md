@@ -53,6 +53,21 @@ feature yourself and submit it as a pull request.
 Pallium is named after [the Roman cloak](https://en.wikipedia.org/wiki/Pallium_(Roman_cloak)). Like a cloak, pallium is
 supposed to provide a reasonable level of protection.
 
+## What is different from the former version in Python?
+Up to v0.1.0-alpha5, pallium was written in Python. Your profiles and virtual users remain usable. The following has
+changed:
+
+- Mistakes in a profile, such as unknown properties and values of the wrong type, were often ignored. pallium now
+  reports them and does not start a session.
+- `pallium run` and `pallium exec` return the exit status of the program. Before, the exit status was usually 0.
+- Fewer other programs are necessary. pallium no longer needs tun2socks, slirpnetstack, slirp4netns, dnsmasq, `nft`,
+  `iptables` and `ip`.
+- The Python package does not exist any more. The [Go package](/README.md#go-package) takes its place.
+- `pallium debug --pyshell` opens [a console with fixed commands](/README.md#debug) instead of a Python shell.
+
+End all sessions before the update, because the new version cannot stop those of the former one. `install.sh` removes a
+former version that `pip` has installed.
+
 ## Why is it programmed in Go?
 The project started out as a simple script which was straightforward to write in Python. As pallium has grown, the
 advantages of Go have become more important: The result is a single static executable, which runs on every distribution

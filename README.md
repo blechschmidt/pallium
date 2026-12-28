@@ -30,8 +30,8 @@ Other hops that are not explicitly supported, such as OpenConnect, can be easily
 Pallium's goal is to be easily extensible by anything that supports routing through a network interface.
 
 This document only summarizes pallium's capabilities. Please refer to [the overview](/doc/overview.md),
-[some examples](/doc/examples.md), or [the FAQ](/doc/FAQ.md) for more a more detailed overview and specific use cases
-for pallium.
+[some examples](/doc/examples.md), or [the FAQ](/doc/FAQ.md) for a more detailed overview and specific use cases
+for pallium. The overview also contains [a list of its limitations](/doc/overview.md#limitations).
 
 
 ## Installation
@@ -112,7 +112,17 @@ pallium needs.
 CGO_ENABLED=0 go build -trimpath -o dist/bin/ ./cmd/pallium
 ```
 
-This installation method does not require root, but you will need to manually install the dependencies listed below.
+Without cloning the repository, the following command compiles the latest release and installs it as
+`~/go/bin/pallium`. This works for all releases after v0.1.0-alpha5.
+
+```shell
+CGO_ENABLED=0 go install github.com/blechschmidt/pallium/cmd/pallium@latest
+```
+
+With `CGO_ENABLED=0`, the executable does not depend on the C library of your computer. This is necessary for some
+sandboxes, which do not contain it.
+
+These installation methods do not require root, but you will need to manually install the dependencies listed below.
 
 The following additional software is required depending on the hop chain and needs to be installed separately.
 
@@ -200,9 +210,7 @@ to run in the application namespace once the connection has been established.
 For a more detailed documentation on pallium's features and its configuration,
 please consult [the docs](./doc/overview.md).
 
-Pallium can also be used programmatically through its Python interface. Examples can be found in the `examples` folder.
-Go programs can use the package [`pkg/pallium`](/pkg/pallium) in order to start sessions and to run programs in them.
-The program in [`examples/tor`](/examples/tor/main.go) shows this.
+Pallium can also be used programmatically through its [Go package](#go-package).
 
 
 ## Examples
@@ -332,9 +340,10 @@ the shell is started as the root user. Depending on whether pallium is run with 
 privileges, this is either real root or fake root, i.e. a user-mapped UID and GID of 0 inside the unprivileged user
 namespace.
 
-For debugging purposes, you can also specify the network namespace index using `--namespace`, which supports
-Python-style indexes. Note that only the last namespace belongs to the sandbox. Programs in the other ones can access all
-of your files, and never run on gVisor.
+For debugging purposes, you can also specify the network namespace index using `--namespace`. The namespace of the first
+hop has the index 0, and negative numbers count from the end, so -1 is the namespace of the applications. Note that only
+this last namespace belongs to the sandbox. Programs in the other ones can access all of your files, and never run on
+gVisor.
 
 The options `--quiet` and `--pid-file` work as in `run`.
 
@@ -365,8 +374,8 @@ to the host. The command supports recursive copying of directories through the `
 With `pallium cp --from sandbox1 /file/in/sandbox1.txt --to sandbox2 /file/in/sandbox2.txt`, a file can be
 moved between sandboxes. Without `--from` or `--to`, the respective arguments refer to paths on the host.
 
-The profiles must have a running session. Relative paths in a sandbox start in its root directory. If the destination is
-an existing directory, the copy is created in this directory.
+The profiles must have a running session. The parameter `-s` selects the session of both profiles. Relative paths in a
+sandbox start in its root directory. If the destination is an existing directory, the copy is created in this directory.
 
 `cp` copies the file that a symbolic link refers to, while `mv` moves the link itself. A link in a sandbox never leads
 to a file outside of this sandbox. New files belong to the user who runs pallium. They have the permissions of the
@@ -400,9 +409,8 @@ not a terminal.
 | `capture <config> [<directory>]` | Runs a profile and records the packets on each of its network links in files for `tcpdump` and Wireshark |
 | `help`, `exit`                   | Lists the commands, or leaves the console                                                                 |
 
-In the Python version of pallium, this option opened a Python shell inside of pallium. The Go version does not contain
-an interpreter, so the console has these fixed commands instead and cannot run any code. If you want to control pallium
-with a program, use its [Go package](/pkg/pallium).
+The console only knows these commands and cannot run any code. If you want to control pallium with a program, use its
+[Go package](#go-package).
 
 ### licenses
 
@@ -426,6 +434,52 @@ Bash can complete the commands, their options and the names of the profiles with
 `~/.local/share/bash-completion/completions/`, or to `/usr/share/bash-completion/completions/` for all users.
 
 
+## Go package
+
+Go programs can use the package [`pkg/pallium`](/pkg/pallium) to start sessions and to run programs in them. This one asks
+the Tor Project for its IP address:
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"os"
+
+	"github.com/blechschmidt/pallium/pkg/pallium"
+)
+
+func main() {
+	pallium.Init() // This has to be the first call, because the package starts the program again to create namespaces.
+
+	ctx := context.Background()
+	profile, err := pallium.ParseProfile([]byte(`{"chain": [{"type": "tor"}]}`))
+	if err != nil {
+		log.Fatal(err)
+	}
+	session, err := profile.Start(ctx, pallium.SessionOptions{})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer session.Stop()
+
+	cmd := session.Command(ctx, "curl", "https://check.torproject.org/api/ip")
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		log.Print(err)
+	}
+}
+```
+
+`Command` returns the type `exec.Cmd` of the standard library. The session ends when the program stops it, and also if the
+program crashes. A profile can also consist of Go types instead of JSON, or come from a file, and a program can use
+sessions that `pallium run` has started. `go doc -all github.com/blechschmidt/pallium/pkg/pallium` shows everything
+that the package offers.
+
+The program in [`examples/tor`](/examples/tor/main.go) runs some of its own functions in a session.
+
+
 ## Demo
 
 ![screen capture](https://cysec.biz/projects/pallium/compressed.gif)
@@ -436,9 +490,9 @@ configuration file of the pallium profile called `demo`, we use the `run` comman
 launches a shell inside. Inside the session, we use `curl` again to confirm that the traffic is now routed through Tor.
 In a second shell spawned by `tmux`, we demonstrate the use of the `shell` command, spawning a bash inside the session
 running on the left side. You can see that upon running `curl` inside the session in the right `tmux` panel, the
-connection establishment is logged on the left side. The recording shows the Python version of pallium. The Go version
-only logs connections if you start it with `pallium --loglevel DEBUG run demo`, because the messages would disturb other
-programs in the terminal.
+connection establishment is logged on the left side. The recording is from a former version. pallium now only logs
+connections if you start it with `pallium --loglevel DEBUG run demo`, because the messages would disturb other programs
+in the terminal.
 
 ## GUI Commands and Audio
 
