@@ -558,8 +558,16 @@ Programs cannot read, rename or delete excluded files. They also cannot rename a
 and get the error message "Device or resource busy". It is also a separate file system for them, so they have to copy
 files instead of moving them there. Most programs do this on their own.
 
+Use `blacklist` to hide a file. Covering it with another file or an empty `fsmount` only hides it in the sandbox:
+because this does not count as excluding the file, pallium still allows mount namespaces, and a program can remove the
+cover in one of its own and read the original. A file that only a pattern in `blacklist` excludes stays available if
+`bind` makes exactly this file available at another path, because a rule for a single path takes precedence over a
+pattern. On a Btrfs subvolume that belongs to you, a program that runs as you can read the excluded files through a
+snapshot of the subvolume that it creates.
+
 If a program can change the directory of an excluded file, it could circumvent this in a mount namespace of its own.
-That is why programs cannot create any in such a sandbox. Some programs need them, such as Flatpak, Steam and
+That is why programs cannot create any in such a sandbox. This also applies if you make your home directory available,
+because it contains the directories of pallium. Some programs need mount namespaces, such as Flatpak, Steam and
 Bubblewrap. Browsers such as Chromium and Firefox work, because they only use other namespaces for their own sandbox.
 If you set [`"unpriv_user_ns"`](#user-namespaces) to `true`, the others work, too, but every program can then read,
 rename and delete the excluded files. pallium shows a warning in this case. With [`"gvisor": true`](#gvisor), there is
@@ -568,6 +576,9 @@ neither the danger nor the restriction.
 The rules are about paths. If you move an excluded file yourself, the next session does not exclude it at its new
 place. pallium warns you at the end of a session if an excluded file has got another name, and at the beginning if
 there is no file at an excluded path.
+
+Rules for files in the home directory of a temporary virtual user (`$tmp`) have no effect, because pallium copies these
+files only after it has set up the sandbox. Use a persistent virtual user to exclude files that come from the skeleton.
 
 #### Mount points
 
@@ -817,6 +828,8 @@ This is a summary of what pallium does not support, or only under certain condit
 * `"unpriv_user_ns": false` only works on the architectures amd64, 386, arm64 and arm.
 * On some architectures, such as s390x, programs can get access to excluded files in directories that they can change.
   pallium shows a warning then.
+* On a Btrfs subvolume that belongs to the user, a program can read excluded files in it through a snapshot that it
+  creates of the subvolume.
 * Selecting [another user of the system](#real-users) requires root privileges and an entry in `/etc/passwd`.
 * [`gui` and `audio`](/README.md#gui-commands-and-audio) make a sandbox permeable to a certain extent.
 
