@@ -289,8 +289,12 @@ go build -o /tmp/ptest/ ./cmd/pallium ./test/vm/cmd/with-reboot-timer
 go test -c -o /tmp/ptest/ ./test/integration
 cd test/integration
 sudo env PALLIUM_TEST_ALLOW_HOST=1 PATH="/tmp/ptest:$PATH" with-reboot-timer -after 15m \
-    -check https://management.example.com/ -- integration.test -test.v
+    -check https://management.example.com/ -- integration.test -test.v -test.run '^TestBridge$'
 ```
+
+Select the tests as in this example, and set the time to what they need. All tests together take more than an hour, and
+many of them need the programs and the user `tester` of the virtual machines. Those that install something never run
+elsewhere.
 
 Choose the check with care: it has to use the connection that you need to control the system, for example the one to its
 management server. An address in the local network can still be reachable when everything else is not. If the timer

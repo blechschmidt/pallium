@@ -5,8 +5,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -74,7 +77,7 @@ func TestExtractTar(t *testing.T) {
 	defer root.Close()
 	// Extracting twice replaces the files.
 	for range 2 {
-		if err := extractTar(root, bytes.NewReader(archive.Bytes())); err != nil {
+		if err := extractTar(root, bytes.NewReader(archive.Bytes()), true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -93,7 +96,50 @@ func TestExtractTar(t *testing.T) {
 	}
 }
 
-// An archive from the guest must not be able to write files elsewhere.
+// TestExtractResults checks that links from the guest do not lead to files of the host.
+func TestExtractResults(t *testing.T) {
+	parent := t.TempDir()
+	dir, outside := filepath.Join(parent, "results"), filepath.Join(parent, "outside")
+	if err := os.WriteFile(outside, []byte("host"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var archive bytes.Buffer
+	w := tar.NewWriter(&archive)
+	for _, h := range []tar.Header{
+		{Name: "./output.log", Typeflag: tar.TypeReg, Mode: 0o644},
+		{Name: "./result.json", Typeflag: tar.TypeSymlink, Linkname: outside},
+		{Name: "./artifacts/relative", Typeflag: tar.TypeSymlink, Linkname: "../../outside"},
+		{Name: "./artifacts/hardlink", Typeflag: tar.TypeLink, Linkname: "./output.log"},
+		{Name: "./artifacts/capture.pcap", Typeflag: tar.TypeReg, Mode: 0o644},
+	} {
+		if err := w.WriteHeader(&h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.Close()
+	if err := extractResults(&archive, dir); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			names = append(names, strings.TrimPrefix(path, dir+"/"))
+		}
+		return err
+	})
+	if want := []string{"artifacts/capture.pcap", "output.log"}; err != nil || !slices.Equal(names, want) {
+		t.Errorf("the files are %q (%v), want %q", names, err, want)
+	}
+	// This is what the harness does afterwards.
+	if err := os.WriteFile(filepath.Join(dir, "result.json"), []byte("result"), 0o600); err != nil {
+		t.Error(err)
+	}
+	if content, err := os.ReadFile(outside); err != nil || string(content) != "host" {
+		t.Errorf("the file outside contains %q (%v)", content, err)
+	}
+}
+
+// An archive must not be able to write files elsewhere.
 func TestExtractTarOutside(t *testing.T) {
 	outside := t.TempDir()
 	for name, headers := range map[string][]tar.Header{
@@ -122,7 +168,7 @@ func TestExtractTarOutside(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer root.Close()
-			if err := extractTar(root, &archive); err == nil {
+			if err := extractTar(root, &archive, true); err == nil {
 				t.Error("no error")
 			}
 			for _, path := range []string{filepath.Join(parent, "escaped"), filepath.Join(outside, "escaped")} {

@@ -230,9 +230,6 @@ func (h *Harness) runShard(
 		h.logf("[%s] %v", shard.Name, err)
 	}
 	result.countTests(log)
-	if result.Status == Passed && result.Passed == 0 {
-		result.Status, result.Message = Failed, "no test was run"
-	}
 	return result
 }
 
@@ -371,7 +368,7 @@ func interpretResult(s string) Outcome {
 		o.ExitCode = &code
 	}
 	switch {
-	case reason == "success":
+	case reason == "success" && o.ExitCode != nil: // For systemd, some signals are a success, too, for example SIGTERM.
 		o.Status = Passed
 	case reason == "timeout":
 		o.Status, o.Message = TimedOut, "the tests did not end in time"
@@ -401,9 +398,14 @@ func (m *machine) rebootReason(ctx context.Context) string {
 	}
 }
 
-var testLine = regexp.MustCompile(`(?m)^ *--- (PASS|FAIL|SKIP): `)
+var (
+	testLine = regexp.MustCompile(`(?m)^ *--- (PASS|FAIL|SKIP): `)
+	// noTests is what the test binary writes if one of its regular expressions, for example that for subtests, does not
+	// match anything. In the latter case, the test that should contain them passes.
+	noTests = regexp.MustCompile(`(?m)^testing: warning: no tests to run$`)
+)
 
-// countTests counts the results in the output of the test binary.
+// countTests counts the results in the output of the test binary. If there are none, the shard has failed.
 func (r *Result) countTests(log []byte) {
 	for _, match := range testLine.FindAllSubmatch(log, -1) {
 		switch string(match[1]) {
@@ -414,6 +416,9 @@ func (r *Result) countTests(log []byte) {
 		case "SKIP":
 			r.Skipped++
 		}
+	}
+	if r.Status == Passed && (r.Passed == 0 || noTests.Match(log)) {
+		r.Status, r.Message = Failed, "no test was run"
 	}
 }
 

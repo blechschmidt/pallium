@@ -151,7 +151,7 @@ func extractPackages(ctx context.Context, packages []string, dir string) error {
 		if err := cmd.Start(); err != nil {
 			return err
 		}
-		extractErr := extractTar(root, stdout)
+		extractErr := extractTar(root, stdout, true)
 		if err := errors.Join(extractErr, cmd.Wait()); err != nil {
 			return fmt.Errorf("%s: %w", filepath.Base(file), err)
 		}
@@ -159,8 +159,9 @@ func extractPackages(ctx context.Context, packages []string, dir string) error {
 	return nil
 }
 
-// extractTar extracts the directories, files and links of a tar archive. Owners and special permissions are ignored.
-func extractTar(root *os.Root, r io.Reader) error {
+// extractTar extracts the directories and files of a tar archive, and the links if they are permitted. Owners and special
+// permissions are ignored.
+func extractTar(root *os.Root, r io.Reader, permitLinks bool) error {
 	archive := tar.NewReader(r)
 	for {
 		header, err := archive.Next()
@@ -173,7 +174,8 @@ func extractTar(root *os.Root, r io.Reader) error {
 			return err
 		}
 		name := filepath.Clean(header.Name)
-		if name == "." {
+		isLink := header.Typeflag == tar.TypeSymlink || header.Typeflag == tar.TypeLink
+		if name == "." || isLink && !permitLinks {
 			continue
 		}
 		if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {

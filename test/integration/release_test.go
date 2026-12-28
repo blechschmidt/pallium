@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/blechschmidt/pallium/test/services"
+	"github.com/blechschmidt/pallium/test/vm/guard"
 )
 
 // The following tests run on unmodified systems of several distributions, where somebody has only downloaded a release, or uses
@@ -23,6 +24,7 @@ import (
 
 // TestRelease checks that everything the executable contains works on this system, for root and other users.
 func TestRelease(t *testing.T) {
+	guard.RequireVM(t)
 	t.Run("static", testStatic)
 	t.Run("information", testReleaseInformation)
 	c := newReleaseClient(t)
@@ -44,6 +46,7 @@ func TestRelease(t *testing.T) {
 // TestInstallation runs install.sh, which compiles pallium and installs it together with Tor and gVisor, and uses all of them. It needs
 // the servers of the distribution and of these projects, so it only runs on demand.
 func TestInstallation(t *testing.T) {
+	guard.RequireVM(t)
 	// The harness has put the executable of a release there. This session with it loads all kernel modules that pallium needs, because
 	// install.sh updates the system. On Arch Linux, this can delete the modules of the running kernel, so that a user would have to
 	// restart the system.

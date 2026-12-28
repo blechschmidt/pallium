@@ -151,6 +151,8 @@ func TestInterpretResult(t *testing.T) {
 		{"oom-kill killed KILL", Failed, none},
 		{"timeout killed TERM\n", TimedOut, none},
 		{"timeout exited 143\n", TimedOut, 143},
+		{"success killed TERM\n", Failed, none},
+		{"success killed HUP\n", Failed, none},
 		{"missing\n", Broken, none},
 		{"", Broken, none},
 	} {
@@ -179,6 +181,26 @@ FAIL
 `))
 	if r.Passed != 2 || r.Failed != 2 || r.Skipped != 1 {
 		t.Errorf("passed %d, failed %d, skipped %d, want 2, 2, 1", r.Passed, r.Failed, r.Skipped)
+	}
+
+	const passed = "--- PASS: TestA (0.00s)\n"
+	for _, test := range []struct {
+		before Status
+		log    string
+		want   Status
+	}{
+		{Passed, passed + "PASS\n", Passed},
+		{Passed, "PASS\n", Failed},
+		{Passed, "--- SKIP: TestA (0.00s)\nPASS\n", Failed},
+		// The regular expression for the subtests does not match any.
+		{Passed, passed + "testing: warning: no tests to run\nPASS\n", Failed},
+		{Passed, passed + "    a_test.go:1: testing: warning: no tests to run\nPASS\n", Passed},
+		{TimedOut, "", TimedOut},
+	} {
+		r := Result{Outcome: Outcome{Status: test.before}}
+		if r.countTests([]byte(test.log)); r.Status != test.want {
+			t.Errorf("%q: %s instead of %s (%s)", test.log, r.Status, test.want, r.Message)
+		}
 	}
 }
 

@@ -214,23 +214,31 @@ func addDirectory(archive *tar.Writer, dir string) error {
 
 // download extracts the output of a command, which must be a tar archive, into a directory.
 func (m *machine) download(ctx context.Context, command, dir string) error {
+	r, w := io.Pipe()
+	extracted := make(chan error, 1)
+	go func() {
+		err := extractResults(r, dir)
+		r.CloseWithError(err)
+		extracted <- err
+	}()
+	err := m.run(ctx, command, nil, w)
+	w.CloseWithError(err)
+	return errors.Join(err, <-extracted)
+}
+
+// extractResults extracts an archive that the guest has created into a directory. The guest is not trusted, so it must not get
+// access to other files of the host.
+//
+// That is why links are left out. The harness writes files to the same directory afterwards, and could otherwise overwrite
+// the file to which a link leads. A workflow that publishes the directory would publish the content of this file.
+func extractResults(archive io.Reader, dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	// The guest is not trusted, so it must not be able to write outside of the directory.
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	r, w := io.Pipe()
-	extracted := make(chan error, 1)
-	go func() {
-		err := extractTar(root, r)
-		r.CloseWithError(err)
-		extracted <- err
-	}()
-	err = m.run(ctx, command, nil, w)
-	w.CloseWithError(err)
-	return errors.Join(err, <-extracted)
+	return extractTar(root, archive, false)
 }

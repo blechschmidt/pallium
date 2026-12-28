@@ -93,6 +93,15 @@ func RequireRebootTimer(t testing.TB) {
 	t.Logf("The reboot timer restarts the system in %v unless this test succeeds.", remaining.Round(time.Second))
 }
 
+// RequireVM ends a test that changes the system permanently, unless it runs in a test virtual machine. A restart would not
+// remove these changes.
+func RequireVM(t testing.TB) {
+	t.Helper()
+	if !InVM() {
+		t.Fatal("This test changes the installed programs, so it only runs in a virtual machine of the harness.")
+	}
+}
+
 func timerArmed() error {
 	_, err := reboottimer.Remaining(context.Background())
 	return err
