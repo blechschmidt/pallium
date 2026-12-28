@@ -390,8 +390,9 @@ original files, apart from those that the umask removes, and without the set-use
 If root has started the session, but its programs run as [another user](/doc/overview.md#real-users), pallium uses the
 files in the sandbox with the permissions of this user, to whom new files in the sandbox then belong.
 
-`cp` overwrites existing files, but `cp -r` does not write to an existing copy of a directory. Access to the files of a
-sandbox requires Linux 5.6 or later.
+`cp` overwrites existing files, but `cp -r` does not write to an existing copy of a directory. If you interrupt it, or
+if an error occurs, the copy is incomplete, and a file that existed before can still contain a part of its old content.
+Access to the files of a sandbox requires Linux 5.6 or later.
 
 ### mv
 The `pallium mv` command works analogously to the copy command but moves files and directories instead of copying them.

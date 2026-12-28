@@ -163,7 +163,8 @@ The server opens the connections of the programs, so it has to permit TCP forwar
 stay in the foreground, so do not use its option `-f`.
 
 If the connection is interrupted, `ssh` ends, and pallium does not start it again. The traffic is then blocked until you
-start the session again.
+start the session again. If the server simply does not answer any more, `ssh` can take many minutes to notice this. With
+`"ssh_args": ["-o", "ServerAliveInterval=15"]`, it takes less than a minute.
 
 `ssh` does not share a connection with other processes in a session, whatever your configuration says about
 `ControlMaster`. Otherwise, the connection could bypass the previous hops. If the server is behind a jump host and there
@@ -700,8 +701,8 @@ such connections do not use the bridge. Note the following:
 * Programs that choose the way of their packets themselves bypass the bridge. Examples are other VPN software, and
   `curl` with the option `--interface`.
 * Programs lose the connections to the networks in `routes` that they have opened before the session. Otherwise, these
-  connections would bypass the chain. This does not always work for UDP, so start programs such as those for video calls
-  after the session.
+  connections would bypass the chain. This does not always work for UDP and for peer-to-peer programs, so start programs
+  such as those for video calls and file sharing after the session.
 * When the session ends, the traffic takes its usual way again. There is no kill switch for the bridge.
 * Only one session at a time should have a bridge with routes. See
   [the limits of the bridge](architecture.md#bridge) for details.

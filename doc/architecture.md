@@ -451,7 +451,9 @@ Limits of the bridge:
 
 - Connections that programs of the host have opened before the session are interrupted if the bridge has a route for
   them. If they continued, they would bypass the hops. This includes connections from outside if their server does not
-  accept any others, because they look the same.
+  accept any others, because they look the same. The opposite is possible, too: if a program uses the same port for its
+  own connections and for those from outside, as many peer-to-peer programs do, its open connections continue without
+  the bridge.
 - Programs can use UDP without connecting their socket. In this case, only the first packet that the kernel sees
   decides. If a program of the host has already exchanged packets with another computer before the session, for example
   in a video call, it can continue to do so without the bridge. The answers of a server on the host can use the bridge
@@ -487,10 +489,11 @@ program ── kernel ── previous ═══ TUN ═══ TCP/IP stack ─�
   independently of each other. A reset on one side is a reset on the other one, but the data that has arrived before it
   is passed on first. In the meantime, pallium keeps receiving what the other side sends, and discards it. Otherwise, it
   could fill the receive buffer, and some versions of Linux (such as 7.0) then even reject the confirmations. If one side
-  has ended its direction regularly, the other one gets all of it, no matter how slowly it reads. The system of the sender
-  may forget the connection in the meantime, and answer with a reset. A program can interrupt a connection and use the
-  same port for the next one immediately. The request then waits until gVisor has removed the previous connection, because
-  gVisor could refuse it otherwise.
+  has ended its direction regularly, the other one gets all of it, even if the system of the sender has forgotten the
+  connection in the meantime and answers with a reset. The only limit is the same as without pallium: if a program has
+  closed its connection and the server does not read anything for several minutes, Linux gives up. A program can
+  interrupt a connection and use the same port for the next one immediately. The request then waits until gVisor has
+  removed the previous connection, because gVisor could refuse it otherwise.
 - **End of the session:** The stack confirms the receipt of data before the server has got it. If a program sends
   something and ends immediately, the stack therefore continues until the server has received everything. If the server
   does not read it, the connection is reset. A regular end would tell the server that its data is complete.
@@ -1543,9 +1546,9 @@ places one after another:
 2. Tor and gVisor can be [a part of the executable](#the-bundle).
 3. Programs that have been installed together with pallium are in the directory `../lib/pallium`, starting from the
    directory of the executable. For `/usr/local/bin/pallium`, this is `/usr/local/lib/pallium`, where `install.sh` puts
-   gVisor. The directory only counts if nobody but its owner can write to it and to its parent directories `lib` and
-   `/usr/local`. Otherwise, another user could make pallium start their program, for example if the executable is in a
-   subdirectory of `/tmp`.
+   gVisor. The directory only counts if nobody can write to it and to its parent directories `lib` and `/usr/local` but
+   root, the owner of pallium, and a group that can also replace pallium itself. Otherwise, another user could make
+   pallium start their program, for example if the executable is in a subdirectory of `/tmp`.
 4. The directories in `PATH`.
 5. `/usr/local/sbin`, `/usr/sbin` and `/sbin`, which are not in the `PATH` of every user.
 

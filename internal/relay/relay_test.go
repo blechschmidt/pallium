@@ -378,9 +378,9 @@ func TestRunUnread(t *testing.T) {
 	}
 }
 
-// TestRunSlowReceiver checks that a receiver gets everything, no matter how long it takes, if the sender has ended the stream. The
-// system of the sender forgets the connection after some time if the program has closed it, and then answers a keep-alive
-// probe with a reset.
+// TestRunSlowReceiver checks that a receiver gets everything if the sender has ended the stream, even if it takes longer than what is
+// permitted after an interruption. The system of the sender forgets the connection after some time if the program has closed it, and then
+// answers a keep-alive probe with a reset.
 func TestRunSlowReceiver(t *testing.T) {
 	defer func(original time.Duration) { deliveryTimeout = original }(deliveryTimeout)
 	deliveryTimeout = 50 * time.Millisecond
