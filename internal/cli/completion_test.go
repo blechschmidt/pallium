@@ -11,8 +11,8 @@ import (
 	"github.com/blechschmidt/pallium/internal/logging"
 )
 
-// complete returns what Bash offers for the last of the words. The home directory contains the profiles "tor", "two words"
-// and "vpn". The definition is that of a further function, which calls the completion if it has the name "caller".
+// complete returns what Bash offers for the last of the words. The home directory contains the profiles "tor", "two words",
+// "vpn" and `it's \ "$5"`. The definition is that of a further function, which calls the completion if it has the name "caller".
 func complete(t *testing.T, definition string, words ...string) []string {
 	t.Helper()
 	script, err := filepath.Abs("../../extra/completions/bash/pallium")
@@ -28,7 +28,7 @@ func complete(t *testing.T, definition string, words ...string) []string {
 	cmd.Env = append(os.Environ(), "HOME="+home)
 	for _, name := range []string{
 		"home/.config/pallium/profiles/tor.json", "home/.config/pallium/profiles/two words.json", "home/.config/pallium/profiles/vpn.json",
-		"home/.config/pallium/profiles/notes.txt", "file", "directory/file",
+		"home/.config/pallium/profiles/it's \\ \"$5\".json", "home/.config/pallium/profiles/notes.txt", "file", "directory/file",
 	} {
 		path := filepath.Join(cmd.Dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -95,7 +95,7 @@ func TestCompletion(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("the directory with the profiles of root cannot be replaced")
 	}
-	profiles, files := []string{"tor", `two\ words`, "vpn"}, []string{"file", "directory", "home"}
+	profiles, files := []string{"tor", `two\ words`, "vpn", `it\'s\ \\\ \"\$5\"`}, []string{"file", "directory", "home"}
 	for _, test := range []struct {
 		want  []string
 		words []string
@@ -103,6 +103,10 @@ func TestCompletion(t *testing.T) {
 		{profiles, []string{"run", ""}},
 		{[]string{"tor", `two\ words`}, []string{"run", "t"}},
 		{[]string{`two\ words`}, []string{"run", `two\ w`}},
+		{[]string{"two words"}, []string{"run", `"two w`}},
+		{[]string{"two words"}, []string{"run", `'two w`}},
+		{[]string{"tor", "two words", "vpn", `it's \\ \"\$5\"`}, []string{"run", `"`}},
+		{[]string{"tor", "two words", "vpn"}, []string{"run", "'"}},
 		{nil, []string{"run", "x"}},
 		{profiles, []string{"--loglevel", "=", "DEBUG", "shell", "-r", "--quiet", ""}},
 		{profiles, []string{"exec", "--pid-file", "file", "-s", "1", "--root", ""}},

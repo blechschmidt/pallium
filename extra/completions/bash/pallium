@@ -4,7 +4,7 @@
 _pallium()
 {
     local commands="run shell stop exec cp mv list debug licenses" options="--loglevel --help" values="--loglevel"
-    local cur=${COMP_WORDS[COMP_CWORD]} command="" arguments=0 expected="" ended="" index option word
+    local cur=${COMP_WORDS[COMP_CWORD]} quote="" command="" arguments=0 expected="" ended="" index option word
     COMPREPLY=()
 
     # Find out what the words in front of the current one mean.
@@ -45,6 +45,7 @@ _pallium()
     done
 
     [[ $cur == "=" ]] && cur=""
+    [[ $cur == [\"\']* ]] && quote=${cur:0:1}
     cur=${cur//[\\\"\']/}
     if [[ $expected ]]; then
         case $expected in
@@ -64,12 +65,19 @@ _pallium()
     fi
 }
 
-# _pallium_words offers those of its arguments that start with the current word.
+# _pallium_words offers those of its arguments that start with the current word. If this one begins with a quotation mark, Bash
+# inserts them after it.
 _pallium_words()
 {
-    local word
+    local word character
     for word; do
-        [[ $word == "$cur"* ]] && COMPREPLY+=("$(printf %q "$word")")
+        [[ $word == "$cur"* ]] || continue
+        case $quote in
+            \") for character in \\ \" \$ \`; do word=${word//"$character"/"\\$character"}; done ;;
+            \') [[ $word == *\'* ]] && continue ;; # There is no way to write them.
+            *) word=$(printf %q "$word") ;;
+        esac
+        COMPREPLY+=("$word")
     done
 }
 
