@@ -3,6 +3,11 @@
 //
 // A [Profile] describes a session. It comes from a file, from a JSON document or from a [Config]. [Profile.Start] starts
 // a [Session], in which [Session.Command] runs programs. The main function has to call [Init] first.
+//
+// The types that describe a session are other names for those of internal packages, whose documentation contains the fields:
+//
+//	go doc github.com/blechschmidt/pallium/internal/config.Network
+//	go doc github.com/blechschmidt/pallium/internal/hops.Tor
 package pallium
 
 import (

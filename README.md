@@ -484,10 +484,17 @@ func main() {
 
 `Command` returns the type `exec.Cmd` of the standard library. The session ends when the program stops it, and also if the
 program crashes. A profile can also consist of Go types instead of JSON, or come from a file, and a program can use
-sessions that `pallium run` has started. `go doc -all github.com/blechschmidt/pallium/pkg/pallium` shows everything
-that the package offers.
+sessions that `pallium run` has started. The program in [`examples/tor`](/examples/tor/main.go) runs some of its own
+functions in a session.
 
-The program in [`examples/tor`](/examples/tor/main.go) runs some of its own functions in a session.
+The first of the following commands shows what the package offers. The types that describe a profile come from internal
+packages, so the other two show the fields of such types:
+
+```shell
+go doc -all github.com/blechschmidt/pallium/pkg/pallium
+go doc github.com/blechschmidt/pallium/internal/config.Network
+go doc github.com/blechschmidt/pallium/internal/hops.Tor
+```
 
 
 ## Demo
