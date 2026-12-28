@@ -435,6 +435,7 @@ func TestComplete(t *testing.T) {
 			},
 		},
 		"no hop":              {hop: nil, wantErr: "chain[1]: must not be empty"},
+		"nil pointer":         {hop: (*Tor)(nil), wantErr: "chain[1]: must not be empty"},
 		"no address":          {hop: &HTTP{}, wantErr: `chain[1]: the property "address" is required`},
 		"no DNS server":       {hop: &Dummy{Options{DNS: make([]DNSServer, 1)}}, wantErr: "chain[1].dns[0]: the DNS server has no address"},
 		"wrong SOCKS version": {hop: &SOCKS{Address: netip.AddrPortFrom(address, 1), Version: 3}, wantErr: "chain[1].version: must be 4 or 5"},

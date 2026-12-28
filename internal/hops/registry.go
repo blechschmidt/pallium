@@ -3,6 +3,7 @@ package hops
 import (
 	"maps"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -76,7 +77,7 @@ func Read(v jsonconf.Value) (Hop, error) {
 // Complete returns a copy of a hop in which optional fields have their defaults. It returns an error if the hop is
 // invalid. The location says where the hop is in the profile.
 func Complete(hop Hop, at jsonconf.Location) (Hop, error) {
-	if hop == nil {
+	if hop == nil || reflect.ValueOf(hop).IsNil() { // All hops are pointers.
 		return nil, at.Errorf("must not be empty")
 	}
 	return hop.complete(at)
