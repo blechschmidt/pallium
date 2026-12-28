@@ -416,6 +416,9 @@ func (g *guestKernel) start(request programRequest, files []*os.File) (_ *starte
 		wrapper.Capabilities = []string{"CAP_SETFCAP"}
 	default:
 		wrapper.UID, wrapper.GID, wrapper.Groups = uint32(user.UID), uint32(user.GID), user.Groups
+		if user.UID == 0 {
+			wrapper.Capabilities = rootCapabilities
+		}
 		message.Program.User = nil
 	}
 	if program.process, err = g.wrap(wrapper, message, files, controlling); err != nil {

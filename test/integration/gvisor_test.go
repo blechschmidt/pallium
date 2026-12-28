@@ -595,8 +595,14 @@ func TestGVisorUser(t *testing.T) {
 	cmd.Dir, cmd.SysProcAttr = "/", &syscall.SysProcAttr{Credential: lookupTester(t)}
 	cmd.Env = append(os.Environ(), "HOME="+account.HomeDir, "XDG_RUNTIME_DIR=/run/user/"+account.Uid)
 	runCommand(t, cmd, "1\n2\n3\n").expect(t, 0, "got 1\n2\n3\n", "")
-	// The user is only a default.
+	// The user is only a default. Root has all privileges, no matter whether the profile names it.
 	pallium(t, "exec", "--root", "real", "sh", "-c", "id --user; cat "+directory+"/secret").expect(t, 0, "0\nsecret", "")
+	capabilities := `grep CapEff /proc/self/status`
+	root := inSandbox(t, `{"gvisor": true, "user": "root"}`, capabilities)
+	expectText(t, root, inSandbox(t, `{"gvisor": true}`, capabilities))
+	if strings.Contains(root, "0000000000000000") {
+		t.Errorf("root has no capabilities: %s", root)
+	}
 	u := newTerminalUser(t, terminal.Size{Rows: 31, Columns: 99})
 	program := startProcess(t, palliumCommand("exec", "real", "sh", "-c", "stat --format %U $(tty); echo open > /dev/tty; read line; echo got-$line"), u.use)
 	u.expect("tester\r\nopen")
