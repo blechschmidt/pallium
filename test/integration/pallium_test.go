@@ -867,7 +867,8 @@ func networkOf(t *testing.T, parent, pid int) string {
 func TestInformation(t *testing.T) {
 	path := addProfile(t, "waiting", waitingProfile)
 	addProfile(t, "broken", `{"chain": 1, "run": 2}`)
-	addProfile(t, "socks", `{"chain": [{"type": "socks", "address": "192.0.2.1", "username": "jane", "password": "a secret"}], "typo": 1}`)
+	addProfile(t, "socks", `{"chain": [{"type": "socks", "address": "192.0.2.1", "username": "jane", "password": "a secret"}]}`)
+	misspelled := addProfile(t, "misspelled", `{"typo": 1}`)
 	startWaiting(t, "waiting")
 	startWaiting(t, "--new-session", "waiting")
 	state := stateOf(t, path, 1)
@@ -903,7 +904,8 @@ func TestInformation(t *testing.T) {
 		}
 		expectLines(t, console("help\n"), "COMMAND | EXPLANATION", "exit | Leave the console.")
 		expectLines(t, console("system\nexit\n"), fmt.Sprintf("user ID | %d", os.Getuid()))
-		expectLines(t, console("profiles"), "waiting | 0, 1 | none", "socks | | typo: unknown property (supported: chain, network, run, sandbox)")
+		expectLines(t, console("profiles"), "waiting | 0, 1 | none", "socks | | none",
+			"misspelled | | invalid profile "+misspelled+": typo: unknown property (supported: chain, network, run, sandbox)")
 		expectLines(t, console("session waiting 1\n"), fmt.Sprintf("The supervisor has the process ID %d.", state.PID),
 			fmt.Sprintf("0 | %d | %s | %s", state.Chain[0].Netns.PID, state.Chain[0].Netns.FD, state.Chain[0].Netns.Etc))
 		got := console("profile socks\n")

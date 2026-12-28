@@ -14,8 +14,6 @@ import (
 type Profile struct {
 	// Config is the configuration. All optional fields have their defaults.
 	Config Config
-	// Warnings describes parts of the profile that have no effect, such as misspelled properties.
-	Warnings []string
 
 	path     string
 	location string
@@ -31,11 +29,11 @@ func Load(path string) (*Profile, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot read the profile: %w", err)
 	}
-	config, warnings, err := decode(document)
+	config, err := decode(document)
 	if err != nil {
 		return nil, &InvalidError{Path: path, Err: err}
 	}
-	return &Profile{Config: config, Warnings: warnings, path: path, location: FileLocation(path)}, nil
+	return &Profile{Config: config, path: path, location: FileLocation(path)}, nil
 }
 
 // FileLocation returns the location of the profile in a file, which does not have to exist any more. The path has to be
@@ -44,11 +42,11 @@ func FileLocation(path string) string { return "file://" + path }
 
 // Parse reads a profile from a JSON document. An invalid profile causes an [*InvalidError].
 func Parse(document []byte) (*Profile, error) {
-	config, warnings, err := decode(document)
+	config, err := decode(document)
 	if err != nil {
 		return nil, &InvalidError{Err: err}
 	}
-	return &Profile{Config: config, Warnings: warnings, location: newLocation()}, nil
+	return &Profile{Config: config, location: newLocation()}, nil
 }
 
 // New creates a profile from a configuration. The profile refers to the configuration, so it must not be modified
@@ -61,12 +59,12 @@ func New(config Config) (*Profile, error) {
 	return &Profile{Config: config, location: newLocation()}, nil
 }
 
-func decode(document []byte) (config Config, warnings []string, err error) {
-	config, warnings, err = jsonconf.Decode(document, readConfig)
-	if err == nil {
-		config, err = config.complete("") // for the parts that the document does not contain
+func decode(document []byte) (Config, error) {
+	config, err := jsonconf.Decode(document, readConfig)
+	if err != nil {
+		return Config{}, err
 	}
-	return config, warnings, err
+	return config.complete("") // for the parts that the document does not contain
 }
 
 // newLocation returns a new location for a profile that is not from a file. Its random part keeps it apart from the

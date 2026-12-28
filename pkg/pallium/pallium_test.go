@@ -18,9 +18,8 @@ import (
 )
 
 func TestLoadProfile(t *testing.T) {
-	const document = `{"chain": [{"type": "tor", "user": "debian-tor"}], "run": {"cmd": "ls"}}`
+	const document = `{"chain": [{"type": "tor", "user": "debian-tor"}]}`
 	want := &pallium.Tor{User: "debian-tor", Timeout: 5 * time.Minute, CircuitBuildTimeout: time.Minute}
-	warnings := []string{"run.cmd: unknown property (supported: command, quiet)"}
 	path := filepath.Join(t.TempDir(), "tor.json")
 	if err := os.WriteFile(path, []byte(document), 0o600); err != nil {
 		t.Fatal(err)
@@ -43,16 +42,13 @@ func TestLoadProfile(t *testing.T) {
 			if profile.Path() != test.path {
 				t.Errorf("got the path %q, want %q", profile.Path(), test.path)
 			}
-			if !reflect.DeepEqual(profile.Warnings(), warnings) {
-				t.Errorf("got the warnings %q, want %q", profile.Warnings(), warnings)
-			}
 		})
 	}
 	t.Run("errors", func(t *testing.T) {
 		if profile, err := pallium.LoadProfile(path + ".missing"); profile != nil || !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("got (%v, %v) for a missing file", profile, err)
 		}
-		profile, err := pallium.ParseProfile([]byte(`{"run": 1}`))
+		profile, err := pallium.ParseProfile([]byte(`{"run": {"cmd": "ls"}}`))
 		var invalid *pallium.InvalidError
 		if profile != nil || !errors.As(err, &invalid) {
 			t.Errorf("got (%v, %v) for an invalid profile", profile, err)

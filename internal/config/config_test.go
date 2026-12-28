@@ -31,9 +31,8 @@ func emptyConfig() Config {
 type parseTest struct {
 	document string
 	// change turns the configuration of the empty profile into the expected one.
-	change   func(*Config)
-	wantErr  string
-	warnings []string
+	change  func(*Config)
+	wantErr string
 }
 
 func (test parseTest) run(t *testing.T) {
@@ -59,9 +58,6 @@ func (test parseTest) run(t *testing.T) {
 	}
 	if !reflect.DeepEqual(profile.Config, want) {
 		t.Errorf("got  %s\nwant %s", dump(t, profile.Config), dump(t, want))
-	}
-	if !reflect.DeepEqual(profile.Warnings, test.warnings) {
-		t.Errorf("got the warnings %q, want %q", profile.Warnings, test.warnings)
 	}
 	// The configuration of a valid profile is valid and complete.
 	if again, err := New(profile.Config); err != nil || !reflect.DeepEqual(again.Config, profile.Config) {
@@ -154,8 +150,7 @@ func TestParseNetwork(t *testing.T) {
 			},
 			"unknown property": {
 				document: `{"network": {"chain": [{"type": "wireguard", "config": "a", "user": "b"}]}}`,
-				change:   func(c *Config) { c.Network.Chain = []hops.Hop{&hops.WireGuard{Config: "a"}} },
-				warnings: []string{"network.chain[0].user: unknown property (supported: config, dns, quiet, type)"},
+				wantErr:  "network.chain[0].user: unknown property (supported: config, dns, quiet, type)",
 			},
 			"mistakes in several hops": {
 				document: `{"network": {"chain": [{"type": "openvpn"}, {"type": "tor"}, {"type": "vpn"}, null]}}`,
@@ -209,10 +204,7 @@ func TestParseNetwork(t *testing.T) {
 			},
 			"unknown property": {
 				document: `{"network": {"bridge": {"nane": "br0"}}}`,
-				change:   func(c *Config) { c.Network.Bridge = &Bridge{} },
-				warnings: []string{
-					"network.bridge.nane: unknown property (supported: dhcp, eth_bridge, name, reserved_bypass, routes)",
-				},
+				wantErr:  "network.bridge.nane: unknown property (supported: dhcp, eth_bridge, name, reserved_bypass, routes)",
 			},
 			"mistakes": {
 				document: `{"network": {"bridge": {"name": "a name that is too long", "eth_bridge": {}}}}`,
@@ -593,18 +585,14 @@ func TestParseProfile(t *testing.T) {
 		runParseTests(t, map[string]parseTest{
 			"top level": {
 				document: `{"networking": {"chain": []}, "$schema": "x"}`,
-				warnings: []string{
-					"networking: unknown property (supported: chain, network, run, sandbox)",
-					`["$schema"]: unknown property (supported: chain, network, run, sandbox)`,
-				},
+				wantErr: "\n  networking: unknown property (supported: chain, network, run, sandbox)\n" +
+					`  ["$schema"]: unknown property (supported: chain, network, run, sandbox)`,
 			},
 			"nested": {
 				document: `{"network": {"kil_switch": false}, "run": {"cmd": "ls"}}`,
-				warnings: []string{
-					"network.kil_switch: unknown property (supported: bridge, chain, force_slirp, kill_switch, " +
-						"outbound_interface, port_forwarding, routes, slirp_backend)",
-					"run.cmd: unknown property (supported: command, quiet)",
-				},
+				wantErr: "\n  network.kil_switch: unknown property (supported: bridge, chain, force_slirp, kill_switch, " +
+					"outbound_interface, port_forwarding, routes, slirp_backend)\n" +
+					"  run.cmd: unknown property (supported: command, quiet)",
 			},
 			"sandbox": {
 				document: `{"sandbox": {"gvisorr": true}}`,
@@ -613,7 +601,7 @@ func TestParseProfile(t *testing.T) {
 			},
 			"case matters": {
 				document: `{"Run": {}}`,
-				warnings: []string{"Run: unknown property (supported: chain, network, run, sandbox)"},
+				wantErr:  "Run: unknown property (supported: chain, network, run, sandbox)",
 			},
 		})
 	})
@@ -779,15 +767,10 @@ func testWrongTypes(t *testing.T) {
 		`{"chain": [{"type": "tor", "?": 0}]}`, `{"chain": [{"type": "ssh", "destination": "a", "?": 0}]}`,
 		`{"chain": [{"type": "wireguard", "config": "a", "?": 0}]}`, `{"chain": [{"type": "ppp", "?": 0}]}`,
 	} {
-		var message string
-		if profile, err := Parse([]byte(document)); err != nil {
-			message = strings.TrimPrefix(err.Error(), "invalid profile: ")
-		} else if len(profile.Warnings) == 1 {
-			message = profile.Warnings[0]
-		}
-		location, rest, ok := strings.Cut(message, `["?"]: unknown property (supported: `)
+		_, err := Parse([]byte(document))
+		location, rest, ok := strings.Cut(strings.TrimPrefix(fmt.Sprint(err), "invalid profile: "), `["?"]: unknown property (supported: `)
 		if !ok {
-			t.Errorf("%s: got the message %q, want one about the property", document, message)
+			t.Errorf("%s: got the error %q, want one about the property", document, err)
 			continue
 		}
 		for name := range strings.SplitSeq(strings.TrimSuffix(rest, ")"), ", ") {
@@ -900,16 +883,13 @@ func TestLoad(t *testing.T) {
 	}
 
 	t.Run("relative path", func(t *testing.T) {
-		path := write("a profile.json", `{"run": {"quiet": true, "loud": true}}`)
+		path := write("a profile.json", `{"run": {"quiet": true}}`)
 		profile, err := Load("./x/../a profile.json")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !profile.Config.Run.Quiet {
 			t.Error("the configuration is wrong")
-		}
-		if want := []string{"run.loud: unknown property (supported: command, quiet)"}; !reflect.DeepEqual(profile.Warnings, want) {
-			t.Errorf("got the warnings %q, want %q", profile.Warnings, want)
 		}
 		if profile.Path() != path || profile.Location() != "file://"+path {
 			t.Errorf("got the path %q and the location %q, want %q and the same with file://",

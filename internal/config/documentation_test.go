@@ -1,9 +1,11 @@
 package config
 
 import (
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -43,6 +45,25 @@ func hardenedBrowser(c *Config) {
 		Mode: PathModeAppend, Bind: []BindMount{{"/home/browser/Downloads", "/home/you/Downloads"}},
 	}
 	c.Run.Command = []string{"/bin/sh", "-c", "chromium"}
+}
+
+// globalSection is the part of the documentation that describes the global configuration.
+const globalSection = "doc/overview.md: Settings for all users"
+
+// TestDocumentedGlobal makes sure that the example of the global configuration works.
+func TestDocumentedGlobal(t *testing.T) {
+	document, err := docs.Profile(repository, globalSection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "global.json")
+	if err := os.WriteFile(path, []byte(document), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := Global{Programs: map[string]string{"openvpn": "/opt/openvpn/sbin/openvpn", "tun2socks": "tun2socks-linux-amd64"}}
+	if got, err := loadGlobal(path, uint32(os.Getuid())); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v (%v), want %+v", got, err, want)
+	}
 }
 
 // TestDocumentedProfiles makes sure that every profile in the documentation works and has the described meaning.
@@ -87,6 +108,14 @@ func TestDocumentedProfiles(t *testing.T) {
 		},
 		"doc/overview.md: Real Users": func(c *Config) {
 			c.Sandbox.User, c.Sandbox.VirtualUser = "john", &VirtualUser{Name: "browser", Skeleton: "/etc/skel"}
+		},
+		"doc/overview.md: Bridging": func(c *Config) {
+			c.Network.Chain = []hops.Hop{defaultTor()}
+			c.Network.Bridge = &Bridge{Routes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}}
+		},
+		"doc/overview.md: Connecting network interfaces": func(c *Config) {
+			c.Network.Chain = []hops.Hop{defaultTor()}
+			c.Network.Bridge = &Bridge{DHCP: true, EthernetBridge: &EthernetBridge{Devices: []string{"tap0"}}}
 		},
 		"README.md: Hardened browser": hardenedBrowser,
 		"README.md: Network Chaining": func(c *Config) {
@@ -134,6 +163,9 @@ func TestDocumentedProfiles(t *testing.T) {
 		},
 	}
 	for _, section := range readSections(t) {
+		if section.Name == globalSection {
+			continue
+		}
 		change, ok := expected[section.Name]
 		delete(expected, section.Name)
 		if want := len(section.Profiles) > 0; ok != want || len(section.Profiles) > 1 {
@@ -149,27 +181,46 @@ func TestDocumentedProfiles(t *testing.T) {
 	}
 }
 
-// TestDocumentedProperties makes sure that every property in the tables of the documentation is known.
+// TestDocumentedProperties makes sure that the tables of the documentation contain exactly the properties that exist.
 func TestDocumentedProperties(t *testing.T) {
-	const script = "doc/overview.md: Script"
-	// Each document contains the unknown property "?". The warning or error about it lists all known ones.
+	const script, general = "doc/overview.md: Script", "doc/overview.md: General properties for hops"
+	// Each document contains the unknown property "?". The error about it lists all known ones.
 	documents := map[string]string{
-		script: "", // It gets all unknown properties, so there is no warning.
-		"doc/overview.md: General properties for hops": `{"chain": [{"type": "dummy", "?": 0}]}`,
-		"doc/overview.md: OpenVPN":                     `{"chain": [{"type": "openvpn", "config": "a", "?": 0}]}`,
-		"doc/overview.md: SOCKS":                       `{"chain": [{"type": "socks", "address": "192.0.2.1", "?": 0}]}`,
-		"doc/overview.md: HTTP":                        `{"chain": [{"type": "http", "address": "192.0.2.1", "?": 0}]}`,
-		"doc/overview.md: SSH":                         `{"chain": [{"type": "ssh", "destination": "a", "?": 0}]}`,
-		"doc/overview.md: Tor":                         `{"chain": [{"type": "tor", "?": 0}]}`,
-		"doc/overview.md: WireGuard":                   `{"chain": [{"type": "wireguard", "config": "a", "?": 0}]}`,
-		"doc/overview.md: PPP":                         `{"chain": [{"type": "ppp", "?": 0}]}`,
-		"doc/overview.md: Network":                     `{"network": {"?": 0}}`,
-		"doc/overview.md: Sandbox":                     `{"sandbox": {"?": 0}}`,
-		"doc/overview.md: Virtual Users":               `{"sandbox": {"virtuser": {"name": "a", "?": 0}}}`,
-		"doc/overview.md: File System":                 `{"sandbox": {"paths": {"?": 0}}}`,
-		"doc/overview.md: Bridging":                    `{"network": {"bridge": {"?": 0}}}`,
+		script:                                           "", // It gets all unknown properties, so there is no error.
+		"doc/overview.md: Profiles":                      `{"?": 0}`,
+		general:                                          `{"chain": [{"type": "dummy", "?": 0}]}`,
+		"doc/overview.md: OpenVPN":                       `{"chain": [{"type": "openvpn", "config": "a", "?": 0}]}`,
+		"doc/overview.md: SOCKS":                         `{"chain": [{"type": "socks", "address": "192.0.2.1", "?": 0}]}`,
+		"doc/overview.md: HTTP":                          `{"chain": [{"type": "http", "address": "192.0.2.1", "?": 0}]}`,
+		"doc/overview.md: SSH":                           `{"chain": [{"type": "ssh", "destination": "a", "?": 0}]}`,
+		"doc/overview.md: Tor":                           `{"chain": [{"type": "tor", "?": 0}]}`,
+		"doc/overview.md: WireGuard":                     `{"chain": [{"type": "wireguard", "config": "a", "?": 0}]}`,
+		"doc/overview.md: PPP":                           `{"chain": [{"type": "ppp", "?": 0}]}`,
+		"doc/overview.md: Network":                       `{"network": {"?": 0}}`,
+		"doc/overview.md: Sandbox":                       `{"sandbox": {"?": 0}}`,
+		"doc/overview.md: Virtual Users":                 `{"sandbox": {"virtuser": {"name": "a", "?": 0}}}`,
+		"doc/overview.md: File System":                   `{"sandbox": {"paths": {"?": 0}}}`,
+		"doc/overview.md: Bridging":                      `{"network": {"bridge": {"?": 0}}}`,
+		"doc/overview.md: Connecting network interfaces": `{"network": {"bridge": {"eth_bridge": {"devices": ["a"], "?": 0}}}}`,
+		"doc/overview.md: Commands":                      `{"run": {"?": 0}}`,
 	}
-	for _, section := range readSections(t) {
+	// The text of the documentation mentions these properties in another place than the table of the section.
+	elsewhere := map[string][]string{
+		general:                    {"type"},
+		"doc/overview.md: Network": {"bridge", "chain"},
+		"doc/overview.md: Sandbox": {"files"},
+	}
+	sections := readSections(t)
+	for _, section := range sections {
+		if section.Name == general {
+			for name, document := range documents {
+				if strings.HasPrefix(document, `{"chain": `) && name != general {
+					elsewhere[name] = section.Properties // Every hop has them.
+				}
+			}
+		}
+	}
+	for _, section := range sections {
 		document, ok := documents[section.Name]
 		delete(documents, section.Name)
 		if ok != (len(section.Properties) > 0) {
@@ -188,22 +239,21 @@ func TestDocumentedProperties(t *testing.T) {
 			}
 			continue
 		}
-		profile, err := Parse([]byte(document))
-		var message string
-		switch {
-		case err != nil:
-			message = err.Error()
-		case len(profile.Warnings) == 1:
-			message = profile.Warnings[0]
-		}
-		_, list, ok := strings.Cut(strings.TrimSuffix(message, ")"), "(supported: ")
-		if !ok {
-			t.Errorf("%s: got (%+v, %v), want a list of the supported properties", section.Name, profile, err)
+		_, err := Parse([]byte(document))
+		_, list, ok := strings.Cut(fmt.Sprint(err), "unknown property (supported: ")
+		if list, ok = strings.CutSuffix(list, ")"); !ok {
+			t.Errorf("%s: got the error %v, want a list of the supported properties", section.Name, err)
 			continue
 		}
+		known := strings.Split(list, ", ")
 		for _, property := range section.Properties {
-			if !slices.Contains(strings.Split(list, ", "), property) {
+			if !slices.Contains(known, property) {
 				t.Errorf("%s: the property %q is unknown", section.Name, property)
+			}
+		}
+		for _, property := range known {
+			if !slices.Contains(section.Properties, property) && !slices.Contains(elsewhere[section.Name], property) {
+				t.Errorf("%s: the property %q is not documented", section.Name, property)
 			}
 		}
 	}
@@ -231,7 +281,7 @@ func TestOtherExamples(t *testing.T) {
 				}}
 			},
 		},
-		"pallium/hops/ppp.py": {
+		"PPP with a command": {
 			document: `{
 				"chain": [{"type": "ppp", "device": "eth0"}],
 				"run": {"command": "chromium --user-data-dir=\"$(mktemp -d)\""}

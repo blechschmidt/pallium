@@ -143,9 +143,7 @@ func (p *process) selectSession(name string, index int, oneShot bool, options se
 	case name == "-":
 		profile, err = p.readProfile()
 	case strings.HasPrefix(strings.TrimSpace(name), "{"):
-		if profile, err = config.Parse([]byte(name)); err == nil {
-			warn(profile)
-		}
+		profile, err = config.Parse([]byte(name))
 	case oneShot:
 		profile, err = p.loadProfile(name)
 	default:
@@ -186,7 +184,6 @@ func (p *process) readProfile() (*config.Profile, error) {
 	if err != nil {
 		return nil, err
 	}
-	warn(profile)
 	for _, file := range []*os.File{os.Stdout, os.Stderr} {
 		if terminal.IsTerminal(file) {
 			if err := unix.Dup3(int(file.Fd()), int(os.Stdin.Fd()), 0); err != nil {

@@ -5,12 +5,26 @@ Pallium profiles are defined by JSON objects in files with `.json` file extensio
 The name of a profile is its file name without its file extension.
 
 Profiles support the `run` operation, which launches a session. When a session is launched,
-the chain is built and applications can be run  inside that session.
+the chain is built and applications can be run inside that session.
 For chains with Tor hops this means that one session corresponds to one Tor circuit.
+
+A profile consists of the following properties. All of them are optional, so `{}` is a complete profile:
+
+| Name | Value |
+|---|---|
+| network | Object that describes the connection to the [network](#network), including the [chain](#chain-definition). |
+| sandbox | Object that restricts what the programs can access, see [Sandbox](#sandbox). |
+| run | Object with the command that `pallium run` executes, see [Commands](#commands). |
+| chain | The chain. This is a short form for profiles without the property `network`. |
+
+If a profile contains an unknown property or an invalid value, pallium reports all mistakes and does not start a session.
+Otherwise, a misspelled property could result in a session that protects you less than you expect.
 
 ## Chain definition
 
-The chain of hops is defined using the `chain` property. It is an array of objects, where each object has a `type`
+The chain of hops is defined using the `chain` property of the object [`network`](#network). The first hop uses the
+network of the host, and each of the others uses the hop before it. The traffic of the programs therefore enters the
+chain at the last hop. The property is an array of objects, where each object has a `type`
 property that specifies the type of hop as a string. Currently, the following types are supported:
 
 * OpenVPN
@@ -21,6 +35,7 @@ property that specifies the type of hop as a string. Currently, the following ty
 * WireGuard
 * PPP, for another connection to your internet provider with PPPoE
 * [Script](#script), for a VPN that pallium does not support itself, such as OpenConnect
+* [Dummy](#access-to-the-host), which does nothing except for setting a DNS server
 
 ### General properties for hops
 
@@ -616,11 +631,13 @@ to route the traffic of your entire system or single virtual machines through pa
 To enable a bridge, add a `bridge` property to the `network` object of a profile. The following name/value pairs are
 supported:
 
-| Name   | Value                                                                                                                                                                                                                                                                |
-|--------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| name   | The name of the bridge, which is exposed in the default network namespace.                                                                                                                                                                                           |
-| dhcp   | If set to `true`, machines that are connected to the bridge learn their addresses, their gateway and their DNS servers automatically, over DHCP and IPv6 router advertisements. This should be enabled if you wish to route virtual machine traffic through pallium. |
-| routes | A string array of CIDR notations. If the array is not empty, the specified networks are added as routes via the bridge to the default network namespace.                                                                                                             |
+| Name | Value |
+|---|---|
+| name | The name of the bridge, which is exposed in the default network namespace. By default, pallium chooses a name, such as `pallium0`. |
+| dhcp | If set to `true`, machines that are connected to the bridge learn their addresses, their gateway and their DNS servers automatically, over DHCP and IPv6 router advertisements. This should be enabled if you wish to route virtual machine traffic through pallium. |
+| routes | A string array of CIDR notations. If the array is not empty, the specified networks are added as routes via the bridge to the default network namespace. |
+| reserved_bypass | If set to `false`, `routes` also applies to private and reserved addresses, such as `192.168.0.0/16`. By default, they do not use the bridge, so your local network can still be reached. |
+| eth_bridge | Connects network interfaces of the host with the bridge, see [Connecting network interfaces](#connecting-network-interfaces). |
 
 To route traffic from the default network namespace through the bridge, pallium makes use of a trick. As the IP
 addresses of entry nodes are not tracked by pallium (because that would require tracking Tor circuits, parsing VPN
@@ -631,3 +648,127 @@ second routing table is added to the default network namespace in case traffic i
 bridge. Traffic that originates in the default network namespace is then marked to use the secondary routing table,
 while traffic that is only forwarded through the default network namespace, which includes the traffic to the entry node
 that originates in another namespace, continues to use the default table.
+
+For example, this profile routes all traffic of the computer through Tor:
+
+```json
+{
+  "network": {
+    "chain": [{"type": "tor"}],
+    "bridge": {"routes": ["0.0.0.0/0", "::/0"]}
+  }
+}
+```
+
+Your computer can still be reached from outside while the session is running, for example over SSH, because answers to
+such connections do not use the bridge. Note the following:
+
+* The host keeps its DNS servers. If one of them is in the local network, the queries do not use the bridge, so its owner
+  still sees which names your computer looks up.
+* Programs lose the connections to the networks in `routes` that they have opened before the session. Otherwise, these
+  connections would bypass the chain.
+* When the session ends, the traffic takes its usual way again. There is no kill switch for the bridge.
+* When systemd-networkd starts, it removes the rules of other programs, unless its configuration file
+  `/etc/systemd/networkd.conf` contains `ManageForeignRoutingPolicyRules=no`. After that, the traffic bypasses the
+  bridge.
+* The kernel must provide the module `nft_fib_inet`, as those of the common distributions do.
+
+### Connecting network interfaces
+
+A virtual machine can be connected with the bridge directly if its software supports this, see
+[the example](examples.md#running-a-virtual-machine-behind-tor). The object `eth_bridge` connects network interfaces that
+already exist, such as the TAP device of a virtual machine, or a second network card to which other computers are
+connected:
+
+| Name | Value |
+|---|---|
+| **devices** | Array with the names of the network interfaces. They must not belong to another bridge. |
+| name | The name of the additional Ethernet bridge that contains all of them. By default, pallium chooses a name, such as `pallium-br0`. |
+
+```json
+{
+  "network": {
+    "chain": [{"type": "tor"}],
+    "bridge": {
+      "dhcp": true,
+      "eth_bridge": {"devices": ["tap0"]}
+    }
+  }
+}
+```
+
+If one of the network interfaces has IP addresses, the host cannot use them during the session. The end of the session
+restores the previous state.
+
+## Commands
+
+The object `run` contains the command that `pallium run` executes as soon as the session is ready. The session ends
+together with this command.
+
+| Name | Value |
+|---|---|
+| command | The command. A string is a command line for the shell `/bin/sh`, which can contain variables and several commands. An array contains a program and its arguments, such as `["firefox", "--private-window"]`, and does not use a shell. (Default: the shell in the environment variable `SHELL`) |
+| quiet | If set to `true`, sessions of this profile start without messages about the connection, as with the option [`--quiet`](/README.md#run) of the command line. |
+
+`pallium shell` and `pallium exec` start other programs in a session, and do not use the command in the profile.
+
+## Settings for all users
+
+The file `/etc/pallium/global.json` contains settings for all users of the computer. It is optional. Its only property
+is the object `paths`, which determines which programs pallium uses:
+
+```json
+{
+  "paths": {
+    "openvpn": "/opt/openvpn/sbin/openvpn",
+    "tun2socks": "tun2socks-linux-amd64"
+  }
+}
+```
+
+The name of each property is that of a program: `openvpn`, `pppd`, `runsc`, `slirp4netns`, `slirpnetstack`, `ssh`,
+`tor`, `tun2socks` or `xpra`. Its value is an absolute path, or the name of another program in one of the directories
+in the environment variable `PATH`. A path in a profile, such as `openvpn_path`, takes precedence. If the object contains
+`tun2socks`, all hops of the types SOCKS, HTTP, SSH and Tor use this program instead of the client in pallium.
+
+The file must belong to root, and nobody else may be able to write to it. Otherwise, pallium reports an error.
+`pallium debug` shows which programs pallium finds.
+
+## Limitations
+
+This is a summary of what pallium does not support, or only under certain conditions.
+
+**Network**
+
+* The hops [HTTP](#http), [SSH](#ssh) and [Tor](#tor), and version 4 of [SOCKS](#socks), do not support UDP. Programs
+  can look up names nevertheless, but not use HTTP/3 or most video calls, for example. No proxy, which includes SSH and
+  Tor, supports `ping`.
+* [PPP](#ppp) and version 4 of SOCKS do not support IPv6.
+* A [bridge](#bridging) and PPP require root privileges. PPP must be the first hop.
+* [Without root privileges](#network-without-root-privileges), the data rate is lower, `ping` requires a setting of the
+  kernel, and there are no other protocols than TCP and UDP.
+* [Port forwarding](#port-forwarding) only supports IPv4. It makes ports of the session available on the host, but not
+  the other way round.
+* pallium only routes traffic. Programs that ask a service of the host over [D-Bus](#dns-servers) to do something, such as
+  `resolvectl`, can cause traffic outside of the chain.
+
+**Sandbox**
+
+* Without [gVisor](#gvisor), a sandbox does not protect the system from programs that exploit vulnerabilities of the Linux
+  kernel. gVisor is only available for the architectures x64 and 64-bit ARM, and not all programs work on it.
+* A sandbox does not limit how much memory, processor time and disk space the programs use.
+* Without the property [`paths`](#file-system) and without a [virtual user](#virtual-users), programs can access all of
+  your files. Then they also see the network interfaces of the host in `/sys`.
+* In some cases, programs can [rename or delete excluded files](#excluded-files-in-available-directories) in available
+  directories.
+* `"unpriv_user_ns": false` only works on the architectures amd64, 386, arm64 and arm.
+* Selecting [another user of the system](#real-users) requires root privileges.
+* [`gui` and `audio`](/README.md#gui-commands-and-audio) make a sandbox permeable to a certain extent.
+
+**System**
+
+* pallium needs Linux 5.11 or later, or 5.2 with root privileges. gVisor needs 5.3.
+* User namespaces must be available, unless you only use pallium as root. On Ubuntu, this requires
+  [an AppArmor profile](/README.md#ubuntu).
+* If a file system is mounted below `/etc`, as Docker does with `/etc/hosts` in its containers, programs in a session do
+  not see it. Without root privileges, a session does not even start then.

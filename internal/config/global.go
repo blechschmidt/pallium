@@ -22,8 +22,6 @@ const globalMode fs.FileMode = 0o644
 type Global struct {
 	// Programs maps the names of external programs, such as tor, to the paths or names that are used instead.
 	Programs map[string]string
-	// Warnings describes parts of the file that have no effect.
-	Warnings []string
 }
 
 // LoadGlobal reads the global configuration. If the file does not exist, the result is empty.
@@ -39,11 +37,10 @@ func loadGlobal(path string, owner uint32) (Global, error) {
 	if err != nil {
 		return Global{}, fmt.Errorf("cannot read the global configuration: %w", err)
 	}
-	global, warnings, err := jsonconf.Decode(document, readGlobal)
+	global, err := jsonconf.Decode(document, readGlobal)
 	if err != nil {
 		return Global{}, fmt.Errorf("invalid global configuration %s: %w", path, err)
 	}
-	global.Warnings = warnings
 	return global, nil
 }
 

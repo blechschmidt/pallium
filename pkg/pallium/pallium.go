@@ -147,6 +147,3 @@ func (p *Profile) Path() string { return p.profile.Path() }
 
 // Config returns the configuration, in which all optional fields have their defaults. It must not be modified.
 func (p *Profile) Config() Config { return p.profile.Config }
-
-// Warnings describes parts of the profile that have no effect, such as misspelled properties.
-func (p *Profile) Warnings() []string { return p.profile.Warnings }

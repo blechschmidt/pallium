@@ -199,9 +199,6 @@ func (p *process) describeSystem([]string) error {
 	add("runtime directory", runtimeDir, err)
 	global, err := config.LoadGlobal()
 	add("global configuration", fmt.Sprintf("replaces %d programs", len(global.Programs)), err)
-	for _, warning := range global.Warnings {
-		add("global configuration", "warning: "+warning, nil)
-	}
 	add("IP versions", strings.Trim(fmt.Sprint(network.Versions()), "[]"), nil)
 	for _, name := range namespaceSettings {
 		value, err := os.ReadFile(filepath.Join("/proc/sys", name))
@@ -259,10 +256,8 @@ func (p *process) checkProfiles([]string) error {
 	rows := [][]string{{"PROFILE", "SESSIONS", "MISTAKES"}}
 	for _, profile := range profiles {
 		mistakes := "none"
-		if loaded, err := config.Load(profile.Path); err != nil {
+		if _, err := config.Load(profile.Path); err != nil {
 			mistakes = strings.ReplaceAll(err.Error(), "\n", " ")
-		} else if len(loaded.Warnings) > 0 {
-			mistakes = strings.Join(loaded.Warnings, ", ")
 		}
 		rows = append(rows, []string{profile.Name, joinNumbers(profile.Sessions), mistakes})
 	}

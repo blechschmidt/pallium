@@ -16,8 +16,7 @@ type Value struct {
 	// At is the location of the value in the document.
 	At Location
 
-	node     node
-	warnings *[]string
+	node node
 }
 
 // Kind returns the type of the value.
@@ -125,7 +124,7 @@ func (v Value) Elements() ([]Value, error) {
 	}
 	elements := make([]Value, len(v.node.children))
 	for i, child := range v.node.children {
-		elements[i] = Value{At: v.At.Element(i), node: child, warnings: v.warnings}
+		elements[i] = Value{At: v.At.Element(i), node: child}
 	}
 	return elements, nil
 }
@@ -144,7 +143,7 @@ func (v Value) Members() ([]Member, error) {
 	members := make([]Member, len(v.node.children))
 	for i, child := range v.node.children {
 		name := v.node.names[i]
-		members[i] = Member{Name: name, Value: Value{At: v.At.Property(name), node: child, warnings: v.warnings}}
+		members[i] = Member{Name: name, Value: Value{At: v.At.Property(name), node: child}}
 	}
 	return members, nil
 }
@@ -155,27 +154,15 @@ func (v Value) Get(name string) (Value, bool) {
 	if i < 0 {
 		return Value{}, false
 	}
-	return Value{At: v.At.Property(name), node: v.node.children[i], warnings: v.warnings}, true
+	return Value{At: v.At.Property(name), node: v.node.children[i]}, true
 }
 
 // Properties contains the names of the properties that an object can have. The functions read their values.
 type Properties map[string]func(Value) error
 
-// Object reads the properties of an object. Unknown properties cause a warning.
+// Object reads the properties of an object. Unknown properties are errors: if pallium ignored a misspelled one, such as
+// "sandbx", a session would be less isolated than its user expects.
 func (v Value) Object(properties Properties) error {
-	return v.object(properties, func(err error) error {
-		*v.warnings = append(*v.warnings, err.Error())
-		return nil
-	})
-}
-
-// StrictObject reads the properties of an object. Unknown properties are errors. It is meant for objects in which
-// ignoring a property would weaken the isolation.
-func (v Value) StrictObject(properties Properties) error {
-	return v.object(properties, func(err error) error { return err })
-}
-
-func (v Value) object(properties Properties, handleUnknown func(error) error) error {
 	members, err := v.Members()
 	if err != nil {
 		return err
@@ -187,7 +174,7 @@ func (v Value) object(properties Properties, handleUnknown func(error) error) er
 			continue
 		}
 		supported := strings.Join(slices.Sorted(maps.Keys(properties)), ", ")
-		errs[i] = handleUnknown(member.Value.At.Errorf("unknown property (supported: %s)", supported))
+		errs[i] = member.Value.At.Errorf("unknown property (supported: %s)", supported)
 	}
 	return errors.Join(errs...)
 }

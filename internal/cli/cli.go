@@ -172,26 +172,11 @@ func sessionOption(target *int) option {
 	return number("s", "session", "INDEX", "The session index starting at 0.", target)
 }
 
-// loadProfile reads the profile with the given name or path and tells the user about parts of it that have no effect.
+// loadProfile reads the profile with the given name or path.
 func (p *process) loadProfile(nameOrPath string) (*config.Profile, error) {
 	path, err := p.dirs.ProfilePath(nameOrPath)
 	if err != nil {
 		return nil, err
 	}
-	profile, err := config.Load(path)
-	if err != nil {
-		return nil, err
-	}
-	warn(profile)
-	return profile, nil
-}
-
-func warn(profile *config.Profile) {
-	prefix := ""
-	if path := profile.Path(); path != "" {
-		prefix = path + ": "
-	}
-	for _, warning := range profile.Warnings {
-		slog.Warn(prefix + warning)
-	}
+	return config.Load(path)
 }

@@ -1,8 +1,8 @@
 // Package jsonconf reads configuration files in JSON format.
 //
 // Unlike encoding/json, it is made for files that people write by hand: it reports all mistakes at once, together with
-// their location, and warns about properties that have no effect. It never converts values silently. A value either has
-// the expected type, or the file is rejected.
+// their location. It never ignores or converts anything silently. If a property is unknown, or if a value does not have
+// the expected type, the file is rejected.
 package jsonconf
 
 import (
@@ -14,14 +14,14 @@ import (
 	"unicode/utf8"
 )
 
-// Decode reads a JSON document with the given function. The warnings describe properties that have no effect.
-func Decode[T any](document []byte, read func(Value) (T, error)) (result T, warnings []string, err error) {
+// Decode reads a JSON document with the given function.
+func Decode[T any](document []byte, read func(Value) (T, error)) (T, error) {
 	var root node
 	if err := json.Unmarshal(document, &root); err != nil {
-		return result, nil, syntaxError(document, err)
+		var none T
+		return none, syntaxError(document, err)
 	}
-	result, err = read(Value{node: root, warnings: &warnings})
-	return result, warnings, err
+	return read(Value{node: root})
 }
 
 // syntaxError adds the line and the column to an error of the JSON parser.

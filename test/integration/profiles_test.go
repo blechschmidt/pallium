@@ -228,6 +228,7 @@ func TestMistakes(t *testing.T) {
 		// the network
 		`{"chain": [], "network": {}}`:          `chain: cannot be combined with the property "network"; use network.chain instead`,
 		`{"bridge": {}}`:                        `bridge: this property must be inside the object "network", as network.bridge`,
+		`{"sandbx": {"gvisor": true}}`:          "sandbx: unknown property (supported: chain, network, run, sandbox)",
 		`{"network": 1}`:                        "network: must be an object, not a number",
 		`{"network": {"chain": 1}}`:             "network.chain: must be an array, not a number",
 		`{"network": {"kill_switch": "false"}}`: "network.kill_switch: must be true or false, not a string",
@@ -239,7 +240,8 @@ func TestMistakes(t *testing.T) {
 		`{"chain": [{"type": "slirp"}]}`:  `chain[0].type: unknown hop type "slirp" (supported: ` + hopTypes + ")",
 		`{"chain": [{"type": "openconnect"}]}`: `chain[0].type: "openconnect" is not a hop type; use the type "script" with ` +
 			"extra/scripts/openconnect from the source code of pallium",
-		`{"chain": [{"type": "dummy"}, {"type": "socks"}]}`: `chain[1]: the property "address" is required`,
+		`{"chain": [{"type": "dummy"}, {"type": "socks"}]}`:      `chain[1]: the property "address" is required`,
+		`{"chain": [{"type": "dummy", "providing_routes": []}]}`: "chain[0].providing_routes: unknown property (supported: dns, quiet, type)",
 		`{"chain": [{"type": "socks", "address": "host"}]}`: `chain[0].address: the server must have the format <ip>[:<port>]: "host" ` +
 			"is not an IP address",
 		`{"chain": [{"type": "socks", "address": "192.0.2.1", "version": 6}]}`: "chain[0].version: must be 4 or 5",
@@ -265,23 +267,6 @@ func TestMistakes(t *testing.T) {
 	// The virtual user of one of the profiles does not exist.
 	expectMissing(t, filepath.Join(palliumDirs(t).VirtualUsers(), "mistake"))
 	check.nothingRemains()
-
-	// Unknown properties have no effect, but the user should know that.
-	for profile, want := range map[string]string{
-		`{"chian": []}`: "chian: unknown property (supported: chain, network, run, sandbox)",
-		`{"chain": [{"type": "dummy", "providing_routes": []}]}`: "chain[0].providing_routes: unknown property (supported: dns, quiet, type)",
-	} {
-		writeFile(t, path, profile)
-		got := runCommand(t, exec.Command("pallium", "--loglevel", "WARNING", "exec", "--one-shot", "mistake", "echo", "started"), "")
-		warned := false
-		for line := range strings.Lines(got.stderr) {
-			warned = warned || strings.Contains(line, " WARNING ") && strings.HasSuffix(line, want+"\n")
-		}
-		if got.status != 0 || got.stdout != "started\n" || !warned {
-			t.Errorf("%s: got %+v, want a warning that says %q", profile, got, want)
-		}
-		pallium(t, "exec", "--one-shot", "mistake", "echo", "started").expect(t, 0, "started\n", "")
-	}
 }
 
 // TestOptions covers all notations of options.

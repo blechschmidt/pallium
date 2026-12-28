@@ -26,9 +26,7 @@ func TestGlobalConfig(t *testing.T) {
 		{name: "no programs", content: `{}`, mode: 0o600, owner: uid, want: Global{Programs: map[string]string{}}},
 		{
 			name: "unknown property", content: `{"path": {}}`, mode: 0o400, owner: uid,
-			want: Global{
-				Programs: map[string]string{}, Warnings: []string{"path: unknown property (supported: paths)"},
-			},
+			wantErr: "invalid global configuration PATH: path: unknown property (supported: paths)",
 		},
 		{
 			name: "other owner", content: `{}`, mode: 0o644, owner: uid + 1,

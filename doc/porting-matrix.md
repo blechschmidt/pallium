@@ -269,7 +269,7 @@ program for WebAssembly (`GOOS=wasip1`) showed the error on the computer of the 
 | CFG-04 | `chain` at the top level, an alias of `network.chain` | `doc/overview.md:13`, `pallium/config.py:223` | `pallium/config.py` | `internal/config` | `TestParseNetwork/top_level_chain`, `integration.TestProfiles/chain` | pass |
 | CFG-05 | `chain` and `network` together are an error | `pallium/config.py:233` | `pallium/config.py` | `internal/config` | `TestParseNetwork/chain_and_network`, `integration.TestMistakes` | pass |
 | CFG-06 | `bridge` at the top level ([F02](#findings)) | `doc/overview.md:131` | `pallium/config.py` | `internal/config` | `TestParseNetwork/top_level_bridge`, `integration.TestMistakes` | pass |
-| CFG-07 | Unknown properties ([F03](#findings), [F57](#findings)) | `pallium/config.py:86` | `pallium/config.py` | `internal/config`, `internal/cli` | `TestParseProfile/unknown_property`, `TestCommandLine/profile_warnings`, `integration.TestMistakes` | pass |
+| CFG-07 | Unknown properties ([F03](#findings), [F57](#findings)) | `pallium/config.py:86` | `pallium/config.py` | `internal/config`, `internal/cli` | `TestParseProfile/unknown_property`, `TestCommandLine/user_error`, `integration.TestMistakes` | pass |
 | CFG-08 | A value of the wrong type is an error ([F04](#findings)) | `pallium/config.py:57`, `pallium/sandbox.py:570` | `pallium/config.py`, `pallium/sandbox.py`, `pallium/hops/hop.py` | `internal/config` | `TestParseProfile/wrong_type`, `integration.TestMistakes` | pass |
 | CFG-09 | A profile can be parsed without starting programs or writing files ([F08](#findings)) | `pallium/config.py:73` | `pallium/config.py`, `pallium/sandbox.py`, `pallium/xpra.py` | `internal/config` | `TestParseProfile/no_side_effects`, `integration.TestMistakes` | pass |
 
@@ -757,7 +757,7 @@ Python tests that need namespaces have not been run.
 |---|---|---|---|
 | F01 | `sandbox.files`, the spelling used in `doc/examples.md` and `doc/overview.md`, is silently ignored. Only `sandbox.paths` works, so the documented `john` profile runs without its bind mount. | run | Accept both spellings and correct the documentation. |
 | F02 | A `bridge` property at the top level of a profile, as `doc/overview.md` suggests, is silently ignored. Only `network.bridge` works. | run | Report an error that names `network.bridge`, and correct the documentation. |
-| F03 | Unknown properties are silently ignored, except inside `bridge`, where they cause a traceback. | run | Warn about unknown properties. |
+| F03 | Unknown properties are silently ignored, except inside `bridge`, where they cause a traceback. | run | Report an error. Otherwise, a misspelled property would result in less protection than the user expects. |
 | F04 | A value of the wrong type is rejected in `network`, `run` and `paths`, but accepted in `bridge` and in most properties of hops and of `sandbox`. For example, `"unpriv_user_ns": "false"` still allows user namespaces, and `"gvisor": {}` runs without gVisor. | run | Check the type of every property. |
 | F05 | An unknown hop type ends in `TypeError: exceptions must derive from BaseException`, a missing one in `KeyError`. | run | Report the wrong type and list the supported ones. |
 | F06 | `tun2socks` and `socksapp`, two internal base classes, are accepted as hop types. | run | Do not register them. |

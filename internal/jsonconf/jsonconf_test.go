@@ -31,7 +31,7 @@ func TestDecodeSyntaxErrors(t *testing.T) {
 		"invalid UTF-8": {"{\"a\": \"\xff\"}", "invalid JSON in line 1, column 8: invalid UTF-8"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, _, err := Decode([]byte(test.document), func(Value) (int, error) {
+			_, err := Decode([]byte(test.document), func(Value) (int, error) {
 				t.Error("the reader was called")
 				return 0, nil
 			})
@@ -147,10 +147,7 @@ func TestValue(t *testing.T) {
 		{"Nullable(List)", `[]`, []int{}, ""},
 	} {
 		t.Run(test.reader+" "+test.document, func(t *testing.T) {
-			got, warnings, err := Decode([]byte(test.document), readers[test.reader])
-			if len(warnings) > 0 {
-				t.Errorf("unexpected warnings: %q", warnings)
-			}
+			got, err := Decode([]byte(test.document), readers[test.reader])
 			switch {
 			case test.wantErr != "":
 				if err == nil || err.Error() != test.wantErr {
@@ -170,7 +167,7 @@ func TestSecondsLimit(t *testing.T) {
 	limit := float64(math.MaxInt64) / float64(time.Second)
 	for _, seconds := range []float64{limit, math.Nextafter(limit, 0), math.Nextafter(limit, math.Inf(1))} {
 		document := strconv.FormatFloat(seconds, 'g', -1, 64)
-		duration, _, err := Decode([]byte(document), Value.Seconds)
+		duration, err := Decode([]byte(document), Value.Seconds)
 		if err == nil && duration <= 0 {
 			t.Errorf("%s seconds became %d ns", document, duration)
 		}
@@ -183,62 +180,50 @@ func TestObject(t *testing.T) {
 		Count int
 		Inner []string
 	}
-	read := func(object func(Value, Properties) error) func(Value) (result, error) {
-		return func(v Value) (result, error) {
-			var r result
-			err := object(v, Properties{
-				"name":  Set(&r.Name, Value.Text),
-				"count": Set(&r.Count, Value.Int),
-				"inner": func(v Value) error {
-					return object(v, Properties{"list": Set(&r.Inner, List(Value.Text))})
-				},
-			})
-			return r, err
-		}
+	read := func(v Value) (result, error) {
+		var r result
+		err := v.Object(Properties{
+			"name":  Set(&r.Name, Value.Text),
+			"count": Set(&r.Count, Value.Int),
+			"inner": func(v Value) error {
+				return v.Object(Properties{"list": Set(&r.Inner, List(Value.Text))})
+			},
+		})
+		return r, err
 	}
 	for name, test := range map[string]struct {
-		object   func(Value, Properties) error
 		document string
 		want     result
-		warnings []string
 		err      string
 	}{
-		"all": {
-			Value.Object, `{"inner": {"list": ["a", "b"]}, "count": 3, "name": "x"}`,
-			result{"x", 3, []string{"a", "b"}}, nil, "",
-		},
-		"empty": {Value.Object, `{}`, result{}, nil, ""},
+		"all":   {`{"inner": {"list": ["a", "b"]}, "count": 3, "name": "x"}`, result{"x", 3, []string{"a", "b"}}, ""},
+		"empty": {`{}`, result{}, ""},
 		"unknown": {
-			Value.Object, `{"nmae": 1, "count": 3, "inner": {"lisst": null}}`, result{Count: 3},
-			[]string{"nmae: unknown property (supported: count, inner, name)", "inner.lisst: unknown property (supported: list)"}, "",
-		},
-		"unknown in strict object": {
-			Value.StrictObject, `{"nmae": 1, "count": 3}`, result{Count: 3}, nil,
-			"nmae: unknown property (supported: count, inner, name)",
+			`{"nmae": 1, "count": 3, "inner": {"lisst": null}}`, result{Count: 3},
+			"nmae: unknown property (supported: count, inner, name)\ninner.lisst: unknown property (supported: list)",
 		},
 		"all errors in the order of the document": {
-			Value.Object, `{"name": 1, "inner": {"list": ["a", {}, 1]}, "count": "3"}`, result{}, nil,
+			`{"name": 1, "inner": {"list": ["a", {}, 1]}, "count": "3"}`, result{},
 			"name: must be a string, not a number\ninner.list[1]: must be a string, not an object\n" +
 				"inner.list[2]: must be a string, not a number\ncount: must be an integer, not a string",
 		},
-		"no object": {Value.Object, `[]`, result{}, nil, "must be an object, not an array"},
+		"no object": {`[]`, result{}, "must be an object, not an array"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, warnings, err := Decode([]byte(test.document), read(test.object))
+			got, err := Decode([]byte(test.document), read)
 			message := ""
 			if err != nil {
 				message = err.Error()
 			}
-			if !reflect.DeepEqual(got, test.want) || !reflect.DeepEqual(warnings, test.warnings) || message != test.err {
-				t.Errorf("got (%+v, %q, %q), want (%+v, %q, %q)",
-					got, warnings, message, test.want, test.warnings, test.err)
+			if !reflect.DeepEqual(got, test.want) || message != test.err {
+				t.Errorf("got (%+v, %q), want (%+v, %q)", got, message, test.want, test.err)
 			}
 		})
 	}
 }
 
 func TestGet(t *testing.T) {
-	_, _, err := Decode([]byte(`{"a": {"b": "c"}, "d": null, "e": [1]}`), func(v Value) (int, error) {
+	_, err := Decode([]byte(`{"a": {"b": "c"}, "d": null, "e": [1]}`), func(v Value) (int, error) {
 		a, ok := v.Get("a")
 		if !ok || a.At != "a" {
 			t.Errorf("a: got %q, %v", a.At, ok)
@@ -267,7 +252,7 @@ func TestGet(t *testing.T) {
 // TestDepth makes sure that a malicious document cannot exhaust the stack.
 func TestDepth(t *testing.T) {
 	document := strings.Repeat("[", 1_000_000)
-	if _, _, err := Decode([]byte(document), Value.Elements); err == nil {
+	if _, err := Decode([]byte(document), Value.Elements); err == nil {
 		t.Error("no error for a deeply nested document")
 	}
 }

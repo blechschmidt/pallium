@@ -122,7 +122,7 @@ func TestCommandLine(t *testing.T) {
 			"\npallium stop: error: argument -s/--session: invalid number: 'x'\n")
 	})
 	t.Run("loglevel", func(t *testing.T) {
-		writeProfile(t, profiles, "misspelled", `{"rum": {}, "sandbox": {"gvisor": true}}`)
+		writeProfile(t, profiles, "camera", `{"sandbox": {"gvisor": true, "paths": {"whitelist": ["/dev/video0"]}}}`)
 		captureLog := func(args ...string) string {
 			t.Helper()
 			original := os.Stderr
@@ -141,12 +141,12 @@ func TestCommandLine(t *testing.T) {
 			return string(content)
 		}
 		for _, args := range [][]string{nil, {"--loglevel", "DEBUG"}, {"--loglevel=INFO"}, {"--log", "WARNING"}} {
-			if log := captureLog(append(args, "run", "misspelled")...); !strings.Contains(log, " WARNING ") || !strings.Contains(log, "rum: unknown property") {
+			if log := captureLog(append(args, "run", "camera")...); !strings.Contains(log, " WARNING ") || !strings.Contains(log, "/dev/video0") {
 				t.Errorf("%v: got the log %q, want a warning", args, log)
 			}
 		}
 		for _, level := range []string{"ERROR", "CRITICAL"} {
-			if log := captureLog("--loglevel", level, "run", "misspelled"); log != "" {
+			if log := captureLog("--loglevel", level, "run", "camera"); log != "" {
 				t.Errorf("%s: got the log %q", level, log)
 			}
 		}
@@ -158,28 +158,11 @@ func TestCommandLine(t *testing.T) {
 			t.Errorf("got %+v", r)
 		}
 	})
-	t.Run("profile warnings", func(t *testing.T) {
-		path := writeProfile(t, profiles, "warnings", `{"network": {"chian": []}, "sandbox": {"gvisor": true}}`)
-		original := os.Stderr
-		defer func() { os.Stderr = original }()
-		var err error
-		if os.Stderr, err = os.Create(filepath.Join(t.TempDir(), "log")); err != nil {
-			t.Fatal(err)
-		}
-		defer os.Stderr.Close()
-		pallium("exec", "--one-shot", "warnings", "true")
-		log, err := os.ReadFile(os.Stderr.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(log), "WARNING") || !strings.Contains(string(log), path+": ") || !strings.Contains(string(log), "chian") {
-			t.Errorf("got the log %q, want a warning with the path and the name of the property", log)
-		}
-	})
 	t.Run("user error", func(t *testing.T) {
 		missing := filepath.Join(profiles, "missing.json")
 		invalid := writeProfile(t, profiles, "invalid", `{"network": {"chain": {}}}`)
 		malformed := writeProfile(t, profiles, "malformed", "{")
+		misspelled := writeProfile(t, profiles, "misspelled", `{"sandbx": {"gvisor": true}}`)
 		writeProfile(t, profiles, "stopped", "{}")
 		for _, test := range []struct {
 			args []string
@@ -189,6 +172,7 @@ func TestCommandLine(t *testing.T) {
 			{args: []string{"run", missing}, err: "cannot read the profile: open " + missing + ": no such file or directory"},
 			{args: []string{"run", "invalid"}, err: "invalid profile " + invalid + ": network.chain: .*"},
 			{args: []string{"exec", "--one-shot", "malformed", "true"}, err: "invalid profile " + malformed + ": .*"},
+			{args: []string{"run", "misspelled"}, err: "invalid profile " + misspelled + ": sandbx: unknown property .*"},
 			{args: []string{"exec", `{"run": 1}`, "true"}, err: "invalid profile: run: .*"},
 			{args: []string{"shell", "{"}, err: "invalid profile: .*"},
 			{args: []string{"run", ""}, err: "the name of the profile is empty"},

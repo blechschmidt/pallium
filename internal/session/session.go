@@ -82,9 +82,6 @@ func Start(ctx context.Context, dirs config.Dirs, profile *config.Profile, optio
 	if err != nil {
 		return nil, err
 	}
-	for _, warning := range global.Warnings {
-		slog.Warn(warning)
-	}
 	p, err := newPlan(profile.Config)
 	if err != nil {
 		return nil, err

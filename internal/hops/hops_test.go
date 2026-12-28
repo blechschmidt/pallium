@@ -18,17 +18,13 @@ type hopTest struct {
 	document string
 	want     Hop
 	wantErr  string
-	warnings []string
 }
 
 func runHopTests(t *testing.T, tests map[string]hopTest) {
 	t.Helper()
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, warnings, err := jsonconf.Decode([]byte(test.document), Read)
-			if !reflect.DeepEqual(warnings, test.warnings) {
-				t.Errorf("got the warnings %q, want %q", warnings, test.warnings)
-			}
+			got, err := jsonconf.Decode([]byte(test.document), Read)
 			if test.wantErr != "" {
 				if err == nil || err.Error() != test.wantErr {
 					t.Errorf("got the error %q, want %q", err, test.wantErr)
@@ -114,10 +110,9 @@ func TestParseHop(t *testing.T) {
 			"text":    {document: `{"type": "dummy", "quiet": "no"}`, wantErr: "quiet: must be true or false, not a string"},
 		},
 		"providing_routes": {
-			"ignored": {
+			"unknown": {
 				document: `{"type": "dummy", "providing_routes": ["0.0.0.0/0"]}`,
-				want:     dummy(Options{}),
-				warnings: []string{"providing_routes: unknown property (supported: dns, quiet, type)"},
+				wantErr:  "providing_routes: unknown property (supported: dns, quiet, type)",
 			},
 		},
 		"dns": {
@@ -271,10 +266,7 @@ func TestParseHop(t *testing.T) {
 			},
 			"version": {
 				document: `{"type": "http", "address": "192.0.2.1:8080", "version": 5}`,
-				want:     http("192.0.2.1:8080"),
-				warnings: []string{
-					"version: unknown property (supported: address, dns, password, quiet, tun2socks_path, type, username)",
-				},
+				wantErr:  "version: unknown property (supported: address, dns, password, quiet, tun2socks_path, type, username)",
 			},
 		},
 		"openvpn": {
@@ -489,7 +481,7 @@ func TestCompleteCopies(t *testing.T) {
 func TestDNSServerString(t *testing.T) {
 	for _, text := range []string{"192.0.2.53", "2001:db8::53", "tcp://192.0.2.53", "tcp://192.0.2.53:5353",
 		"tcp://2001:db8::53", "tcp://[2001:db8::53]:5353"} {
-		hop, _, err := jsonconf.Decode([]byte(`{"type": "dummy", "dns": ["`+text+`"]}`), Read)
+		hop, err := jsonconf.Decode([]byte(`{"type": "dummy", "dns": ["`+text+`"]}`), Read)
 		if err != nil {
 			t.Error(err)
 			continue
