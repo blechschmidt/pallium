@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 
 	"github.com/blechschmidt/pallium/internal/netns"
@@ -276,7 +275,7 @@ func (h host) countArrivals(t *testing.T, tcp, udp uint16) func() string {
 // frame is for all computers, the other one does not answer, but its connection tracking remembers the packet.
 func (h host) forge(t *testing.T, device string, from, to netip.AddrPort) {
 	t.Helper()
-	source, destination := tcpip.AddrFromSlice(from.Addr().AsSlice()), tcpip.AddrFromSlice(to.Addr().AsSlice())
+	source, destination := from.Addr(), to.Addr()
 	segment := header.TCP(make([]byte, header.TCPMinimumSize))
 	segment.Encode(&header.TCPFields{
 		SrcPort: from.Port(), DstPort: to.Port(), SeqNum: 1, DataOffset: header.TCPMinimumSize, Flags: header.TCPFlagSyn, WindowSize: 1000,
