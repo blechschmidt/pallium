@@ -195,12 +195,13 @@ func below(directory Location, path string) Location {
 	if path == "" {
 		return directory
 	}
-	return Location{Root: directory.Root, Path: strings.TrimRight(directory.Path, "/") + path}
+	directory.Path = strings.TrimRight(directory.Path, "/") + path
+	return directory
 }
 
 // copyEntry copies an entry of a directory. The ancestors are the directories on the way to it.
 func (t *tree) copyEntry(directory *os.File, name, path string, ancestors []fs.FileInfo, target *os.Root, newName string) error {
-	file, err := openAt(directory, name, unix.O_RDONLY)
+	file, err := find(t.source, func() (*os.File, error) { return openAt(directory, name, unix.O_RDONLY) })
 	switch {
 	case err == unix.ELOOP && t.followLinks:
 		// The directory is not enough to resolve the link, because it can lead to any other directory of the source.
@@ -236,11 +237,11 @@ func (t *tree) copyEntry(directory *os.File, name, path string, ancestors []fs.F
 
 func (t *tree) copyLink(directory *os.File, name, path string, target *os.Root, newName string) error {
 	buffer := make([]byte, unix.PathMax)
-	length, err := unix.Readlinkat(int(directory.Fd()), name, buffer)
+	length, err := find(t.source, func() (int, error) { return unix.Readlinkat(int(directory.Fd()), name, buffer) })
 	if err != nil {
 		return pathError("read", t.from(path), err)
 	}
-	if err := target.Symlink(string(buffer[:length]), newName); err != nil {
+	if err := t.destination.access(func() error { return target.Symlink(string(buffer[:length]), newName) }); err != nil {
 		return pathError("create", t.to(path), err)
 	}
 	return nil
@@ -248,7 +249,9 @@ func (t *tree) copyLink(directory *os.File, name, path string, target *os.Root, 
 
 func (t *tree) copyRegular(source *os.File, info fs.FileInfo, path string, target *os.Root, name string) error {
 	mode := info.Mode().Perm() &^ t.umask
-	file, err := target.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	file, err := find(t.destination, func() (*os.File, error) {
+		return target.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	})
 	if err != nil {
 		return pathError("create", t.to(path), err)
 	}
@@ -259,7 +262,7 @@ func (t *tree) copyRegular(source *os.File, info fs.FileInfo, path string, targe
 	if err := copyContent(t.ctx, file, source, t.to(path), t.from(path)); err != nil {
 		return err
 	}
-	if err := target.Chtimes(name, time.Time{}, info.ModTime()); err != nil {
+	if err := t.destination.access(func() error { return target.Chtimes(name, time.Time{}, info.ModTime()) }); err != nil {
 		return pathError("change the time of", t.to(path), err)
 	}
 	return nil
@@ -277,7 +280,7 @@ func (t *tree) copyDirectory(source *os.File, path string, ancestors []fs.FileIn
 	case slices.ContainsFunc(ancestors, isSame):
 		return fmt.Errorf("%s: the link leads to a directory that contains it", t.from(path))
 	}
-	err = parent.Mkdir(name, newDirectoryMode)
+	err = t.destination.access(func() error { return parent.Mkdir(name, newDirectoryMode) })
 	if t.keepExisting && errors.Is(err, fs.ErrExist) {
 		var existing fs.FileInfo
 		if existing, err = parent.Lstat(name); err == nil && !(existing.IsDir() && deviceOf(existing) == deviceOf(t.top)) {
@@ -287,25 +290,26 @@ func (t *tree) copyDirectory(source *os.File, path string, ancestors []fs.FileIn
 	if err != nil {
 		return pathError("create", t.to(path), err)
 	}
-	target, err := parent.OpenRoot(name)
+	target, err := find(t.destination, func() (*os.Root, error) { return parent.OpenRoot(name) })
 	if err != nil {
 		return pathError("open", t.to(path), err)
 	}
 	defer target.Close()
 	if t.top == nil {
 		// The names in the source are read afterwards. Otherwise, a move into the source would delete the copy, too.
-		if t.top, err = target.Stat("."); err != nil {
+		if t.top, err = find(t.destination, func() (fs.FileInfo, error) { return target.Stat(".") }); err != nil {
 			return pathError("examine", t.to(path), err)
 		}
 	}
 	if err := t.copyEntries(source, path, append(slices.Clip(ancestors), info), target); err != nil {
 		return err
 	}
-	if err := target.Chmod(".", info.Mode().Perm()&^t.umask); err != nil {
-		return pathError("change the permissions of", t.to(path), err)
-	}
-	if err := target.Chtimes(".", time.Time{}, info.ModTime()); err != nil {
+	if err := t.destination.access(func() error { return target.Chtimes(".", time.Time{}, info.ModTime()) }); err != nil {
 		return pathError("change the time of", t.to(path), err)
+	}
+	// This is the last step, because the owner may have no access to the directory after that.
+	if err := t.destination.access(func() error { return target.Chmod(".", info.Mode().Perm()&^t.umask) }); err != nil {
+		return pathError("change the permissions of", t.to(path), err)
 	}
 	return nil
 }

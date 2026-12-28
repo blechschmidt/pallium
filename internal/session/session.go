@@ -396,10 +396,15 @@ func (s *Session) StartProgram(ctx context.Context, hop int, program netns.Progr
 	return netns.Join(ctx, s.directory.path(controlName), hop, program)
 }
 
-// OpenRoot returns the root directory in the namespaces of the last hop. Use it only with openat2 and RESOLVE_IN_ROOT.
+// OpenRoot returns the root directory in the namespaces of the last hop. Use it only with openat2 and RESOLVE_IN_ROOT, and
+// only in [Session.WithAccess].
 func (s *Session) OpenRoot(ctx context.Context) (*os.File, error) {
 	return netns.OpenRoot(ctx, s.directory.path(controlName), -1)
 }
+
+// WithAccess calls a function with the access rights of the user who runs the programs in the namespaces of the last hop.
+// Otherwise, root would be able to do more with their files than the programs that control these files.
+func (s *Session) WithAccess(f func() error) error { return s.state.Account.WithAccess(f) }
 
 // Done returns a channel that is closed when the session has ended for whatever reason. The current process must have
 // started the session.

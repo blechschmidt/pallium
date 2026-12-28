@@ -3,7 +3,7 @@
     "name": "cli-root",
     "group": "cli-sandbox",
     "description": "Virtual machine, commands and options of pallium, its sessions and its Go package, as root",
-    "tests": "^(TestEnvironment|TestSetuid|TestInternalCommands|TestInformation|TestOptions|TestProfiles|TestMistakes|TestRuntimeDirectory|TestRun|TestShell|TestExec|TestCompletion|TestAPI|TestSessions|TestStop|TestCopy|TestMove)$",
+    "tests": "^(TestEnvironment|TestSetuid|TestInternalCommands|TestInformation|TestOptions|TestProfiles|TestMistakes|TestRuntimeDirectory|TestRun|TestShell|TestExec|TestCompletion|TestAPI|TestSessions|TestStop|TestCopy|TestMove|TestFilesOfOtherUser)$",
     "user": "root"
   },
   {

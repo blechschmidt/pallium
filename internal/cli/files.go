@@ -68,38 +68,49 @@ func (p *process) transfer(a *fileArguments, run func(context.Context, transfer.
 		defer stop()
 		context.AfterFunc(ctx, stop) // Pressing Ctrl+C again ends the process immediately.
 	}
-	source, closeSource, err := p.locate(ctx, a.from, a.index, a.source)
-	if err == nil {
-		defer closeSource()
-		var destination transfer.Location
-		var closeDestination func()
-		if destination, closeDestination, err = p.locate(ctx, a.to, a.index, a.destination); err == nil {
-			defer closeDestination()
-			err = run(ctx, source, destination)
-		}
-	}
+	err := p.withLocations(ctx, a, run)
 	if err != nil && ctx.Err() != nil {
 		return p.interrupted(), nil
 	}
 	return 0, err
 }
 
-// locate returns a location in a session of the profile, or on the host if the name of the profile is empty.
-func (p *process) locate(ctx context.Context, profile string, index int, path string) (_ transfer.Location, closeRoot func(), _ error) {
-	location := transfer.Location{Path: path}
+func (p *process) withLocations(
+	ctx context.Context, a *fileArguments, run func(context.Context, transfer.Location, transfer.Location) error,
+) error {
+	source, err := p.locate(ctx, a.from, a.index)
+	if err != nil {
+		return err
+	}
+	defer source.Root.Close() // For the host, it is nil, which has no effect.
+	destination := source
+	if a.to != a.from {
+		if destination, err = p.locate(ctx, a.to, a.index); err != nil {
+			return err
+		}
+		defer destination.Root.Close()
+	}
+	source.Path, destination.Path = a.source, a.destination
+	return run(ctx, source, destination)
+}
+
+// locate returns a location in a session of the profile, or on the host if the name of the profile is empty. The path is
+// missing.
+func (p *process) locate(ctx context.Context, profile string, index int) (transfer.Location, error) {
 	if profile == "" {
-		return location, func() {}, nil
+		return transfer.Location{}, nil
 	}
-	profilePath, err := p.dirs.ProfilePath(profile)
+	path, err := p.dirs.ProfilePath(profile)
 	if err != nil {
-		return location, nil, err
+		return transfer.Location{}, err
 	}
-	s, err := session.Find(ctx, p.dirs, config.FileLocation(profilePath), index)
+	s, err := session.Find(ctx, p.dirs, config.FileLocation(path), index)
 	if err != nil {
-		return location, nil, fmt.Errorf("%s: %w", profile, explainMissing(err, profilePath))
+		return transfer.Location{}, fmt.Errorf("%s: %w", profile, explainMissing(err, path))
 	}
-	if location.Root, err = s.OpenRoot(ctx); err != nil {
-		return location, nil, fmt.Errorf("%s: %w", profile, err)
+	root, err := s.OpenRoot(ctx)
+	if err != nil {
+		return transfer.Location{}, fmt.Errorf("%s: %w", profile, err)
 	}
-	return location, func() { location.Root.Close() }, nil
+	return transfer.Location{Root: root, Access: s.WithAccess}, nil
 }

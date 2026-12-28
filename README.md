@@ -381,6 +381,9 @@ sandbox start in its root directory. If the destination is an existing directory
 to a file outside of this sandbox. New files belong to the user who runs pallium. They have the permissions of the
 original files, apart from those that the umask removes, and without the set-user-ID and set-group-ID bits.
 
+If root has started the session, but its programs run as [another user](/doc/overview.md#real-users), pallium uses the
+files in the sandbox with the permissions of this user, to whom new files in the sandbox then belong.
+
 `cp` overwrites existing files, but `cp -r` does not write to an existing copy of a directory. Access to the files of a
 sandbox requires Linux 5.6 or later.
 

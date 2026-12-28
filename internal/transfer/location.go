@@ -3,6 +3,9 @@
 // The programs in a sandbox control its files and can change them at any time. Hence, a path in a sandbox is always
 // resolved by the kernel relative to the root directory of the sandbox, so that no symbolic link in it leads to a file
 // of the host. Only the caller has access to both sides.
+//
+// However, a sandbox can contain files of the host itself, such as /usr. If root copies a file to a program of another
+// user, this program must not be able to redirect it to such a file with a link, see [Location.Access].
 package transfer
 
 import (
@@ -26,10 +29,14 @@ var (
 
 // Location is the path of a file on the host or in a sandbox.
 type Location struct {
-	// Root is the root directory of the sandbox. If it is nil, the file is on the host.
+	// Root is the root directory of the sandbox. If it is nil, the file is on the host. Locations in the same sandbox should
+	// have the same one, because a file can only be renamed in this case.
 	Root *os.File
 	// Path is the path as the host or the sandbox sees it. In a sandbox, relative paths start in the root directory.
 	Path string
+	// Access calls a function with the access rights of the user who runs the programs in the sandbox. It is nil if this is
+	// the current user.
+	Access func(f func() error) error
 }
 
 // String describes the location for messages.
@@ -40,11 +47,32 @@ func (l Location) String() string {
 	return l.Path
 }
 
+// access calls a function that looks up, creates, changes or deletes a file by its name.
+func (l Location) access(f func() error) error {
+	if l.Access == nil {
+		return f()
+	}
+	return l.Access(f)
+}
+
+// find does the same with a function that has a result.
+func find[T any](l Location, f func() (T, error)) (result T, err error) {
+	err = l.access(func() error {
+		result, err = f()
+		return err
+	})
+	return result, err
+}
+
 // OpenDirectory opens the directory with O_PATH, which does not require permissions for the directory itself.
 func (l Location) OpenDirectory() (*os.File, error) { return l.open(unix.O_PATH|unix.O_DIRECTORY, 0) }
 
 // open opens the file with flags of open(2). It never waits, for example for the other end of a named pipe.
 func (l Location) open(flags int, mode fs.FileMode) (*os.File, error) {
+	return find(l, func() (*os.File, error) { return l.resolve(flags, mode) })
+}
+
+func (l Location) resolve(flags int, mode fs.FileMode) (*os.File, error) {
 	flags = completeFlags(flags)
 	how := &unix.OpenHow{
 		Flags: uint64(flags), Mode: uint64(mode.Perm()), Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_MAGICLINKS,
@@ -116,7 +144,7 @@ func (l Location) entry() (*entry, error) {
 	if !isName(name) {
 		return nil, fmt.Errorf("%s: the path does not end with the name of a file", l)
 	}
-	parent := Location{Root: l.Root, Path: path[:split]}
+	parent := Location{Root: l.Root, Path: path[:split], Access: l.Access}
 	if parent.Path == "" {
 		parent.Path = "."
 	}
@@ -133,7 +161,7 @@ func (e *entry) close() error { return e.directory.Close() }
 
 // info returns information about the file, or about the link if it is one.
 func (e *entry) info() (fs.FileInfo, error) {
-	file, err := openAt(e.directory, e.name, unix.O_PATH)
+	file, err := find(e.Location, func() (*os.File, error) { return openAt(e.directory, e.name, unix.O_PATH) })
 	if err != nil {
 		return nil, pathError("open", e.Location, err)
 	}
@@ -143,7 +171,7 @@ func (e *entry) info() (fs.FileInfo, error) {
 
 // openRoot returns the directory of the entry in the form that provides operations on whole directory trees.
 func (e *entry) openRoot() (*os.Root, error) {
-	root, err := os.OpenRoot(fmt.Sprintf("/proc/self/fd/%d", e.directory.Fd()))
+	root, err := find(e.Location, func() (*os.Root, error) { return os.OpenRoot(fmt.Sprintf("/proc/self/fd/%d", e.directory.Fd())) })
 	if err != nil {
 		return nil, pathError("open the directory of", e.Location, err)
 	}

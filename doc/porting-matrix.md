@@ -240,7 +240,7 @@ program for WebAssembly (`GOOS=wasip1`) showed the error on the computer of the 
 | CLI-38 | `cp -s`, `--session <index>`: one index for both sandboxes | `pallium/cmd.py:331` | `pallium/cmd.py` | `internal/cli`, `internal/transfer` | `integration.TestCopy/session` | pass |
 | CLI-39 | `cp` without `--from` and `--to` copies on the host | `README.md:241` | `pallium/cmd.py` | `internal/cli`, `internal/transfer` | `integration.TestCopy/host` | pass |
 | CLI-40 | `cp` into an existing directory keeps the file name | `pallium/cmd.py:116` | `pallium/cmd.py` | `internal/cli`, `internal/transfer` | `integration.TestCopy/into_directory` | pass |
-| CLI-41 | `cp` and `mv` resolve paths of a sandbox inside its root directory ([F20](#findings)) | `pallium/cmd.py:110` | `pallium/cmd.py` | `internal/cli`, `internal/transfer` | `TestResolveInRoot`, `integration.TestCopy/links` | pass |
+| CLI-41 | `cp` and `mv` resolve paths of a sandbox inside its root directory ([F20](#findings)) | `pallium/cmd.py:110` | `pallium/cmd.py` | `internal/cli`, `internal/transfer` | `TestResolveInRoot`, `TestAccess`, `integration.TestCopy/links`, `integration.TestFilesOfOtherUser` | pass |
 
 ### `mv`
 

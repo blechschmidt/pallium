@@ -381,3 +381,75 @@ func TestMove(t *testing.T) {
 		expectFile(t, path, "content", 0o600)
 	})
 }
+
+// TestFilesOfOtherUser checks that a program of another user cannot make root change, delete or reveal files of the host by
+// creating links to them in the sandbox.
+func TestFilesOfOtherUser(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Fatal("this test requires root privileges")
+	}
+	defer syscall.Umask(syscall.Umask(0o022))
+	directory := t.TempDir()
+	host, home := directory+"/host", directory+"/home"
+	writeFile(t, host+"/file", "host")
+	writeFile(t, host+"/secret", "secret")
+	writeFile(t, home+"/own", "own")
+	succeedsCommand(t, "chmod", "600", host+"/secret")
+	succeedsCommand(t, "chmod", "755", directory, filepath.Dir(directory))
+	succeedsCommand(t, "chown", "-R", "tester:", home)
+	addProfile(t, "foreign", `{"sandbox": {"user": "tester"}, "run": {"command": ["sh", "-c", "echo ready; exec sleep 1100"]}}`)
+	startWaiting(t, "foreign")
+	inHome := func(script string) string {
+		t.Helper()
+		got := pallium(t, "exec", "foreign", "sh", "-ec", "cd "+home+"; "+script)
+		if got.status != 0 || got.stderr != "" {
+			t.Fatalf("the script %q has failed: %+v", script, got)
+		}
+		return got.stdout
+	}
+	inHome("ln -s ../host/file link; ln -s ../host/new dangling; ln -s ../host/secret secret; ln -s ../host directory")
+
+	t.Chdir(t.TempDir())
+	writeFile(t, "new", "new")
+	writeFile(t, "tree/private", "private")
+	succeedsCommand(t, "chmod", "700", "tree")
+	succeedsCommand(t, "chmod", "600", "tree/private")
+	for _, args := range []string{
+		"cp --to foreign new " + home + "/link",
+		"cp --to foreign new " + home + "/dangling",
+		"cp --to foreign new " + home + "/directory",
+		"cp --to foreign new " + home + "/directory/file",
+		"cp -r --to foreign tree " + home + "/directory",
+		"mv --to foreign new " + home + "/directory",
+		"mv --to foreign tree " + home + "/directory/tree",
+		"mv --to foreign new " + home + "/directory/file",
+		"mv --from foreign --to foreign " + home + "/own " + home + "/directory/own",
+		"mv --from foreign --to foreign " + home + "/directory/file " + home + "/stolen",
+		"cp --from foreign " + home + "/secret copy",
+		"cp -r --from foreign " + home + "/directory copies",
+		"mv --from foreign " + home + "/directory/file moved",
+	} {
+		if got := pallium(t, strings.Fields(args)...); got.status != 1 || !strings.Contains(got.stderr, "permission denied") {
+			t.Errorf("pallium %s: %+v", args, got)
+		}
+	}
+	checkFile(t, host+"/file", "host")
+	expectText(t, inHome("ls ../host; ls"), "file\nsecret\ndangling\ndirectory\nlink\nown\nsecret\n")
+	expectText(t, inHome("ls -A | wc -l"), "5\n") // Nothing remains of a failed move.
+	expectMissing(t, "copy")
+	expectMissing(t, "copies/directory/secret")
+
+	// The files of root itself do not have to be readable for the user. The copies belong to the user.
+	succeeds(t, "cp", "--to", "foreign", "tree/private", home+"/file")
+	succeeds(t, "cp", "-r", "--to", "foreign", "tree", home)
+	succeeds(t, "mv", "--to", "foreign", "tree/private", home+"/tree/moved")
+	expectMissing(t, "tree/private")
+	expectText(t, inHome("stat --format '%n %U %a' file tree tree/*; cat file tree/*"),
+		"file tester 600\ntree tester 700\ntree/moved tester 600\ntree/private tester 600\nprivateprivateprivate")
+	// On the host, they belong to root.
+	succeeds(t, "cp", "--from", "foreign", home+"/file", "back")
+	expectFile(t, "back", "private", 0o600)
+	succeeds(t, "mv", "--from", "foreign", home+"/tree", "tree-back")
+	expectFile(t, "tree-back/moved", "private", 0o600)
+	expectText(t, inHome("ls"), "dangling\ndirectory\nfile\nlink\nown\nsecret\n")
+}

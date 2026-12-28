@@ -125,6 +125,14 @@ func (a Account) Act(f func() error) error {
 	return sysutil.AsUser(a.User.UID, a.User.GID, a.User.Groups, f)
 }
 
+// WithAccess calls a function with the access rights of the account. The same restrictions as for [sysutil.WithAccessOf] apply.
+func (a Account) WithAccess(f func() error) error {
+	if a.User == nil {
+		return f()
+	}
+	return sysutil.WithAccessOf(a.User.UID, a.User.GID, a.User.Groups, f)
+}
+
 // PrivateDirectory returns the mount for an empty directory that only this user can access. It exists only in memory.
 func (a Account) PrivateDirectory(path string) netns.Mount {
 	options := map[string]string{"mode": "0700"}

@@ -272,8 +272,13 @@ of pallium. Checking a path before its use is therefore not enough. `internal/tr
   following links.
 - pallium never waits when it opens a file, and it rejects devices, sockets and named pipes in a sandbox. Otherwise, a
   program could make it hang.
-- Copies belong to whoever runs pallium. They get the permissions of the original, but never the bits that change the
-  user or group of a program. Otherwise, a program from a sandbox could run as root on the host.
+- If root has started the session, but its programs run as another user, a separate thread with the permissions of this
+  user finds, creates and deletes the files in the sandbox (`Location.Access`). A sandbox usually contains files of the
+  host, such as `/usr`. A program could otherwise create a link to one of them, and thus make root overwrite it, or copy
+  its content to a place where others can read it.
+- Copies on the host belong to whoever runs pallium, and those in a sandbox to the user with whose permissions they have
+  been created. They get the permissions of the original, but never the bits that change the user or group of a program.
+  Otherwise, a program from a sandbox could run as root on the host.
 
 A sandbox and the host have different mounts, so the kernel refuses to move a file from one to the other, even if both
 see the same file system. `pallium mv` copies the file with a temporary name, renames the copy, and deletes the original

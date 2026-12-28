@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -572,6 +573,106 @@ func (f files) createIn2(t *testing.T, directory string) string {
 }
 
 // TestSetUserID checks that no copy of a program runs as the user who runs pallium.
+// TestAccess checks that every file is only looked up, created and deleted with the access rights for its location.
+func TestAccess(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root has access to all files")
+	}
+	tree := files{"tree/file": "content", "tree/a/b": "deep", "tree/link": arrow + "file"}
+	content := maps.Clone(tree)
+	content["file"] = "content"
+	// setModes changes the permissions of all directories in a tree.
+	setModes := func(t *testing.T, directory string, mode uint32) {
+		var paths []string
+		err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
+			if err == nil && entry.IsDir() {
+				setMode(t, path, 0o700) // The function WalkDir reads the directory after that.
+				paths = append(paths, path)
+			}
+			return err
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		for _, path := range slices.Backward(paths) {
+			setMode(t, path, mode)
+		}
+	}
+	// restricted creates a directory with files that is only accessible in the function Access.
+	restricted := func(t *testing.T, content files) (directory string, locate func(string) Location) {
+		directory = content.create(t)
+		setModes(t, directory, 0)
+		t.Cleanup(func() { setModes(t, directory, 0o700) })
+		return directory, func(path string) Location {
+			return Location{Path: filepath.Join(directory, path), Access: func(f func() error) error {
+				setModes(t, directory, 0o700)
+				defer setModes(t, directory, 0)
+				return f()
+			}}
+		}
+	}
+	expectRestricted := func(t *testing.T, directory string, locate func(string) Location, want files) {
+		t.Helper()
+		expectError(t, locate("").Access(func() error { expectFiles(t, directory, want); return nil }), "")
+	}
+	copyTree := func(ctx context.Context, source, destination Location) error {
+		return Copy(ctx, source, destination, true)
+	}
+	for _, test := range []struct {
+		name string
+		path string
+		run  func(ctx context.Context, source, destination Location) error
+		want files
+		left files
+	}{
+		{"copy file", "file", copyTree, files{"file": "content"}, content},
+		{"copy directory", "tree", copyTree, files{"tree/file": "content", "tree/a/b": "deep", "tree/link": "content"}, content},
+		{"move file", "file", moveByCopy, files{"file": "content"}, tree},
+		{"move directory", "tree", moveByCopy, tree, files{"file": "content"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			directory, locate := restricted(t, content)
+			target := t.TempDir()
+			expectError(t, test.run(t.Context(), locate(test.path), onHost(filepath.Join(target, test.path))), "")
+			setModes(t, target, 0o700) // The copy has the permissions of the original.
+			expectFiles(t, target, test.want)
+			expectRestricted(t, directory, locate, test.left)
+
+			directory, locate = restricted(t, nil)
+			source := content.create(t)
+			expectError(t, test.run(t.Context(), onHost(filepath.Join(source, test.path)), locate(test.path)), "")
+			expectRestricted(t, directory, locate, test.want)
+			expectFiles(t, source, test.left)
+		})
+	}
+	t.Run("incomplete move", func(t *testing.T) {
+		directory, locate := restricted(t, nil)
+		source := content.create(t)
+		if err := unix.Mkfifo(source+"/tree/z", 0o600); err != nil {
+			t.Fatal(err)
+		}
+		expectError(t, moveByCopy(t.Context(), onHost(source+"/tree"), locate("new")), "tree/z: not a regular file")
+		expectRestricted(t, directory, locate, files{})
+	})
+	t.Run("rename", func(t *testing.T) {
+		directory, locate := restricted(t, files{"file": "content"})
+		expectError(t, Move(t.Context(), locate("file"), locate("new")), "")
+		expectRestricted(t, directory, locate, files{"new": "content"})
+	})
+	t.Run("failure", func(t *testing.T) {
+		failure := errors.New("failure")
+		denied := Location{Path: "/", Access: func(func() error) error { return failure }}
+		for _, err := range []error{
+			Copy(t.Context(), denied, onHost(t.TempDir()), true), Copy(t.Context(), onHost("/proc/self/comm"), denied, false),
+			Move(t.Context(), denied, onHost(t.TempDir())), Move(t.Context(), onHost("/proc/self/comm"), denied),
+		} {
+			if err == nil {
+				t.Error("the missing access is no error")
+			}
+		}
+	})
+}
+
 func TestSetUserID(t *testing.T) {
 	directory := files{"program": "", "tree/program": ""}.createIn2(t, otherFileSystem(t))
 	t.Chdir(directory)
