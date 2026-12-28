@@ -42,8 +42,9 @@ func TestMain(m *testing.M) {
 }
 
 const (
-	// testTimeout is much more than anything takes, even if the machine is busy with other tests.
-	testTimeout = 30 * time.Second
+	// testTimeout is much more than anything takes, even if the machine is busy with other tests. In an emulated machine with
+	// the race detector, some tests need more than a minute for their data.
+	testTimeout = 3 * time.Minute
 	testMTU     = 1500
 	queueSize   = 1024
 )
@@ -172,8 +173,10 @@ func (v version) connect(t *testing.T) (program *gonet.TCPConn, server *net.TCPC
 	return program, server
 }
 
-// connectPrograms does the same. The first result is the kernel of the program.
-func (v version) connectPrograms(t *testing.T) (programs *stack.Stack, program *gonet.TCPConn, server *net.TCPConn) {
+// connectPrograms does the same. The options are for the kernel of the program, which is the first result.
+func (v version) connectPrograms(t *testing.T, options ...tcpip.SettableTransportProtocolOption) (
+	programs *stack.Stack, program *gonet.TCPConn, server *net.TCPConn,
+) {
 	t.Helper()
 	listener, err := net.ListenTCP("tcp", net.TCPAddrFromAddrPort(netip.AddrPortFrom(v.loopback, 0)))
 	if err != nil {
@@ -182,6 +185,11 @@ func (v version) connectPrograms(t *testing.T) (programs *stack.Stack, program *
 	defer listener.Close()
 	listener.SetDeadline(time.Now().Add(testTimeout))
 	programs = newPrograms(t, listener.Addr().(*net.TCPAddr).AddrPort())
+	for _, option := range options {
+		if err := programs.SetTransportProtocolOption(tcp.ProtocolNumber, option); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if program, err = dialTCP(t, programs, v.server()); err != nil {
 		t.Fatal(err)
 	}
@@ -468,10 +476,12 @@ func tcpInfo(t *testing.T, conn *net.TCPConn) (info *unix.TCPInfo) {
 // TestTCPEarlyAnswer simulates a server that rejects a request and closes the connection while the program is sending.
 func TestTCPEarlyAnswer(t *testing.T) {
 	forEachVersion(t, func(t *testing.T, v version) {
-		answer := make([]byte, sendBufferSize) // The kernel of the program takes only a part of it.
+		// The kernel of the program takes only a part of the answer.
+		small := tcpip.TCPReceiveBufferSizeRangeOption{Min: 4 << 10, Default: 64 << 10, Max: 64 << 10}
+		answer := make([]byte, 128<<10)
 		rand.Read(answer)
 		for range 10 {
-			program, server := v.connect(t)
+			_, program, server := v.connectPrograms(t, &small)
 			sendUntilError(program)
 			if _, err := io.ReadFull(server, make([]byte, 10_000)); err != nil {
 				t.Fatal(err)

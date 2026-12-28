@@ -200,7 +200,7 @@ func TestProcessUpload(t *testing.T) {
 			}
 			defer server.Close()
 			server.SetDeadline(time.Now().Add(testTimeout))
-			data := sendUntilFull(program)
+			data := sendUntilFull(t, program)
 			if test.ended {
 				program.CloseWrite()
 			}
@@ -238,16 +238,22 @@ func TestProcessUpload(t *testing.T) {
 }
 
 // sendUntilFull lets a program send data until no buffer on the way to the server has space for more, and returns it.
-func sendUntilFull(program *gonet.TCPConn) (data []byte) {
-	for {
+func sendUntilFull(t *testing.T, program *gonet.TCPConn) (data []byte) {
+	t.Helper()
+	// The stack keeps more than that. A slow machine can need a moment before anything arrives there.
+	const minimum = 512 << 10
+	for deadline := time.Now().Add(testTimeout); ; {
 		part := make([]byte, 64<<10)
 		rand.Read(part)
 		program.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
 		n, _ := program.Write(part)
-		if n == 0 {
+		data = append(data, part[:n]...)
+		if n == 0 && len(data) >= minimum {
 			return data
 		}
-		data = append(data, part[:n]...)
+		if time.Now().After(deadline) {
+			t.Fatalf("The buffers have only taken %d bytes.", len(data))
+		}
 	}
 }
 
