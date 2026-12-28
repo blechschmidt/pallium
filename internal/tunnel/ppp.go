@@ -172,49 +172,48 @@ type pppFile struct {
 // parsePPPOptions splits a file into words like pppd. It does not translate escape sequences such as \n, because they can only
 // be a part of values that do not matter here.
 func parsePPPOptions(content string) pppFile {
-	const spaces = " \t\r\n\v\f"
 	file := pppFile{content: content}
-	line := 0
-	for i := 0; i < len(content); i++ {
-		switch c := content[i]; {
-		case c == '\n':
-			line++
-		case strings.IndexByte(spaces, c) >= 0:
-		case strings.HasPrefix(content[i:], "\\\n"):
+	for i, line := 0, 0; i < len(content); {
+		start := i
+		switch {
+		case isPPPSpace(content[i]):
 			i++
-			line++
-		case c == '#':
-			i += strings.IndexByte(content[i:]+"\n", '\n') - 1
+		case strings.HasPrefix(content[i:], "\\\n"):
+			i += 2
+		case content[i] == '#':
+			i += strings.IndexByte(content[i:]+"\n", '\n')
 		default:
-			word := pppWord{start: i, line: line}
-			var text []byte
-			quote := byte(0) // the character that ends the quotation if there is one
-			for ; i < len(content) && (quote != 0 || strings.IndexByte(spaces, content[i]) < 0); i++ {
-				c := content[i]
-				if c == '\n' {
-					line++
-				}
-				switch {
-				case c == '\\' && i+1 < len(content):
-					if i++; content[i] == '\n' {
-						line++
-					} else {
-						text = append(text, content[i])
-					}
-				case c == quote:
-					quote = 0
-				case quote == 0 && (c == '"' || c == '\''):
-					quote = c
-				default:
-					text = append(text, c)
-				}
-			}
-			word.text, word.end = string(text), i
-			file.words = append(file.words, word)
-			i-- // The space can be the end of the line.
+			text, length := readPPPWord(content[i:])
+			i += length
+			file.words = append(file.words, pppWord{text: text, start: start, end: i, line: line})
 		}
+		line += strings.Count(content[start:i], "\n")
 	}
 	return file
+}
+
+func isPPPSpace(c byte) bool { return strings.IndexByte(" \t\r\n\v\f", c) >= 0 }
+
+// readPPPWord returns the word at the beginning of a text without its quotation marks and backslashes, and its original length.
+func readPPPWord(content string) (string, int) {
+	var word strings.Builder
+	quote := byte(0) // the character that ends the quotation if there is one
+	i := 0
+	for ; i < len(content) && (quote != 0 || !isPPPSpace(content[i])); i++ {
+		switch c := content[i]; {
+		case c == '\\' && i+1 < len(content):
+			if i++; content[i] != '\n' { // Otherwise, the word continues in the next line.
+				word.WriteByte(content[i])
+			}
+		case c == quote:
+			quote = 0
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+		default:
+			word.WriteByte(c)
+		}
+	}
+	return word.String(), i
 }
 
 // adapt changes the options that do not work in a session. It returns false if there are none.
