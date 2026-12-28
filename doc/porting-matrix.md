@@ -180,7 +180,7 @@ program for WebAssembly (`GOOS=wasip1`) showed the error on the computer of the 
 | CLI-03 | `--loglevel` with `DEBUG`, `INFO` (default), `WARNING`, `ERROR` or `CRITICAL`, only before the command | `pallium/cmd.py:294` | `pallium/cmd.py` | `internal/cli` | `TestCommandLine/loglevel`, `integration.TestInformation/loglevel` | pass |
 | CLI-04 | Usage errors exit with 2 | `pallium/cmd.py:347` | `pallium/cmd.py` | `internal/cli` | `TestCommandLine/usage_error`, `integration.TestOptions/mistakes` | pass |
 | CLI-05 | Option syntax: `--session=1`, `-s1`, `-rs1`, unambiguous abbreviations such as `--new`, and options after the profile, except for `exec` | `pallium/cmd.py:347` | `pallium/cmd.py` | `internal/cli` | `TestParseArgs`, `integration.TestOptions` | pass |
-| CLI-06 | Ctrl+C prints `Interrupted.` and exits with 130 | `pallium/cmd.py:255` | `pallium/cmd.py` | `internal/cli` | `integration.TestRun/interrupt`, `integration.TestExec/interrupt`, `integration.TestStop/interrupt`, `integration.TestCopy/interrupt` | pass |
+| CLI-06 | Ctrl+C prints `Interrupted.` and exits with 130 | `pallium/cmd.py:255` | `pallium/cmd.py` | `internal/cli` | `integration.TestRun/interrupt`, `integration.TestExec/interrupt`, `integration.TestStop/interrupt`, `integration.TestCopy/interrupt`, `integration.TestMove/interrupt` | pass |
 | CLI-07 | An unknown session or namespace index is an error | `pallium/profiles.py:359`, `pallium/cmd.py:221` | `pallium/profiles.py`, `pallium/cmd.py` | `internal/cli` | `integration.TestSessions/unknown_index` | pass |
 
 ### `run`

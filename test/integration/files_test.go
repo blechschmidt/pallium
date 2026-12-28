@@ -380,7 +380,9 @@ func TestMove(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { os.RemoveAll(directory) })
-		for _, signal := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+		for _, signals := range [][]syscall.Signal{
+			{syscall.SIGINT}, {syscall.SIGTERM}, {syscall.SIGHUP}, {syscall.SIGTERM, syscall.SIGHUP}, {syscall.SIGHUP, syscall.SIGHUP}, {syscall.SIGINT, syscall.SIGTERM},
+		} {
 			f := startPallium(t, "mv", "large", directory)
 			f.whileRunning(func() error {
 				if entries, err := os.ReadDir(directory); err != nil || len(entries) == 0 {
@@ -388,15 +390,25 @@ func TestMove(t *testing.T) {
 				}
 				return nil
 			})
-			f.signal(signal)
-			if status := f.wait(); status != 130 || f.text() != "Interrupted.\n" {
-				t.Errorf("%v: got the status %d and the output %q", signal, status, f.text())
+			f.signal(signals[0])
+			if len(signals) == 1 {
+				if status := f.wait(); status != 130 || f.text() != "Interrupted.\n" {
+					t.Errorf("%v: got the status %d and the output %q", signals, status, f.text())
+				}
+			} else {
+				// The second signal must not have any effect until everything has been removed, no matter when it arrives.
+				for f.cmd.Process.Signal(signals[1]) == nil {
+					time.Sleep(time.Millisecond / 10)
+				}
+				if status := f.wait(); status != 130 && status != -int(signals[1]) {
+					t.Errorf("%v: got the status %d", signals, status)
+				}
 			}
 			if entries, err := os.ReadDir(directory); err != nil || len(entries) > 0 {
-				t.Errorf("%v: the files %v remain (error: %v)", signal, entries, err)
+				t.Errorf("%v: the files %v remain (error: %v)", signals, entries, err)
 			}
 			if _, err := os.Stat("large"); err != nil {
-				t.Errorf("%v: %v", signal, err)
+				t.Errorf("%v: %v", signals, err)
 			}
 		}
 	})

@@ -70,7 +70,8 @@ func (p *process) transfer(a *fileArguments, run func(context.Context, transfer.
 		var stop context.CancelFunc
 		ctx, stop = signal.NotifyContext(ctx, signals...)
 		defer stop()
-		context.AfterFunc(ctx, stop) // Pressing Ctrl+C again ends the process immediately.
+		// Pressing Ctrl+C again ends the process immediately. The other signals often come in pairs, for example if a terminal ends.
+		context.AfterFunc(ctx, func() { signal.Reset(syscall.SIGINT) })
 	}
 	err := p.withLocations(ctx, a, run)
 	if err != nil && ctx.Err() != nil {

@@ -397,7 +397,8 @@ Access to the files of a sandbox requires Linux 5.6 or later.
 ### mv
 The `pallium mv` command works analogously to the copy command but moves files and directories instead of copying them.
 It deletes the original only after everything has been copied. If you interrupt it, nothing is left of an incomplete
-copy. The new files have all permissions of the original ones, because the umask does not apply.
+copy, unless you press Ctrl+C a second time. The new files have all permissions of the original ones, because the umask
+does not apply.
 
 ### list
 
