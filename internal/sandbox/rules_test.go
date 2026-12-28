@@ -1162,6 +1162,39 @@ func TestWarnings(t *testing.T) {
 	}
 }
 
+// TestHiddenDirectories checks that the user gets to know if programs can replace the files of pallium.
+func TestHiddenDirectories(t *testing.T) {
+	const consequence = "In the next session, pallium would use their configuration, or start their programs outside of the sandbox."
+	for name, test := range map[string]struct {
+		files, whitelist []string
+		want             string
+	}{
+		"directory": {files: []string{"/home/john/.config/pallium/"}, whitelist: []string{"/home/john"}},
+		"missing": {
+			files: []string{"/home/john/.config/"}, whitelist: []string{"/home/john"},
+			want: "Programs could create the directory /home/john/.config/pallium, because it does not exist. " + consequence,
+		},
+		"missing and unavailable": {files: []string{"/home/john/.config/", "/home/john/project/"}, whitelist: []string{"/home/john/project"}},
+		"link": {
+			files: []string{"/home/john/.config -> .settings", "/home/john/.settings/pallium -> ../files", "/home/john/files/"}, whitelist: []string{"/home/john/.settings"},
+			want: "Programs could replace the symbolic link /home/john/.settings/pallium. " + consequence + " Use a directory instead of the link.",
+		},
+		"link to a missing directory": {
+			files: []string{"/home/john/.config/pallium -> /missing"}, whitelist: []string{"/home/john"},
+			want: "Programs could replace the symbolic link /home/john/.config/pallium. " + consequence + " Use a directory instead of the link.",
+		},
+		"unavailable link": {files: []string{"/home/john/.config/pallium -> ../files", "/home/john/files/"}, whitelist: []string{"/home/john/files"}},
+	} {
+		h := newHost(t, test.files...)
+		h.open(t, "/home/john")
+		h.hidden, h.programs = []string{"/home/john/.config/pallium"}, &netns.User{UID: os.Getuid() + 1}
+		result, err := build(h, &config.Paths{Mode: config.PathModeBase, Whitelist: test.whitelist}, nil)
+		if got := strings.Join(result.warnings, "\n"); err != nil || got != test.want {
+			t.Errorf("%s: got the warning %q (error: %v), want %q", name, got, err, test.want)
+		}
+	}
+}
+
 // TestInaccessibleFiles checks what happens if it is unknown whether a rule applies to a file.
 func TestInaccessibleFiles(t *testing.T) {
 	if os.Getuid() == 0 {

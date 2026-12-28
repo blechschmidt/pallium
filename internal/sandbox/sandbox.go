@@ -153,11 +153,13 @@ func build(h host, paths *config.Paths, additional []netns.Mount) (layout, error
 	}
 	search := lookup{host: h}
 	for _, directory := range h.hidden {
-		if hidden := search.trace(directory); hidden.exists {
+		hidden := search.trace(directory)
+		if hidden.exists {
 			if err := v.node(hidden.file).apply(rule{kind: denied}); err != nil {
 				return layout{}, err
 			}
 		}
+		v.checkHidden(directory, hidden)
 	}
 	if home := search.trace(h.home.Target); h.home.Target != "" && home.exists {
 		v.host.home.Target = home.file

@@ -371,6 +371,24 @@ func (v *view) checkMissing(search *lookup, target destination, pattern string) 
 	})
 }
 
+// checkHidden warns the user if programs could put another directory in the place of one that pallium uses in later sessions. The
+// profile does not contain these directories, so this is no reason not to start.
+func (v *view) checkHidden(directory string, target destination) {
+	const consequence = "In the next session, pallium would use their configuration, or start their programs outside of the sandbox."
+	v.checks = append(v.checks, func() error {
+		for _, link := range target.links {
+			if v.isReplaceable(path.Dir(link.path)) {
+				v.warnings = append(v.warnings, fmt.Sprintf("Programs could replace the symbolic link %s. %s Use a directory instead of the link.", link.path, consequence))
+				return nil
+			}
+		}
+		if !target.exists && v.isReplaceable(v.nearestDirectory(target.file)) {
+			v.warnings = append(v.warnings, fmt.Sprintf("Programs could create the directory %s, because it does not exist. %s", directory, consequence))
+		}
+		return nil
+	})
+}
+
 // checkFailures makes sure that a rule excludes everything that it should. If it is unknown whether a file exists, this only
 // matters if the programs could access it. In the case of other rules, something may be missing in the sandbox.
 func (v *view) checkFailures(pattern string, kind kind, failures []failure) {

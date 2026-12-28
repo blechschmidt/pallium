@@ -1013,7 +1013,8 @@ and empty. The home directory is a private one in memory (`host.home`), and all 
 users, and programs that pallium starts outside of the sandbox. They are excluded by default. If a session of root
 involves another user, this includes the directories of this user (`Settings.Hidden`). As this is only possible for
 directories that exist, `createPrivateDirectories` creates them if the profile contains `paths`. Otherwise, a program
-that can change `~/.cache` could put its own Tor there, for example, and pallium would start it in the next session.
+that can change `~/.cache` could put its own Tor there, for example, and pallium would start it in the next session. If
+such a directory is a symbolic link that programs could replace, pallium can only warn the user (`checkHidden`).
 
 **Protection of the rules.** The meaning of a rule must not change because programs have changed files in a previous
 session. This is only possible in directories in which they can create and rename files. `host.canChange` determines
