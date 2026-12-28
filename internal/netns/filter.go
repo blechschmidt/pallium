@@ -17,8 +17,17 @@ type systemCalls struct {
 	addKey, requestKey, keyctl    uint32 // They give access to the keyrings of the kernel.
 }
 
-// Newer system calls have the same numbers on all of these architectures. These ones can also create a mount namespace.
-const openTree, fsmount, openTreeAttributes = 428, 432, 467
+// Newer system calls have the same numbers on all of these architectures. They are the new mount API, with which a program can
+// create or move a mount, and open_tree_attr, which can create a mount namespace. If they seem to be missing, a program falls
+// back to the older system calls, which the filter against mount namespaces stops as well.
+const (
+	openTree, moveMount, fsopen, fsconfig, fsmount, fspick = 428, 429, 430, 431, 432, 433
+	openTreeAttributes                                     = 467
+)
+
+// mountAPI contains the new system calls for mounts, except open_tree_attr. The filter against mount namespaces makes them seem
+// to be missing, see the comment above.
+var mountAPI = []uint32{openTree, moveMount, fsopen, fsconfig, fsmount, fspick}
 
 var (
 	callsAMD64 = systemCalls{
@@ -120,10 +129,14 @@ func namespaceFilter(architectures []systemCalls) ([]bpf.RawInstruction, error) 
 // result of unshare is the same for flags that do not exist yet, because there will be further ones for mount namespaces.
 func mountNamespaceFilter(architectures []systemCalls) ([]bpf.RawInstruction, error) {
 	return buildFilter(architectures, func(calls systemCalls) []filterRule {
-		return []filterRule{
+		rules := []filterRule{
 			{calls.clone, refuseFlags(unix.CLONE_NEWNS)}, {calls.unshare, refuseFlags(unix.CLONE_NEWNS | ^uint32(newNamespaces|ownThread))},
-			{calls.clone3, hide}, {openTree, hide}, {fsmount, hide}, {openTreeAttributes, hide},
+			{calls.clone3, hide}, {openTreeAttributes, hide},
 		}
+		for _, number := range mountAPI {
+			rules = append(rules, filterRule{number, hide})
+		}
+		return rules
 	})
 }
 

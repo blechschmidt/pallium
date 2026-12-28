@@ -1074,9 +1074,13 @@ namespace. That is why the init process starts `pallium internal launch` in plac
 process installs the filter, reports success and becomes the program. If something fails, it reports the reason. Its
 environment is that of the program, but it does not use it. Programs in other user namespaces have no control over it.
 
-The filter against mount namespaces only refuses the flag for them in `unshare` and `clone`. Newer versions of Linux
-can also create such a namespace with `open_tree` and `fsmount`, so these system calls seem to be missing, like
-`clone3`. As this filter permits user namespaces, the thread can always install it.
+The filter against mount namespaces only refuses the flag for them in `unshare` and `clone`. The new mount API of Linux
+(`open_tree`, `move_mount`, `fsopen`, `fsconfig`, `fsmount` and `fspick`) can create or move a mount, so the filter
+makes these system calls, and `open_tree_attr`, seem to be missing, like `clone3`. A C library then falls back to the
+older system calls, which the filter stops as well, instead of failing halfway through a call such as `mount`. Unlike
+the filter against user namespaces, this one permits `setns`, so that it does not interfere with the sandboxes of
+browsers. A program would need a descriptor for a namespace of the host to use `setns` against the sandbox, and the
+kernel does not give it one. As this filter permits user namespaces, the thread can always install it.
 
 **Keyrings.** The kernel can store keys for a user, for example those of Kerberos. These keyrings do not belong to any
 namespace: programs with the same user ID can read the keys, and all programs inherit the session keyring. A filter

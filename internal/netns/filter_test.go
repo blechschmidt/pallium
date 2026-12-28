@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -104,9 +105,9 @@ func TestMountNamespaceFilter(t *testing.T) {
 		m := newFilterMachine(t, name, mountNamespaceFilter, architectures)
 		for _, calls := range architectures {
 			for number := range uint32(1024) {
-				switch number {
-				case calls.clone, calls.unshare:
-				case calls.clone3, openTree, fsmount, openTreeAttributes:
+				switch {
+				case number == calls.clone, number == calls.unshare:
+				case number == calls.clone3, number == openTreeAttributes, slices.Contains(mountAPI, number):
 					m.check(t, calls.architecture, number, 0, missing)
 				default:
 					m.check(t, calls.architecture, number, ^uint64(0), permitted)
