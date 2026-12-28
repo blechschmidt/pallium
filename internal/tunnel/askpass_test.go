@@ -110,6 +110,26 @@ func TestQuestions(t *testing.T) {
 	}
 }
 
+// TestQuietQuestions checks that the user of a quiet hop sees the question, but not the output of the program.
+func TestQuietQuestions(t *testing.T) {
+	stderr := replaceStderr(t)
+	output, file, err := sysutil.NewOutput(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	io.WriteString(file, "a banner\n")
+	q := &questions{output: output, quiet: true, ask: func(context.Context, supervisor.Question) (string, error) { return stderr(), nil }}
+	conn, done := q.connect(t)
+	if got, err := (askpassRequest{Text: "Password: "}).send(conn); err != nil || got != "" {
+		t.Errorf("the user has seen %q before the question (%v)", got, err)
+	}
+	<-done
+	if got := string(output.Release()); got != "a banner\n" { // It can still explain an error.
+		t.Errorf("the output is %q", got)
+	}
+}
+
 func errorText(err error) string {
 	if err == nil {
 		return ""

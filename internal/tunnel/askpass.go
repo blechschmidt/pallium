@@ -86,6 +86,7 @@ func (r askpassRequest) send(conn *ipc.Conn) (string, error) {
 type questions struct {
 	ask      supervisor.Asker
 	output   *sysutil.Output
+	quiet    bool // whether the user only sees the questions
 	listener *net.UnixListener
 	open     atomic.Int32 // the number of questions without an answer
 }
@@ -94,7 +95,7 @@ type questions struct {
 // another program for this purpose. It changes the environment of the account accordingly. Before a question, the user
 // sees the output so far, which can contain the reason for the question.
 func (c Config) answerQuestions(ctx context.Context, a *account, output *sysutil.Output) (*questions, error) {
-	q := &questions{ask: c.Ask, output: output}
+	q := &questions{ask: c.Ask, output: output, quiet: c.Quiet}
 	if c.Ask == nil || prefersAskpass() {
 		return q, nil
 	}
@@ -152,7 +153,9 @@ func (q *questions) serve(ctx context.Context, conn *ipc.Conn) {
 		slog.Debug("cannot receive the question of a program", "error", err)
 		return
 	}
-	os.Stderr.Write(q.output.Release())
+	if !q.quiet {
+		os.Stderr.Write(q.output.Release())
+	}
 	if request.Kind == askpassNotify {
 		fmt.Fprintln(os.Stderr, request.Text)
 		conn.SetReceiveDeadline(time.Time{})
