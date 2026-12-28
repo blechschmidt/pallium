@@ -128,9 +128,9 @@ func TestFind(t *testing.T) {
 		h := newHost(t, "/a/b/file", "/a/link -> b", "/a/other -> /missing/x", "/data -> a")
 		got, err := (&lookup{host: h}).find("/data/*")
 		want := []match{
-			{"/data/b", destination{"/a/b", []link{{"/data", "a"}}, true}},
-			{"/data/link", destination{"/a/b", []link{{"/data", "a"}, {"/a/link", "b"}}, true}},
-			{"/data/other", destination{"/missing/x", []link{{"/data", "a"}, {"/a/other", "/missing/x"}}, false}},
+			{"/data/b", destination{"/a/b", []link{{"/data", "a"}}, true, false}},
+			{"/data/link", destination{"/a/b", []link{{"/data", "a"}, {"/a/link", "b"}}, true, false}},
+			{"/data/other", destination{"/missing/x", []link{{"/data", "a"}, {"/a/other", "/missing/x"}}, false, false}},
 		}
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("got (%+v, %v), want %+v", got, err, want)
@@ -183,25 +183,25 @@ func TestTrace(t *testing.T) {
 		path string
 		want destination
 	}{
-		"file":         {"/usr/bin/tool", destination{"/usr/bin/tool", nil, true}},
-		"root":         {"/", destination{"/", nil, true}},
-		"missing":      {"/usr/missing/file", destination{"/usr/missing/file", nil, false}},
-		"link":         {"/bin", destination{"/usr/bin", []link{{"/bin", "usr/bin"}}, true}},
-		"below link":   {"/bin/tool", destination{"/usr/bin/tool", []link{{"/bin", "usr/bin"}}, true}},
-		"chain":        {"/absolute", destination{"/usr/bin/tool", []link{{"/absolute", "/bin/tool"}, {"/bin", "usr/bin"}}, true}},
-		"to directory": {"/a/b/absolute/bin", destination{"/usr/bin", []link{{"/a/b/absolute", "/usr"}}, true}},
-		"parent":       {"/a/b/up/tool", destination{"/usr/bin/tool", []link{{"/a/b/up", "../../bin"}, {"/bin", "usr/bin"}}, true}},
-		"beyond root":  {"/a/b/beyond", destination{"/usr", []link{{"/a/b/beyond", "../../../../usr"}}, true}},
-		"to root":      {"/root", destination{"/", []link{{"/root", "/"}}, true}},
-		"same":         {"/self/usr", destination{"/usr", []link{{"/self", "."}}, true}},
-		"dangling":     {"/dangling/x", destination{"/missing/file/x", []link{{"/dangling", "missing/file"}}, false}},
-		"loop":         {"/loop", destination{"/loop", slices.Repeat([]link{{"/loop", "loop"}}, maxLinks+1), false}},
-		"in proc":      {"/mounts", destination{"/proc/self/mounts", []link{{"/mounts", "/proc/self/mounts"}}, true}},
-		"through proc": {"/proc-parent", destination{"/usr/bin", []link{{"/proc-parent", "/proc/../bin"}, {"/bin", "usr/bin"}}, true}},
-		"replaced":     {"/etc/resolv.conf", destination{"/etc/resolv.conf", nil, false}}, // The directory does not exist.
-		"through file": {"/through-file", destination{"/usr/bin/tool", []link{{"/through-file", "usr/bin/tool/../tool"}}, false}},
-		"in file":      {"/in-file", destination{"/usr/bin/tool", []link{{"/in-file", "usr/bin/tool/."}}, false}},
-		"file as path": {"/usr/bin/tool/..", destination{"/usr/bin", nil, false}},
+		"file":         {"/usr/bin/tool", destination{"/usr/bin/tool", nil, true, false}},
+		"root":         {"/", destination{"/", nil, true, false}},
+		"missing":      {"/usr/missing/file", destination{"/usr/missing/file", nil, false, false}},
+		"link":         {"/bin", destination{"/usr/bin", []link{{"/bin", "usr/bin"}}, true, false}},
+		"below link":   {"/bin/tool", destination{"/usr/bin/tool", []link{{"/bin", "usr/bin"}}, true, false}},
+		"chain":        {"/absolute", destination{"/usr/bin/tool", []link{{"/absolute", "/bin/tool"}, {"/bin", "usr/bin"}}, true, false}},
+		"to directory": {"/a/b/absolute/bin", destination{"/usr/bin", []link{{"/a/b/absolute", "/usr"}}, true, false}},
+		"parent":       {"/a/b/up/tool", destination{"/usr/bin/tool", []link{{"/a/b/up", "../../bin"}, {"/bin", "usr/bin"}}, true, false}},
+		"beyond root":  {"/a/b/beyond", destination{"/usr", []link{{"/a/b/beyond", "../../../../usr"}}, true, false}},
+		"to root":      {"/root", destination{"/", []link{{"/root", "/"}}, true, false}},
+		"same":         {"/self/usr", destination{"/usr", []link{{"/self", "."}}, true, false}},
+		"dangling":     {"/dangling/x", destination{"/missing/file/x", []link{{"/dangling", "missing/file"}}, false, false}},
+		"loop":         {"/loop", destination{"/loop", slices.Repeat([]link{{"/loop", "loop"}}, maxLinks+1), false, false}},
+		"in proc":      {"/mounts", destination{"/proc/self/mounts", []link{{"/mounts", "/proc/self/mounts"}}, true, false}},
+		"through proc": {"/proc-parent", destination{"/usr/bin", []link{{"/proc-parent", "/proc/../bin"}, {"/bin", "usr/bin"}}, true, false}},
+		"replaced":     {"/etc/resolv.conf", destination{"/etc/resolv.conf", nil, false, false}}, // The directory does not exist.
+		"through file": {"/through-file", destination{"/usr/bin/tool", []link{{"/through-file", "usr/bin/tool/../tool"}}, false, false}},
+		"in file":      {"/in-file", destination{"/usr/bin/tool", []link{{"/in-file", "usr/bin/tool/."}}, false, false}},
+		"file as path": {"/usr/bin/tool/..", destination{"/usr/bin", nil, false, false}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := (&lookup{host: h}).trace(test.path); !reflect.DeepEqual(got, test.want) {
@@ -212,10 +212,47 @@ func TestTrace(t *testing.T) {
 	t.Run("replaced link", func(t *testing.T) {
 		h := newHost(t, "/etc/resolv.conf -> /run/missing")
 		h.replaced = []string{"/etc/resolv.conf"}
-		if got, want := (&lookup{host: h}).trace("/etc/resolv.conf"), (destination{"/etc/resolv.conf", nil, true}); !reflect.DeepEqual(got, want) {
+		if got, want := (&lookup{host: h}).trace("/etc/resolv.conf"), (destination{"/etc/resolv.conf", nil, true, false}); !reflect.DeepEqual(got, want) {
 			t.Errorf("got %+v, want %+v", got, want)
 		}
 	})
+}
+
+// TestTraceInSandbox checks that a link in a mount leads to both places: to what programs find there, and to the file on the host.
+func TestTraceInSandbox(t *testing.T) {
+	h := newHost(t, "/var/run -> /run", "/run/socket", "/srv/first -> second", "/srv/second -> /data/third", "/srv/third", "/data/third", "/srv/directory/x", "/opt/link -> /run")
+	v := newView(h)
+	for _, m := range []netns.Mount{{Source: "/", Target: "/host"}, {Source: "/srv", Target: "/data"}, {Target: "/run", Type: "tmpfs"}} {
+		v.node(m.Target).rule = &rule{kind: mounted, mount: m}
+	}
+	v.node("/opt").rule = &rule{kind: allowed}
+	run := link{"/var/run", "/run"}
+	for name, test := range map[string]struct {
+		path string
+		want []destination
+	}{
+		"no link":     {"/data/directory/x", []destination{{"/data/directory/x", nil, true, false}}},
+		"nowhere":     {"/host/var/run/socket", []destination{{"/run/socket", []link{{"/host/var/run", "/run"}}, false, false}, {"/run/socket", []link{run}, true, true}}},
+		"end of path": {"/host/var/run", []destination{{"/run", []link{{"/host/var/run", "/run"}}, true, false}, {"/run", []link{run}, true, true}}},
+		"chain": { // There is one more destination for each link.
+			"/data/first", []destination{
+				{"/data/third", []link{{"/data/first", "second"}, {"/data/second", "/data/third"}}, true, false},
+				{"/data/third", []link{{"/srv/first", "second"}, {"/srv/second", "/data/third"}}, true, true},
+				{"/data/third", []link{{"/srv/second", "/data/third"}}, true, true},
+			},
+		},
+		"same path as on the host": {"/opt/link", []destination{{"/run", []link{{"/opt/link", "/run"}}, true, false}}},
+	} {
+		if got := (&lookup{host: h, sandbox: v}).traceAll(test.path); !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s: got\n%+v, want\n%+v", name, got, test.want)
+		}
+	}
+	// The rest of a pattern applies to each of them.
+	search := lookup{host: h, sandbox: v}
+	matches, err := search.find("/host/v*/run/*")
+	if want := []match{{"/host/var/run/socket", destination{"/run/socket", []link{run}, true, true}}}; err != nil || !reflect.DeepEqual(matches, want) {
+		t.Errorf("got (%+v, %v), want %+v", matches, err, want)
+	}
 }
 
 func TestPermissions(t *testing.T) {

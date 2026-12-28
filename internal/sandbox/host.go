@@ -42,6 +42,8 @@ type lookup struct {
 	// sandbox is the file system to which the paths belong. If it is nil, this is the host.
 	sandbox  *view
 	failures []failure
+	// parent is another lookup that gets the failures instead, if it is not nil.
+	parent *lookup
 }
 
 // failure is the reason why nothing is known about a file of the host, or about the entries of a directory.
@@ -52,6 +54,10 @@ type failure struct {
 
 // failed remembers an error, unless it means that the file does not exist.
 func (l *lookup) failed(path string, err error) {
+	if l.parent != nil {
+		l.parent.failed(path, err)
+		return
+	}
 	if err != nil && !slices.ContainsFunc([]error{unix.ENOENT, unix.ENOTDIR, unix.ELOOP, unix.ENAMETOOLONG}, func(missing error) bool {
 		return errors.Is(err, missing)
 	}) {
@@ -72,6 +78,16 @@ type destination struct {
 	file   string // the path without symbolic links, or the one that the file would have if it does not exist
 	links  []link // the links on the way
 	exists bool
+	// onHost says that a search in the sandbox has led to the host. The paths are those of the host then.
+	onHost bool
+}
+
+// of returns the lookup for the file system to which the paths of a destination belong.
+func (l *lookup) of(d destination) *lookup {
+	if l.sandbox == nil || !d.onHost {
+		return l
+	}
+	return &lookup{host: l.host, parent: l}
 }
 
 // match is a file or directory for which a path or pattern stands.
@@ -82,7 +98,8 @@ type match struct {
 
 // find returns everything that matches a path or pattern, including links that lead nowhere. As in a shell, "*", "?" and "[…]" do not
 // stand for a dot at the beginning of a name. In this way, a pattern does not include hidden files by accident. "**" as a whole name
-// stands for any number of directories, including none, but it does not follow symbolic links.
+// stands for any number of directories, including none, but it does not follow symbolic links. Because of links, there can be several
+// files for one path, see follow.
 func (l *lookup) find(pattern string) ([]match, error) {
 	matches := []match{{destination: destination{file: "/", exists: true}}}
 	names := splitPath(pattern)
@@ -96,7 +113,7 @@ func (l *lookup) find(pattern string) ([]match, error) {
 		}
 		var next []match
 		for _, directory := range matches {
-			switch {
+			switch l := l.of(directory.destination); {
 			case !directory.exists:
 			case name == "**":
 				next = append(next, l.directoriesIn(directory)...)
@@ -113,7 +130,7 @@ func (l *lookup) find(pattern string) ([]match, error) {
 		matches = next
 	}
 	if strings.HasSuffix(pattern, "/") { // This stands for a directory.
-		matches = slices.DeleteFunc(matches, func(m match) bool { return !m.exists || !l.isDirectory(m.file) })
+		matches = slices.DeleteFunc(matches, func(m match) bool { return !m.exists || !l.of(m.destination).isDirectory(m.file) })
 	}
 	return matches, nil
 }
@@ -123,7 +140,11 @@ func (l *lookup) enter(directory match, name string) []match {
 	if _, exists := l.readLink(path.Join(directory.file, name)); !exists {
 		return nil
 	}
-	return []match{{directory.name + "/" + name, l.follow(directory.destination, []string{name})}}
+	var result []match
+	for _, found := range l.follow(directory.destination, []string{name}) {
+		result = append(result, match{directory.name + "/" + name, found})
+	}
+	return result
 }
 
 // directoriesIn returns the directory itself and all directories below it that are not hidden.
@@ -131,7 +152,8 @@ func (l *lookup) directoriesIn(directory match) []match {
 	result := []match{directory}
 	for _, entry := range l.entries(directory.file) {
 		if entry.isDirectory && !strings.HasPrefix(entry.name, ".") {
-			below := destination{file: path.Join(directory.file, entry.name), links: directory.links, exists: true}
+			below := directory.destination
+			below.file = path.Join(directory.file, entry.name)
 			result = append(result, l.directoriesIn(match{directory.name + "/" + entry.name, below})...)
 		}
 	}
@@ -191,13 +213,21 @@ func compilePattern(pattern string) (func(name string) bool, error) {
 type link struct{ path, text string }
 
 // trace follows a path and the symbolic links in it.
-func (l *lookup) trace(name string) destination {
-	return l.follow(destination{file: "/"}, splitPath(name))
+func (l *lookup) trace(name string) destination { return l.traceAll(name)[0] }
+
+// traceAll is like trace, but it returns all destinations, see follow.
+func (l *lookup) traceAll(name string) []destination {
+	return l.follow(destination{file: "/", exists: true}, splitPath(name))
 }
 
-// follow is like trace, but the names continue a path that leads to an existing file or directory.
-func (l *lookup) follow(start destination, names []string) destination {
+// follow is like trace, but the names continue a path that leads to an existing file or directory. In the sandbox, a link in a mount can
+// lead to another file than on the host. The first result is the destination in the sandbox, and the others are those on the host.
+func (l *lookup) follow(start destination, names []string) []destination {
 	where, links := start.file, slices.Clip(start.links)
+	var others []destination
+	end := func(file string, exists bool) []destination {
+		return append([]destination{{file: file, links: links, exists: exists, onHost: start.onHost}}, others...)
+	}
 	for len(names) > 0 {
 		if inProc(where) && !slices.Contains(names, "..") {
 			// The links in /proc depend on the process that uses them. In the sandbox, there is a new /proc.
@@ -209,22 +239,26 @@ func (l *lookup) follow(start destination, names []string) destination {
 			exists = l.isDirectory(where)
 		}
 		if !exists {
-			return destination{file: path.Join(append([]string{where}, names...)...), links: links}
+			return end(path.Join(append([]string{where}, names...)...), false)
 		}
 		names = names[1:]
 		if text == "" {
 			where = next
 			continue
 		}
+		if file, _ := l.locate(next); file != "" && file != next {
+			directory := destination{file: path.Dir(file), exists: true, onHost: true}
+			others = append(others, l.of(directory).follow(directory, append([]string{path.Base(file)}, names...))...)
+		}
 		if links = append(links, link{next, text}); len(links) > maxLinks {
-			return destination{file: next, links: links}
+			return end(next, false)
 		}
 		if path.IsAbs(text) {
 			where = "/"
 		}
 		names = append(splitPath(text), names...)
 	}
-	return destination{file: path.Join(append([]string{where}, names...)...), links: links, exists: true}
+	return end(path.Join(append([]string{where}, names...)...), true)
 }
 
 // locate returns the path of a file on the host. If this is not a file of the host, the path is empty. The node contains the rules for
@@ -252,6 +286,9 @@ func (l *lookup) readLink(name string) (text string, exists bool) {
 		text, err = os.Readlink(l.root + file)
 	}
 	l.failed(file, err)
+	if err != nil && n != nil && n.link != "" { // The link takes this place if the directory is excluded.
+		return n.link, true
+	}
 	return text, err == nil || n.isPlace()
 }
 

@@ -498,6 +498,14 @@ func TestPaths(t *testing.T) {
 		expectText(t, inSandbox(t, rules, script), want+"Read-only file system\nnot removed\n")
 		checkFile(t, "tree/key", "secret")
 
+		// These are files of the host in a mount. The directories of the sandbox with the same paths remain, and so does the one to which
+		// the link /var/run leads there.
+		script = `stat --format '%a %n' /host/run/systemd /host/tmp; echo x > /run/new; echo x > /tmp/new; cat /run/new /tmp/new`
+		expectText(t, inSandbox(t, sandbox(`{"bind": [["/host", "/"]], "blacklist": ["/host/var/run/systemd", "/host/tm*"]}`), script),
+			"0 /host/run/systemd\n0 /host/tmp\nx\nx\n")
+		expectText(t, inSandbox(t, sandbox(`{"bind": [["/host", "/"]], "blacklist": ["/host/*"]}`), "stat --format '%a %n' /host/home /host/run /host/tmp /host/var; ls -d /host/usr/bin /run /tmp"),
+			"0 /host/home\n0 /host/run\n0 /host/tmp\n0 /host/var\n/host/usr/bin\n/run\n/tmp\n")
+
 		// the test test_blacklist of the Python version
 		got := pallium(t, "exec", `{"sandbox": {"paths": {"mode": "base", "blacklist": ["/tmp"], "whitelist": ["/*"]}}}`, "ls", "/tmp")
 		got.expect(t, 2, "", "ls: cannot access '/tmp': No such file or directory\n")

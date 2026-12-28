@@ -68,8 +68,13 @@ type rule struct {
 // node is a file or directory in the sandbox. Those without a rule have the content that results from the rule for the
 // next directory above them. All methods except apply also work without a node, as if there were no rules.
 type node struct {
-	path     string
-	rule     *rule
+	path string
+	rule *rule
+	// excluded says that the file of the host with this path is excluded, although the rule is about something else that takes its
+	// place. Programs could see the file at another path.
+	excluded bool
+	// conflict is an error if two patterns contradict each other, unless there is a rule for the path itself.
+	conflict error
 	link     string // the text of a symbolic link, if this is one
 	children []*node
 	names    map[string]*node // the same nodes by their names
@@ -137,6 +142,12 @@ func (n *node) contains(f func(*node) bool) bool {
 
 func (n *node) hasRule(kind kind) bool { return n != nil && n.rule != nil && n.rule.kind == kind }
 
+// excludesFile says whether programs have no access to the file of the host with this path, wherever they see it.
+func (n *node) excludesFile() bool { return n.hasRule(denied) || n != nil && n.excluded }
+
+// protects says whether the file of the host with this path, or something in it, is excluded.
+func (n *node) protects() bool { return n.excludesFile() || n.contains((*node).excludesFile) }
+
 // isPlace says whether there is a mount in this directory. If the directory does not exist, the init process creates it.
 func (n *node) isPlace() bool {
 	return n.contains(func(child *node) bool { return child.hasRule(allowed) || child.hasRule(mounted) })
@@ -149,7 +160,17 @@ func (n *node) apply(r rule) error {
 	case r.pattern && !old.pattern, old.custom && !r.custom:
 		return nil
 	case old.custom && old.kind != r.kind:
-		return fmt.Errorf("the rules for %s contradict each other: it is both %v and %v", n.path, old.kind, r.kind)
+		err := fmt.Errorf("the rules for %s contradict each other: it is both %v and %v", n.path, old.kind, r.kind)
+		if r.pattern { // Then, the old rule is one for a pattern as well.
+			n.conflict, err = err, nil
+		}
+		return err
+	}
+	if n.hasRule(denied) && r.kind == mounted { // The mount only takes the place of the file at this path.
+		n.excluded = true
+	}
+	if !r.pattern {
+		n.conflict = nil
 	}
 	n.rule = &r
 	return nil
@@ -213,8 +234,8 @@ func (v *view) isMounted(name string, original bool) bool {
 		}
 		source, isExcluded := v.existing(n.rule.mount.Source), false
 		for _, part := range splitPath(strings.TrimPrefix(name, n.rule.mount.Source)) {
-			if source = source.child(part); source.hasRule(denied) || source.hasRule(allowed) {
-				isExcluded = source.rule.kind == denied
+			if source = source.child(part); source.excludesFile() || source.hasRule(allowed) {
+				isExcluded = source.excludesFile()
 			}
 		}
 		return !isExcluded
@@ -234,8 +255,9 @@ func (v *view) add(pattern string, r rule) error {
 }
 
 // excludeVisible excludes the files that programs see at a path or pattern. They can be other ones than those of the host with this path,
-// because of the mounts and because the links on the way lead to another place. The rule is always at the path on the host, so that a
-// file is not available at any path. All mounts have to be known already.
+// because of the mounts and because the links on the way lead to another place. If a link in a mount leads to a different file on the
+// host, the user could mean either of them, so both are excluded. The rule is always at the path on the host, so that a file is not
+// available at any path. All mounts have to be known already.
 func (v *view) excludeVisible(pattern string) error {
 	return v.addFound(&lookup{host: v.host, sandbox: v}, pattern, rule{kind: denied, custom: true})
 }
@@ -247,8 +269,9 @@ func (v *view) addFound(search *lookup, pattern string, r rule) error {
 		return err
 	}
 	name := path.Join("/", pattern)
-	isSingle := !isPattern(pattern) || len(matches) == 1 && matches[0].name == name
+	isSingle := !isPattern(pattern) || len(matches) > 0 && !slices.ContainsFunc(matches, func(m match) bool { return m.name != name })
 	r.pattern = !isSingle
+	exists := false
 	for _, m := range matches {
 		if r.kind == allowed {
 			for _, link := range m.links {
@@ -274,21 +297,28 @@ func (v *view) addFound(search *lookup, pattern string, r rule) error {
 		if r.kind == allowed && r.custom {
 			v.checkLinks(search, m.destination)
 		}
-		file, n := search.locate(m.file)
-		if file == "" || n.hasRule(mounted) || search.isNew(m.file) { // The rule is about the mount itself, or about a directory for it.
+		fileSystem := search.of(m.destination)
+		file, n := fileSystem.locate(m.file)
+		isNew := fileSystem.isNew(m.file)
+		exists = exists || !isNew
+		if file == "" || n.hasRule(mounted) || isNew { // The rule is about the mount itself, or about a directory for it.
 			file = m.file
+		}
+		if own, _ := search.locate(file); own != file && (file != m.file || m.onHost) {
+			v.node(file).excluded = true // The path in the rule is another one, so the rule is not about what programs see at this one.
+			continue
 		}
 		if err := v.node(file).apply(r); err != nil {
 			return err
 		}
 	}
 	if r.kind == denied && isSingle {
-		target := search.trace(name)
-		exists := len(matches) > 0 && matches[0].exists && !search.isNew(target.file)
-		if exists || len(search.failures) > 0 {
-			v.checkLinks(search, target)
-		} else {
-			v.checkMissing(search, target, pattern)
+		for _, target := range search.traceAll(name) {
+			if fileSystem := search.of(target); exists || len(search.failures) > 0 {
+				v.checkLinks(fileSystem, target)
+			} else {
+				v.checkMissing(fileSystem, target, pattern)
+			}
 		}
 	}
 	v.checkFailures(pattern, r.kind, search.failures)
@@ -457,6 +487,10 @@ func (v *view) mounts() (layout, error) {
 			return layout{}, err
 		}
 	}
+	var err error
+	if v.root.contains(func(n *node) bool { err = n.conflict; return err != nil }) {
+		return layout{}, err
+	}
 	b := builder{view: v, layout: layout{mounts: []netns.Mount{emptyDirectory("/")}, warnings: v.warnings}}
 	b.addEntries("/", &v.root, content{kind: nothing, origin: "/", rules: &v.root})
 	for i := range b.mounts {
@@ -532,7 +566,7 @@ func (b *builder) add(target string, n *node, c content) {
 			c = content{origin: target, rules: n}
 		}
 		c.kind = hostFile
-	case isHost && n.hasRule(denied), !isHost && c.rules.hasRule(denied):
+	case c.rules.excludesFile():
 		b.exclude(target, n, c, true)
 		c.kind = nothing
 	case n.hasRule(denied) && n.rule.custom:
@@ -607,8 +641,7 @@ func (b *builder) needsProtection(n *node, c content) bool {
 	if c.kind != hostFile || !c.changeable {
 		return false
 	}
-	hasRules := n.contains(func(child *node) bool { return child.hasRule(denied) || child.hasRule(mounted) }) ||
-		c.rules.contains(func(child *node) bool { return child.hasRule(denied) })
+	hasRules := n.contains(func(child *node) bool { return child.hasRule(denied) || child.hasRule(mounted) }) || c.rules.protects()
 	if !hasRules {
 		return false
 	}

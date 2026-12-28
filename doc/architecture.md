@@ -1000,8 +1000,11 @@ available at any place.
 The paths in `blacklist` are also those that programs see. In the sandbox, they can lead to another file than on the
 host: the home directory of a virtual user exists only there, and a link in a mount can lead somewhere else. That is why
 pallium looks them up twice, first on the host and then, as soon as all mounts are known, in the file system of the
-sandbox (`excludeVisible`). In both cases, the rule is at the path on the host. `lookup` has the same functions for both
-file systems.
+sandbox (`excludeVisible`). `lookup` has the same functions for both file systems. If a link in a mount leads to
+different files in the sandbox and on the host, the user could mean either of them, so pallium excludes both. In all
+cases, the rule is at the path on the host. The profile can use this path for something else, for example `/run` for a
+new directory, while the file of the host is available in a mount of `/`. That is why a node of the tree has a separate
+property for the file of the host (`node.excluded`).
 
 **Directories without a rule.** The root directory, and others that are only there because of what is in them, are new
 and empty. The home directory is a private one in memory (`host.home`), and all others are read-only.
