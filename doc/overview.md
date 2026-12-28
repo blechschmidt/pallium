@@ -20,6 +20,9 @@ A profile consists of the following properties. All of them are optional, so `{}
 If a profile contains an unknown property or an invalid value, pallium reports all mistakes and does not start a session.
 Otherwise, a misspelled property could result in a session that protects you less than you expect.
 
+A profile can contain passwords. Make sure in this case that no other user can read the file, for example with
+`chmod 600 ~/.config/pallium/profiles/my_profile.json`.
+
 ## Chain definition
 
 The chain of hops is defined using the `chain` property of the object [`network`](#network). The first hop uses the

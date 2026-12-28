@@ -257,8 +257,9 @@ func TestDebug(t *testing.T) {
 	dirs, profiles := newUser(t)
 	secret := writeProfile(t, profiles, "secret", `{"network": {"chain": [
 		{"type": "socks", "address": "192.0.2.1:1080", "username": "anna", "password": "Rosebud"},
-		{"type": "script", "path": "/bin/setup", "TOKEN": "Rosebud", "dns": ["tcp://192.0.2.53"]}
-	]}, "run": {"command": ["id", "-u"]}}`)
+		{"type": "script", "path": "/bin/setup", "TOKEN": "Rosebud", "dns": ["tcp://192.0.2.53"]},
+		{"type": "tor", "tor_args": ["--Socks5ProxyPassword", "Rosebud"]}
+	]}, "run": {"command": ["curl", "--user", "anna:Rosebud", "https://example.com"]}}`)
 	writeProfile(t, profiles, "invalid", "{")
 	addSession(t, dirs, secret, 1)
 
@@ -307,7 +308,9 @@ HOP | INIT PROCESS | NETWORK NAMESPACE | CHANGES TO /ETC
 		for _, want := range []string{
 			"Network.Chain[0]: socks\n", "Network.Chain[0].Address: 192.0.2.1:1080\n", "Network.Chain[0].Username: \"anna\"\n",
 			"Network.Chain[0].Password: hidden\n", `Network.Chain[1].Variables: ["TOKEN"] with hidden values` + "\n",
-			"Network.Chain[1].DNS[0]: tcp://192.0.2.53\n", "Network.Chain[0].DNS: default\n", "Network.Bridge: none\n", "Run.Command[1]: \"-u\"\n",
+			"Network.Chain[1].DNS[0]: tcp://192.0.2.53\n", "Network.Chain[0].DNS: default\n", "Network.Bridge: none\n",
+			"Network.Chain[1].Command: \"/bin/setup\", hidden arguments: 0\n", "Network.Chain[2].Args: hidden arguments: 2\n",
+			"Run.Command: \"curl\", hidden arguments: 3\n",
 		} {
 			if !strings.Contains(profile.stdout, want) {
 				t.Errorf("got %+v, want %q", profile, want)

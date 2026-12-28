@@ -366,7 +366,8 @@ pallium exec '{"network": {"chain": [{"type": "tor"}]}}' curl https://check.torp
 generate-profile | pallium shell -
 ```
 
-If the profile comes from standard input, the program in the session uses the terminal as its standard input.
+If the profile comes from standard input, the program in the session uses the terminal as its standard input. Other
+users of the system can see the arguments of a running program, so a profile with a password should not be one of them.
 
 ### stop
 
@@ -413,7 +414,7 @@ not a terminal.
 |----------------------------------|-----------------------------------------------------------------------------------------------------------|
 | `system`                         | Shows the same as `pallium debug`                                                                         |
 | `profiles`                       | Lists all profiles, and the mistakes in them                                                              |
-| `profile <config>`               | Shows how pallium interprets a profile, with all defaults but without passwords                           |
+| `profile <config>`               | Shows how pallium interprets a profile, with all defaults but without passwords and arguments of programs |
 | `session <config> [<index>]`     | Shows the processes and namespaces of a session                                                           |
 | `capture <config> [<directory>]` | Runs a profile and records the packets on each of its network links in files for `tcpdump` and Wireshark |
 | `help`, `exit`                   | Lists the commands, or leaves the console                                                                 |

@@ -301,11 +301,17 @@ func describe(b *strings.Builder, name string, v reflect.Value) {
 			}
 		}
 	case reflect.Slice:
-		if v.Len() == 0 {
+		switch {
+		case v.Len() == 0:
 			fmt.Fprintf(b, "%s: %s\n", name, map[bool]string{true: "default", false: "none"}[v.IsNil()])
-		}
-		for i := range v.Len() {
-			describe(b, fmt.Sprintf("%s[%d]", name, i), v.Index(i))
+		case strings.HasSuffix(name, ".Command"): // The arguments of programs can contain passwords.
+			fmt.Fprintf(b, "%s: %q, hidden arguments: %d\n", name, v.Index(0), v.Len()-1)
+		case strings.HasSuffix(name, ".Args"):
+			fmt.Fprintf(b, "%s: hidden arguments: %d\n", name, v.Len())
+		default:
+			for i := range v.Len() {
+				describe(b, fmt.Sprintf("%s[%d]", name, i), v.Index(i))
+			}
 		}
 	case reflect.Map: // The variables of a script can contain passwords.
 		names := make([]string, 0, v.Len())
