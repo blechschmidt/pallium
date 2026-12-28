@@ -79,6 +79,28 @@ func TestReplaceFiles(t *testing.T) {
 		t.Errorf("the old version has changed: %q", buffer[:n])
 	}
 
+	// The directory of the file can be a link, but not to a directory of the host.
+	for name, target := range map[string]string{"linked": filepath.Dir(host), "relative": "../" + filepath.Base(directory) + "/new", "inside": "new/directory"} {
+		if err := os.Symlink(target, filepath.Join(directory, name)); err != nil {
+			t.Fatal(err)
+		}
+		files := map[string]File{"/etc/" + name + "/host": {Content: []byte("changed"), Mode: 0o644}}
+		if err := e.replace(files); (err == nil) != (name == "inside") {
+			t.Errorf("%s: got the error %v", name, err)
+		}
+		e.addMounts([]Mount{{Source: "/etc/" + name + "/host", Target: "/other"}}) // Now, it remains the same file.
+		e.replace(files)
+	}
+	if content, err := os.ReadFile(host); err != nil || string(content) != "host" {
+		t.Errorf("a file of the host has changed: %q (%v)", content, err)
+	}
+	if entries, err := os.ReadDir(filepath.Dir(host)); err != nil || len(entries) != 1 {
+		t.Errorf("a directory of the host contains %v (%v)", entries, err)
+	}
+	if content, err := os.ReadFile(directory + "/new/directory/host"); err != nil || string(content) != "changed" {
+		t.Errorf("got the content %q (%v) in a linked directory", content, err)
+	}
+
 	// If something is mounted, the file remains the same, unless a program has replaced it.
 	path := filepath.Join(directory, "file")
 	stat := func() os.FileInfo {

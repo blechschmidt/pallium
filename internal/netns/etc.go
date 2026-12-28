@@ -2,6 +2,7 @@ package netns
 
 import (
 	"bytes"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"maps"
@@ -75,35 +76,42 @@ func (e *etc) replace(files map[string]File) error {
 	return nil
 }
 
+// replaceFile replaces a file. No symbolic link in the path can lead out of the overlay, because the files there belong to the host.
 func (e *etc) replaceFile(path string, version File) error {
-	name := sysutil.DescriptorPath(e.directory) + strings.TrimPrefix(path, etcDirectory)
-	if e.pinned[path] && rewrite(name, version) == nil {
-		return nil
-	}
-	// Programs see either the old or the new version. A symbolic link is not followed, because it could lead to a file of the
-	// host.
-	if err := os.MkdirAll(filepath.Dir(name), createdMode); err != nil {
+	overlay, err := os.OpenRoot(sysutil.DescriptorPath(e.directory))
+	if err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(filepath.Dir(name), ".pallium-*")
+	defer overlay.Close()
+	name := strings.TrimPrefix(path, etcDirectory+"/")
+	if e.pinned[path] && rewrite(overlay, name, version) == nil {
+		return nil
+	}
+	// Programs see either the old or the new version.
+	directory := filepath.Dir(name)
+	if err := overlay.MkdirAll(directory, createdMode); err != nil {
+		return err
+	}
+	temporary := filepath.Join(directory, ".pallium-"+rand.Text())
+	file, err := overlay.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
 	_, err = file.Write(version.Content) // Until now, only the owner has access.
 	err = errors.Join(err, file.Chmod(version.Mode), file.Close())
 	if err == nil {
-		err = os.Rename(file.Name(), name)
+		err = overlay.Rename(temporary, name)
 	}
 	if err != nil {
-		return errors.Join(err, os.Remove(file.Name()))
+		return errors.Join(err, overlay.Remove(temporary))
 	}
 	return nil
 }
 
 // rewrite changes the content of an existing file. It fails if a program with root privileges has replaced the file by something
 // else.
-func rewrite(path string, version File) error {
-	file, err := os.OpenFile(path, os.O_WRONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+func rewrite(overlay *os.Root, name string, version File) error {
+	file, err := overlay.OpenFile(name, os.O_WRONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
@@ -113,7 +121,7 @@ func rewrite(path string, version File) error {
 		return err
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", path)
+		return fmt.Errorf("%s is not a regular file", name)
 	}
 	// A program can read the file before it gets its new size. Because of the line breaks, it does not see the rest of the old
 	// content then.
