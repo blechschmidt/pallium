@@ -75,6 +75,9 @@ func listen(t *testing.T) (Check, func()) {
 	return check, func() { l.Close() }
 }
 
+// patience is how long a check of a connection that works may take. It usually succeeds at once, but not on a slow computer.
+const patience = 30 * time.Second
+
 func TestRun(t *testing.T) {
 	armedElsewhere := errors.New("unit already loaded")
 	tests := []struct {
@@ -181,8 +184,10 @@ func TestRun(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			check, stop := listen(t)
+			checkTimeout := patience
 			if test.offline {
 				stop()
+				checkTimeout = 50 * time.Millisecond
 			}
 			marker := filepath.Join(t.TempDir(), "marker")
 			var log strings.Builder
@@ -190,7 +195,7 @@ func TestRun(t *testing.T) {
 			opts := Options{
 				After:        time.Minute,
 				Checks:       []Check{check},
-				CheckTimeout: 50 * time.Millisecond,
+				CheckTimeout: checkTimeout,
 				Logf:         func(format string, args ...any) { fmt.Fprintf(&log, format+"\n", args...) },
 				timer:        &timer,
 			}
@@ -236,9 +241,10 @@ func TestRunConnectionLost(t *testing.T) {
 	}()
 	var log strings.Builder
 	status := Run(t.Context(), Options{
-		After:        time.Minute,
-		Checks:       []Check{kept, lost},
-		CheckTimeout: 50 * time.Millisecond,
+		After:  time.Minute,
+		Checks: []Check{kept, lost},
+		// Before the command, both connections have to work within this time. Afterwards, the lost one fails until it is over.
+		CheckTimeout: 2 * time.Second,
 		Logf:         func(format string, args ...any) { fmt.Fprintf(&log, format+"\n", args...) },
 		timer:        timer,
 	}, []string{"sh", "-c", "touch " + fifo + "; until [ -e " + fifo + ".stopped ]; do sleep 0.01; done"})
@@ -270,7 +276,7 @@ func TestRunWithoutChecks(t *testing.T) {
 func TestRunMissingCommand(t *testing.T) {
 	check, _ := listen(t)
 	timer := &fakeTimer{}
-	opts := Options{After: time.Minute, Checks: []Check{check}, CheckTimeout: time.Second, Logf: t.Logf, timer: timer}
+	opts := Options{After: time.Minute, Checks: []Check{check}, CheckTimeout: patience, Logf: t.Logf, timer: timer}
 	for _, command := range [][]string{nil, {"pallium-command-that-does-not-exist"}} {
 		if status := Run(t.Context(), opts, command); status != ExitRefused {
 			t.Errorf("status of %v = %d, want %d", command, status, ExitRefused)
@@ -285,7 +291,7 @@ func TestRunMissingCommand(t *testing.T) {
 func TestRunForwardsSignals(t *testing.T) {
 	check, _ := listen(t)
 	timer := &fakeTimer{}
-	opts := Options{After: time.Minute, Checks: []Check{check}, CheckTimeout: time.Second, Logf: t.Logf, timer: timer}
+	opts := Options{After: time.Minute, Checks: []Check{check}, CheckTimeout: patience, Logf: t.Logf, timer: timer}
 	if status := Run(t.Context(), opts, []string{"sh", "-c", "kill -TERM $PPID; exec sleep 30"}); status != 143 {
 		t.Errorf("status = %d, want 143", status)
 	}
