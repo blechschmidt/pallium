@@ -378,7 +378,7 @@ left of the session.
 `pallium cp --from my_profile /file/in/sandbox.txt /file/on/host.txt` copies a file from within the `my_profile` sandbox
 to the host. The command supports recursive copying of directories through the `-r` flag.
 With `pallium cp --from sandbox1 /file/in/sandbox1.txt --to sandbox2 /file/in/sandbox2.txt`, a file can be
-moved between sandboxes. Without `--from` or `--to`, the respective arguments refer to paths on the host.
+copied between sandboxes. Without `--from` or `--to`, the respective arguments refer to paths on the host.
 
 The profiles must have a running session. The parameter `-s` selects the session of both profiles. Relative paths in a
 sandbox start in its root directory. If the destination is an existing directory, the copy is created in this directory.
@@ -416,7 +416,7 @@ not a terminal.
 | `profiles`                       | Lists all profiles, and the mistakes in them                                                              |
 | `profile <config>`               | Shows how pallium interprets a profile, with all defaults but without passwords and arguments of programs |
 | `session <config> [<index>]`     | Shows the processes and namespaces of a session                                                           |
-| `capture <config> [<directory>]` | Runs a profile and records the packets on each of its network links in files for `tcpdump` and Wireshark |
+| `capture <config> [<directory>]` | Runs a profile and records the packets on each of its network links in files for `tcpdump` and Wireshark  |
 | `help`, `exit`                   | Lists the commands, or leaves the console                                                                 |
 
 The console only knows these commands and cannot run any code. If you want to control pallium with a program, use its

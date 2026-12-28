@@ -710,7 +710,8 @@ program ─────┼── next ── ppp0 ═══ eth1 (macvlan) ─�
   to the network, `/etc` and `/run` are restricted to the set.
 - **State:** `pppd` stores the DNS servers in `/etc/ppp/resolv.conf`, and a database and a PID file with the name of the
   interface in `/run`. The set has its own version of all these files. As the interface `ppp0` can also exist on the
-  host, the names would be the same.
+  host, the names would be the same. If `/etc/ppp` is a link with an absolute path or to a place outside of `/etc`, its
+  files would be those of the host, so the hop fails.
 - **Start:** pallium waits until there is an interface of the type PPP with a default route, which `pppd` sets last.
 
 #### Scripts
