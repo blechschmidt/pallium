@@ -519,7 +519,7 @@ SBX-16 is not necessary: the Python version never uses these options, and in Go,
 | NET-16 | Applications cannot reach services on the loopback interface of the host | `pallium/slirp.py:63` | `pallium/slirp.py` | `internal/netstack`, `internal/slirp`, `internal/network` | `integration.TestHostLoopback` | pass |
 | NET-17 | A separate routing table sends the traffic of the next namespace into the tunnel of a proxy hop | `pallium/hops/socks.py:52`, `pallium/hops/hop.py:18` | `pallium/hops/socks.py`, `pallium/hops/hop.py` | `internal/network`, `internal/tunnel` | `integration.TestSOCKS/root/policy_routing`, `integration.TestSOCKS/tester/policy_routing` | pass |
 | NET-18 | The first namespace uses the DNS servers of the host. In Go, this works without root even if they only answer the host itself | `pallium/profiles.py:1270` | `pallium/profiles.py` | `internal/session`, `internal/netstack`, `internal/slirp` | `integration.TestSlirp/local_dns` | pass |
-| NET-19 | A session ends together with its command. In Go, everything that the programs have sent before still arrives | `pallium/profiles.py:1277` | `pallium/profiles.py`, `pallium/slirp.py` | `internal/session`, `internal/network`, `internal/netstack`, `internal/slirp`, `internal/netns` | `TestDelayedStart`, `integration.TestSessionEnd` | pass |
+| NET-19 | A session ends together with its command. In Go, everything that the programs have sent before still arrives | `pallium/profiles.py:1277` | `pallium/profiles.py`, `pallium/slirp.py` | `internal/session`, `internal/network`, `internal/netstack`, `internal/slirp`, `internal/netns` | `TestDelayedStart`, `TestManyDelayedStarts`, `integration.TestSessionEnd` | pass |
 
 ## Bridge behavior
 

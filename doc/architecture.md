@@ -234,8 +234,11 @@ messages:
   the user, which is often not available in a [sandbox](#sandbox).
 - The init process collects all ended processes in its PID namespace, including those whose parents have ended. For
   this, it calls `wait4` for any child, even while it starts a program. Another program can delay this start, for
-  example with a lease on the file, and the ends of all others must still be reported. A program can thus end before the
-  init process knows its ID, so it remembers the unknown processes that it collects meanwhile.
+  example with a lease on the file, and the ends of all others must still be reported. Such a start keeps one of the
+  threads busy that execute Go code. That is why the init process has at least 16 of them, and always more than starts
+  at the same time. Go would also have to stop all threads to collect garbage, so this only happens between two starts,
+  or if the process needs more than 64 MiB. A program can also end before the init process knows its ID, so it remembers
+  the unknown processes that it collects meanwhile.
 - Programs cannot end the init process with `kill`. With `sigqueue`, however, they can send it a signal such as
   `SIGSEGV` that looks like a fault of the init process itself to the Go runtime. The session then ends together with
   all of its programs. A program of the same user could also end all others directly.

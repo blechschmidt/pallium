@@ -92,6 +92,30 @@ func init() {
 		<-program.done
 		return 0
 	})
+
+	// This one prints how often the server has collected garbage before and after the last of the given number of starts.
+	reexec.Register("test-garbage", func([]string) int {
+		s := newServer(false, Restrictions{})
+		for i := range startsPerCollection {
+			if i == startsPerCollection-1 {
+				fmt.Print(collections(), " ")
+			}
+			program, err := s.fork("/bin/true", []string{"true"}, &syscall.ProcAttr{}, func() error { return nil })
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+			<-program.done
+		}
+		fmt.Print(collections())
+		return 0
+	})
+}
+
+func collections() uint32 {
+	var stats runtime.MemStats
+	runtime.ReadMemStats(&stats)
+	return stats.NumGC
 }
 
 // killDescendants replaces the end of the PID namespace. All orphans are children of the server, because it is a
@@ -121,6 +145,7 @@ func startServer(t *testing.T, args ...string) *Namespace {
 	cmd := reexec.Command("test-server", args...)
 	cmd.ExtraFiles = []*os.File{file}
 	cmd.Stderr = os.Stderr
+	cmd.Env = append(os.Environ(), "GOMAXPROCS=1") // as on a computer with a single processor
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -361,6 +386,14 @@ func TestMainThread(t *testing.T) {
 	}
 }
 
+// TestGarbage checks that the server collects garbage from time to time, but only between two starts, because Go would have to wait for
+// the end of each start.
+func TestGarbage(t *testing.T) {
+	if out, err := reexec.Command("test-garbage").CombinedOutput(); err != nil || string(out) != "0 1" {
+		t.Errorf("got %q (%v)", out, err)
+	}
+}
+
 func TestProgramErrors(t *testing.T) { forEachServer(t, testProgramErrors) }
 
 func testProgramErrors(t *testing.T, n *Namespace) {
@@ -577,8 +610,9 @@ func testDelayedStart(t *testing.T, n *Namespace) {
 	} else if err != nil {
 		t.Fatal(err)
 	}
+	environment := append(os.Environ(), "LARGE="+strings.Repeat("x", 100<<10))
 	exitStatus := func(args ...string) string {
-		process, err := n.Start(t.Context(), Program{Args: args})
+		process, err := n.Start(t.Context(), Program{Args: args, Env: environment})
 		if err != nil {
 			return err.Error()
 		}
@@ -593,8 +627,10 @@ func testDelayedStart(t *testing.T, n *Namespace) {
 			t.Fatal(err)
 		}
 	}
-	if got, want := exitStatus("sh", "-c", "exit 3"), "3 <nil>"; got != want {
-		t.Errorf("another program has the exit status %s, want %s", got, want)
+	for range 10 { // By default, Go would collect garbage because of the large environments.
+		if got, want := exitStatus("sh", "-c", "exit 3"), "3 <nil>"; got != want {
+			t.Fatalf("another program has the exit status %s, want %s", got, want)
+		}
 	}
 	select {
 	case got := <-delayed:
@@ -610,6 +646,84 @@ func testDelayedStart(t *testing.T, n *Namespace) {
 	}
 }
 
+// TestManyDelayedStarts checks that the init process still notices the end of other programs if it cannot start several ones.
+func TestManyDelayedStarts(t *testing.T) {
+	n := startServer(t)
+	input, end, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer end.Close()
+	other, err := n.Start(t.Context(), Program{Args: []string{"sh", "-c", "read -r line; exit 3"}, Stdin: input})
+	input.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+
+	var files []*os.File
+	release := func() {
+		for _, file := range files {
+			file.Close()
+		}
+	}
+	defer release()
+	results := make(chan string, minThreads+1)
+	directory := t.TempDir()
+	for i := range cap(results) {
+		path := filepath.Join(directory, strconv.Itoa(i))
+		if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 4\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, file)
+		if _, err := unix.FcntlInt(file.Fd(), unix.F_SETLEASE, unix.F_WRLCK); err == unix.EINVAL {
+			t.Skip("the file system does not support leases")
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			process, err := n.Start(t.Context(), Program{Args: []string{path}})
+			if err != nil {
+				results <- err.Error()
+				return
+			}
+			defer process.Close()
+			status, err := process.Wait()
+			results <- fmt.Sprint(status.ExitStatus(), err)
+		}()
+	}
+	for delayed := 0; delayed < minThreads-1; time.Sleep(time.Millisecond) {
+		delayed = 0
+		for _, file := range files {
+			if lease, err := unix.FcntlInt(file.Fd(), unix.F_GETLEASE, 0); err != nil {
+				t.Fatal(err)
+			} else if lease != unix.F_WRLCK { // Somebody waits for its end.
+				delayed++
+			}
+		}
+	}
+	end.Close()
+	ended := time.AfterFunc(10*time.Second, func() {
+		t.Error("the init process does not notice the end of a program")
+		release()
+	})
+	if status, err := other.Wait(); err != nil || status.ExitStatus() != 3 {
+		t.Errorf("the other program has the status %x and the error %v", status, err)
+	}
+	if ended.Stop() {
+		release()
+	}
+	for range files {
+		if got, want := <-results, "4 <nil>"; got != want {
+			t.Errorf("a program has the exit status %s, want %s", got, want)
+		}
+	}
+}
+
 // TestStartDuringEnd checks that no program starts after the init process has begun to end all of them, and that this also ends a
 // program that is just starting.
 func TestStartDuringEnd(t *testing.T) {
@@ -618,7 +732,7 @@ func TestStartDuringEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer null.Close()
-	s := &server{programs: make(map[int]*runningProgram), ending: true}
+	s := &server{programs: make(map[int]*runningProgram), starts: make(chan struct{}, 1), ending: true}
 	prepared := false
 	program, err := s.fork("/bin/sleep", []string{"sleep", "0"}, &syscall.ProcAttr{}, func() error {
 		prepared = true

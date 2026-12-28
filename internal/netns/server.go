@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -29,6 +30,13 @@ const (
 	programGrace = 2 * time.Second
 	// defaultPath is used if a program has no PATH, as in the C library.
 	defaultPath = "/bin:/usr/bin"
+
+	// minThreads is the minimum number of threads that execute Go code, even if there are fewer processors. See [server.fork].
+	minThreads = 16
+	// startsPerCollection is the number of starts after which the process collects garbage, and memoryLimit its size in bytes from which
+	// on it does so at any time. See [server.fork].
+	startsPerCollection = 200
+	memoryLimit         = 64 << 20
 )
 
 // endingSignals are those after which a program has to end soon, see [foregroundGrace]. After others, for example because of
@@ -51,12 +59,15 @@ type server struct {
 	guest     atomic.Pointer[guestKernel]
 	// closing is closed when the session has ended all programs, see [awaitOutput].
 	closing chan struct{}
+	// starts contains a value for each program that is being started, and limits their number, see fork.
+	starts chan struct{}
 
 	// mu protects the following fields. It also makes sure that a signal cannot hit a new process with the same ID.
 	mu       sync.Mutex
 	programs map[int]*runningProgram
 	ending   bool // whether no more programs can be started
 	starting int  // the number of programs that are being started
+	started  int  // the number of those whose start has ended since the last garbage collection
 	// ended contains the processes that the server has collected meanwhile without knowing them. One of them can be such a program.
 	ended map[int]unix.WaitStatus
 }
@@ -90,12 +101,13 @@ type (
 )
 
 func newServer(userNamespace bool, restrictions Restrictions) *server {
+	threads := max(runtime.GOMAXPROCS(0), minThreads)
+	runtime.GOMAXPROCS(threads) // From now on, Go does not adapt it to the system any more.
+	debug.SetGCPercent(-1)      // The server collects garbage itself, see finishStart.
+	debug.SetMemoryLimit(memoryLimit)
 	s := &server{
-		userNamespace: userNamespace, restrictions: restrictions, closing: make(chan struct{}),
+		userNamespace: userNamespace, restrictions: restrictions, closing: make(chan struct{}), starts: make(chan struct{}, threads-1),
 		programs: make(map[int]*runningProgram), ended: make(map[int]unix.WaitStatus),
-	}
-	if runtime.GOMAXPROCS(0) < 2 {
-		runtime.GOMAXPROCS(2) // One of them has to wait for each start of a program, see fork.
 	}
 	ended := make(chan os.Signal, 1) // One is enough, because each signal causes all ended processes to be collected.
 	signal.Notify(ended, syscall.SIGCHLD)
@@ -334,8 +346,16 @@ func (s *server) prepareThread(request programRequest, newUserNamespace bool) er
 // directory is that of the process for others, see [Namespace.OpenRoot].
 //
 // Meanwhile, the server continues to collect processes, because other programs can delay the start for up to a minute, for example
-// with a lease on the file of the program.
+// with a lease on the file of the program. During this time, one of the threads that execute Go code is busy, so there are more of them
+// than starts. If Go collected garbage, it would wait until it can stop all threads, and everything else would stand still. That is why
+// this only happens between two starts, or if the process has become unusually large.
 func (s *server) fork(path string, args []string, attributes *syscall.ProcAttr, prepare func() error) (*runningProgram, error) {
+	select {
+	case s.starts <- struct{}{}:
+		defer func() { <-s.starts }()
+	case <-s.closing:
+		return nil, errInitEnded
+	}
 	if !s.beginStart() {
 		return nil, errInitEnded
 	}
@@ -372,8 +392,13 @@ func (s *server) finishStart(pid int, err error) (*runningProgram, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	status, ended := s.ended[pid]
+	s.started++
 	if s.starting--; s.starting == 0 {
 		clear(s.ended)
+		if s.started >= startsPerCollection {
+			s.started = 0
+			runtime.GC() // No other start can begin as long as this function has locked the mutex.
+		}
 	}
 	program := &runningProgram{server: s, pid: pid, done: make(chan struct{})}
 	switch {
