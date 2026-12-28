@@ -31,8 +31,8 @@ go run ./test/vm/cmd/vmtest shell                              # open a shell in
 
 You need Linux on x86-64, Go, 4 GiB of free memory and 8 GB of disk space, or 15 GB with all [other
 distributions](#other-distributions), but no root privileges. QEMU is used if it is installed. Otherwise, it is
-downloaded from the package archive of the system, if that is Ubuntu or Debian. `sudo ./install.sh --test-dependencies`
-installs Go and QEMU.
+downloaded from the package archive of the system, if that is Ubuntu or Debian. `sudo ./install.sh --no-dependencies
+--test-dependencies` installs Go, QEMU and pallium itself.
 
 The first run also creates the [disk image](#updating-the-disk-image) of the virtual machines. It downloads 2 GB and
 takes about 20 minutes without hardware virtualization.

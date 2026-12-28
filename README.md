@@ -85,8 +85,9 @@ sudo ./install.sh
 
 The installation script needs to be run as root. It compiles pallium and installs it as `/usr/local/bin/pallium`. For
 this, it downloads Go temporarily if it is not installed. The script also tries to automatically install the
-dependencies for the most common use cases of pallium: Tor and gVisor. It will use your package manager to upgrade your
-system and install the dependencies. For security reasons, you will be asked to confirm each installation step.
+dependencies for the most common use cases of pallium: Tor and gVisor. It uses your package manager for Tor and for
+other programs that the script needs. On Arch Linux, this includes an upgrade of the whole system. For security reasons,
+you will be asked to confirm each installation step.
 
 | Option                | Effect                                                                                                                                                            |
 |-----------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -102,6 +103,10 @@ profiles in `/etc/pallium`:
 ```shell
 sudo rm -rf /usr/local/bin/pallium /usr/local/lib/pallium /var/cache/pallium /etc/bash_completion.d/pallium /etc/apparmor.d/pallium
 ```
+
+If you have used the option `--binary` without root privileges, delete `~/.local/bin/pallium` and `~/.cache/pallium`. With
+the option `--test-dependencies`, the script has also created `/usr/local/go` and the links `/usr/local/bin/go` and
+`/usr/local/bin/gofmt`, unless Go was already installed.
 
 ### Manual Installation
 Alternatively, pallium can be compiled by executing the following command in the project folder, which creates the
@@ -152,7 +157,7 @@ should be able to change the executable, because the profile applies to every pr
 abi <abi/4.0>,
 include <tunables/global>
 
-profile pallium /usr/local/bin/pallium flags=(unconfined) {
+profile pallium "/usr/local/bin/pallium" flags=(unconfined) {
   userns,
 
   include if exists <local/pallium>

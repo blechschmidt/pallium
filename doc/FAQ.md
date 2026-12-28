@@ -66,7 +66,10 @@ changed:
 - `pallium debug --pyshell` opens [a console with fixed commands](/README.md#debug) instead of a Python shell.
 
 End all sessions before the update, because the new version cannot stop those of the former one. `install.sh` removes a
-former version that `pip` has installed.
+former version that `pip` has installed. It leaves the programs that the former `install.sh` has downloaded into
+`/usr/local/bin`: `tun2socks`, `slirpnetstack`, `runsc` and `containerd-shim-runsc-v1`. You can delete them if nothing else
+needs them. If you run `install.sh` again afterwards, it installs the version of gVisor with which pallium has been
+tested.
 
 ## Why is it programmed in Go?
 The project started out as a simple script which was straightforward to write in Python. As pallium has grown, the

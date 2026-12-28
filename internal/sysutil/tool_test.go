@@ -122,6 +122,37 @@ func TestLookupCompanion(t *testing.T) {
 			expect(t, "runsc", "usr/lib/pallium/runsc")
 		}
 	})
+	t.Run("group", func(t *testing.T) { // as in /usr/local on some systems with Debian
+		chmod := func(name string, mode fs.FileMode) {
+			t.Helper()
+			if err := os.Chmod(filepath.Join(directory, name), mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, name := range []string{"usr", "usr/lib", "usr/lib/pallium"} {
+			chmod(name, 0o775)
+			expect(t, "runsc", "path/runsc")
+			chmod("usr/bin", 0o775) // The group could also replace pallium.
+			expect(t, "runsc", "usr/lib/pallium/runsc")
+			chmod("usr/bin", 0o775|fs.ModeSticky)
+			expect(t, "runsc", "path/runsc")
+			chmod("usr/bin", 0o775)
+			chmod(name, 0o777)
+			expect(t, "runsc", "path/runsc")
+			chmod(name, 0o775)
+			if os.Getuid() == 0 { // Only root can always change the group of a file.
+				if err := os.Chown(filepath.Join(directory, name), -1, 12345); err != nil {
+					t.Fatal(err)
+				}
+				expect(t, "runsc", "path/runsc")
+				if err := os.Chown(filepath.Join(directory, name), -1, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			chmod(name, 0o755)
+			chmod("usr/bin", 0o755)
+		}
+	})
 	t.Run("owner", func(t *testing.T) {
 		if os.Getuid() != 0 {
 			t.Skip("only root can change the owner of a file")

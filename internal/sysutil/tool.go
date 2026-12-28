@@ -57,30 +57,41 @@ func LookupTool(name string, replacements map[string]string) (string, error) {
 // companions returns the directory with the programs that have been installed together with pallium, or an empty string if there
 // is none. If pallium is /usr/bin/pallium, this is /usr/lib/pallium.
 //
-// Nobody can use this to make pallium start another program. The directories must belong to root or to the owner of pallium,
-// who could just as well replace pallium itself, and no other user must be able to change them. Otherwise, this would be
-// possible if pallium were in a subdirectory of /tmp, for example.
+// Nobody can use this to make pallium start another program. Only root and those who could just as well replace pallium
+// itself may be able to change the directories. Otherwise, this would be possible if pallium were in a subdirectory of
+// /tmp, for example.
 func companions() string {
 	executable, err := ownExecutable()
 	if err != nil {
 		return ""
 	}
-	info, err := os.Stat(executable)
+	pallium, err := os.Stat(executable)
 	if err != nil {
 		return ""
 	}
-	owner := ownerOf(info)
+	binaries, err := os.Stat(filepath.Dir(executable))
+	if err != nil {
+		return ""
+	}
+	const byGroup, byOthers = 0o020, 0o002
+	// Debian used to give the group staff write access to all directories in /usr/local.
+	groupReplacesPallium := binaries.Mode()&(byGroup|fs.ModeSticky) == byGroup
 	directory := filepath.Dir(filepath.Dir(executable))
 	for _, next := range []string{"", "lib", "pallium"} {
 		directory = filepath.Join(directory, next)
-		const byOthers = 0o022
 		info, err := os.Stat(directory)
-		if err != nil || !info.IsDir() || info.Mode()&byOthers != 0 || ownerOf(info) != 0 && ownerOf(info) != owner {
+		if err != nil || !info.IsDir() || info.Mode()&byOthers != 0 {
+			return ""
+		}
+		if owner := status(info).Uid; owner != 0 && owner != status(pallium).Uid {
+			return ""
+		}
+		if info.Mode()&byGroup != 0 && !(groupReplacesPallium && status(info).Gid == status(binaries).Gid) {
 			return ""
 		}
 	}
 	return directory
 }
 
-// ownerOf returns the ID of the user to whom a file belongs.
-func ownerOf(info fs.FileInfo) uint32 { return info.Sys().(*syscall.Stat_t).Uid }
+// status returns the attributes of a file that only exist on Unix systems.
+func status(info fs.FileInfo) *syscall.Stat_t { return info.Sys().(*syscall.Stat_t) }

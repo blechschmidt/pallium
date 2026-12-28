@@ -75,7 +75,7 @@ distribution() (
   echo "${ID-} ${ID_LIKE-}"
 )
 
-# detect_package_manager: sets the variables PKGMGR, UPDATE and INSTALL.
+# detect_package_manager: sets the variables PKGMGR, UPDATE and INSTALL. They are empty if the package manager is unknown.
 detect_package_manager() {
   # Many distributions also contain the package managers of others, so their own one comes first.
   own=
@@ -95,7 +95,7 @@ detect_package_manager() {
       break
     fi
   done
-  UPDATE=
+  UPDATE='' INSTALL=''
   case $PKGMGR in
     apk) UPDATE="apk update" INSTALL="apk add" ;;
     apt | apt-get) UPDATE="$PKGMGR update" INSTALL="$PKGMGR install -y" ;;
@@ -103,13 +103,13 @@ detect_package_manager() {
     # Arch Linux does not support new packages on a system that is not up to date.
     pacman) UPDATE="pacman -Syu --noconfirm" INSTALL="pacman -S --needed --noconfirm" ;;
     zypper) UPDATE="zypper -n refresh" INSTALL="zypper -n install" ;;
-    *) fail "Failed to determine package manager" ;;
   esac
-  echo "Detected package manager: $PKGMGR"
+  echo "Detected package manager: ${PKGMGR:-none}"
 }
 
 # install_pkg <package>...: installs packages of the distribution. The first call also updates the system.
 install_pkg() {
+  [ -n "$INSTALL" ] || fail "Failed to determine package manager. Install the following yourself, and run the script again: $*"
   if [ -n "$UPDATE" ]; then
     ask_continue "Your system will be updated using \"$UPDATE\"."
     $UPDATE
@@ -192,10 +192,19 @@ install_pallium() {
 # Former versions of pallium were written in Python. If they were removed later, the new program would disappear as well.
 remove_python_version() (
   cd /
-  if has python3 && python3 -m pip show pallium-sandbox > /dev/null 2>&1; then
-    ask_continue "The Python version of pallium will be removed using \"python3 -m pip uninstall pallium-sandbox\"."
-    PIP_BREAK_SYSTEM_PACKAGES=1 python3 -m pip uninstall --yes pallium-sandbox
+  location=
+  if has python3; then
+    location=$(python3 -m pip show pallium-sandbox 2> /dev/null | sed -n 's/^Location: //p')
   fi
+  if [ -z "$location" ]; then
+    return
+  fi
+  if [ ! -w "$location" ]; then # The new program is in the home directory, so both can exist.
+    echo "The Python version of pallium remains in $location, because only root can remove it."
+    return
+  fi
+  ask_continue "The Python version of pallium will be removed using \"python3 -m pip uninstall pallium-sandbox\"."
+  PIP_BREAK_SYSTEM_PACKAGES=1 python3 -m pip uninstall --yes pallium-sandbox
 )
 
 # allow_user_namespaces <directory>: without this, only root can use pallium on Ubuntu since version 23.10. Every other program needs
@@ -207,17 +216,19 @@ allow_user_namespaces() {
     return
   fi
   ask_continue "The AppArmor profile $profile will be created, which allows pallium to create user namespaces. Otherwise, only root could use it on this system."
+  NEW=$profile # If something fails, it does not remain. Otherwise, the script would not create it again.
   cat > "$profile" << EOF
 abi <abi/4.0>,
 include <tunables/global>
 
-profile pallium $1/pallium flags=(unconfined) {
+profile pallium "$1/pallium" flags=(unconfined) {
   userns,
 
   include if exists <local/pallium>
 }
 EOF
   apparmor_parser --replace "$profile"
+  NEW=
 }
 
 install_binary() {
@@ -263,7 +274,7 @@ install_binary() {
 # version that a project needs.
 find_go() {
   for go in go "$GO/bin/go"; do
-    version=$("$go" env GOVERSION 2> /dev/null) || continue
+    version=$(GOTOOLCHAIN=local "$go" env GOVERSION 2> /dev/null) || continue
     version=${version#go1.}
     version=${version%%[!0-9]*}
     if [ "${version:-0}" -ge 21 ]; then
@@ -273,11 +284,11 @@ find_go() {
   return 1
 }
 
-# unpack_go <directory>: downloads Go and unpacks it into the subdirectory go.
+# unpack_go <directory> <target>: downloads Go and unpacks it into the subdirectory go. The target is where it will be used.
 unpack_go() {
   find_pinned go
   [ -n "$URL" ] || fail "Go 1.21 or later is required. Install it from https://go.dev/dl/."
-  ask_continue "$URL will be downloaded and extracted to $1/go."
+  ask_continue "$URL will be downloaded and extracted to $2."
   download_pinned "$WORK/go.tar.gz"
   tar -x -z -o -f "$WORK/go.tar.gz" -C "$1"
   rm "$WORK/go.tar.gz"
@@ -287,7 +298,7 @@ build_pallium() {
   ask_continue "Pallium will be compiled and installed as $BINARIES/pallium."
   if ! find_go; then
     echo "Go is needed for this, but it will not remain on your system."
-    unpack_go "$WORK"
+    unpack_go "$WORK" "$WORK/go"
     go=$WORK/go/bin/go
   fi
   echo "Compiling pallium. This can take a few minutes."
@@ -328,7 +339,11 @@ install_gvisor() {
   fi
   # The file says which version is installed.
   installed=$LIBRARY/gvisor.sha256
-  if has runsc || [ "$(cat "$installed" 2> /dev/null)" = "$CHECKSUM" ]; then
+  if [ "$(cat "$installed" 2> /dev/null)" = "$CHECKSUM" ]; then
+    return
+  fi
+  if [ ! -e "$installed" ] && has runsc; then
+    echo "Pallium uses $(command -v runsc). This script would install the version of gVisor with which pallium has been tested."
     return
   fi
   ask_continue "$URL will be downloaded and extracted to $LIBRARY."
@@ -352,6 +367,7 @@ install_test_dependencies() {
       dnf | yum) qemu="qemu-system-x86-core qemu-img" ;;
       pacman) qemu="qemu-system-x86 qemu-img" ;;
       zypper) qemu="qemu-x86 qemu-img" ;;
+      *) qemu="qemu-system-x86_64 qemu-img" ;;
     esac
     # Red Hat Enterprise Linux and its derivatives only have a restricted version of QEMU, with another name.
     case " $(distribution) " in
@@ -360,7 +376,14 @@ install_test_dependencies() {
   fi
   if ! find_go; then
     [ ! -e "$GO" ] || fail "$GO contains an old version of Go. Delete the directory, or install a newer version."
-    unpack_go "${GO%/go}"
+    NEW=$(mktemp -d "$GO.XXXXXX") # If something fails, Go must not remain incomplete.
+    unpack_go "$NEW" "$GO"
+    mv "$NEW/go" "$GO"
+    rm -r "$NEW"
+    NEW=
+    go=$GO/bin/go
+  fi
+  if [ "$go" = "$GO/bin/go" ]; then # It is not in the PATH.
     mkdir -p "$BINARIES"
     ln -sf "$GO/bin/go" "$GO/bin/gofmt" "$BINARIES"
   fi
@@ -372,7 +395,7 @@ install_test_dependencies() {
 
 clean_up() {
   if [ -n "$NEW" ]; then
-    rm -f "$NEW"
+    rm -rf "$NEW"
   fi
   if [ -n "$WORK" ]; then
     rm -rf "$WORK"
@@ -401,7 +424,7 @@ done
 
 echo "Pallium Installation Script"
 
-# A new file next to the one that it will replace, and a directory for everything else that does not remain.
+# A new file or directory next to the one that it will replace, and a directory for everything else that does not remain.
 NEW=
 WORK=
 trap clean_up EXIT
@@ -412,6 +435,7 @@ detect_architecture
 
 if [ -z "$FROM_SOURCE" ]; then
   [ -n "$INSTALL_PALLIUM" ] || fail "The option --binary installs pallium, so it cannot be combined with --dependencies-only."
+  [ -z "$INSTALL_TEST_DEPENDENCIES" ] || fail "The option --binary cannot be combined with --test-dependencies."
   install_binary
   exit
 fi

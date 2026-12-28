@@ -488,8 +488,23 @@ func testPackageManagers(t *testing.T) {
 		})
 	}
 	t.Run("none", func(t *testing.T) {
+		const output = "Pallium Installation Script\nDetected package manager: none\n"
 		c := newComputer(t, "")
-		c.install("", "--noconfirm").expect(t, 1, "Pallium Installation Script\n", "Error: Failed to determine package manager\n")
+		c.addProgram("go", c.goCommand())
+		c.install("", "--noconfirm").expect(t, 1, output,
+			"Error: Failed to determine package manager. Install the following yourself, and run the script again: tor\n")
+		c.expectCalls()
+		c.succeed("--noconfirm", "--no-dependencies") // It is not necessary for this.
+		c.expectCalls(compilation)
+		c.expectFiles(palliumFiles...)
+
+		c.addProgram("tor", "exit 0")
+		c.addProgram("runsc", "exit 0")
+		c.install("", "--noconfirm", "--test-dependencies").expect(t, 1, output,
+			"Error: Failed to determine package manager. Install the following yourself, and run the script again: qemu-system-x86_64 qemu-img\n")
+		c.addProgram("qemu-system-x86_64", "exit 0")
+		c.addProgram("qemu-img", "exit 0")
+		c.succeed("--noconfirm", "--test-dependencies")
 	})
 	t.Run("new kernel", func(t *testing.T) { // On Arch Linux, the update deletes the modules of the one that is running.
 		c := newComputer(t, arch, "pacman")
@@ -506,7 +521,9 @@ func testDependencies(t *testing.T) {
 		c := newComputer(t, debian, "apt-get")
 		c.addProgram("tor", "exit 0")
 		c.addProgram("runsc", "exit 0")
-		c.succeed("--noconfirm", "--dependencies-only")
+		if output := c.succeed("--noconfirm", "--dependencies-only"); !strings.Contains(output, "\nPallium uses "+c.path("programs/runsc")+". ") {
+			t.Errorf("the script does not mention that it has not installed gVisor: %q", output)
+		}
 		c.expectCalls()
 		c.expectFiles()
 	})
@@ -521,6 +538,7 @@ func testDependencies(t *testing.T) {
 		c := newComputer(t, debian, "apt-get")
 		c.succeed("--noconfirm", "--dependencies-only")
 		c.publish(map[string]map[string]string{"gvisor": {"runsc": "release 2", "gvisor-bin/sentry": "sentry", "gvisor-bin/new": "new"}})
+		c.addProgram("runsc", "exit 0") // Pallium does not use this one, because its own one takes precedence.
 		c.calls()
 		c.succeed("--noconfirm", "--dependencies-only")
 		c.expectCalls(gVisorDownload)
@@ -557,6 +575,10 @@ func testDependencies(t *testing.T) {
 }
 
 func testTestDependencies(t *testing.T) {
+	goFiles := []string{
+		"-rwx------ /usr/local/go/bin/go", "-rwx------ /usr/local/go/bin/gofmt", // as in the archive of the test
+		"Lrwxrwxrwx /usr/local/bin/go", "Lrwxrwxrwx /usr/local/bin/gofmt",
+	}
 	for manager, test := range map[string]struct{ distribution, want string }{
 		"apk":     {alpine, "apk add qemu-system-x86_64 qemu-img"},
 		"apt-get": {debian, "apt-get install -y qemu-system-x86 qemu-utils"},
@@ -569,11 +591,26 @@ func testTestDependencies(t *testing.T) {
 		if got := c.calls(); got[0] != goDownload || !slices.Contains(got, test.want) {
 			t.Errorf("the script has called %q, want %q and %q", got, goDownload, test.want)
 		}
-		c.expectFiles(slices.Concat(gVisorFiles, []string{
-			"-rwx------ /usr/local/go/bin/go", "-rwx------ /usr/local/go/bin/gofmt", // as in the archive of the test
-			"Lrwxrwxrwx /usr/local/bin/go", "Lrwxrwxrwx /usr/local/bin/gofmt",
-		})...)
+		c.expectFiles(slices.Concat(gVisorFiles, goFiles)...)
 	}
+	t.Run("interrupted", func(t *testing.T) { // while it installs Go
+		for _, program := range []string{"tar", "mv", "ln"} {
+			c := newComputer(t, debian, "apt-get")
+			c.addProgram(program, `"${0%/programs/*}/tools/${0##*/}" "$@"; kill -TERM "$PPID"`)
+			if got := c.install("", "--noconfirm", "--dependencies-only", "--test-dependencies"); got.status != 1 {
+				t.Errorf("%s: got %+v", program, got)
+			}
+			if program == "tar" {
+				c.expectFiles()
+			}
+			if entries, err := os.ReadDir(c.path("local")); err != nil || len(entries) > 2 || program == "tar" && len(entries) > 0 {
+				t.Errorf("%s: there are the files %v (%v)", program, entries, err)
+			}
+			c.removeProgram(program)
+			c.succeed("--noconfirm", "--dependencies-only", "--test-dependencies")
+			c.expectFiles(slices.Concat(gVisorFiles, goFiles)...)
+		}
+	})
 	t.Run("no package with QEMU", func(t *testing.T) {
 		for _, distribution := range []string{centOS, redHat} {
 			c := newComputer(t, distribution, "dnf")
@@ -597,6 +634,13 @@ func testTestDependencies(t *testing.T) {
 		if got.status != 1 || !strings.HasPrefix(got.stderr, "Error: /usr/local/go contains an old version of Go.") {
 			t.Errorf("got %+v", got)
 		}
+	})
+	t.Run("version of Go", func(t *testing.T) { // Without the variable, Go would download another version into the home directory for this.
+		c := newComputer(t, debian, "apt-get")
+		c.addProgram("go", `if [ "$1" = env ]; then log "GOTOOLCHAIN=$GOTOOLCHAIN"; fi
+`+c.goCommand())
+		c.succeed("--noconfirm", "--no-dependencies")
+		c.expectCalls("GOTOOLCHAIN=local", compilation)
 	})
 }
 
@@ -643,6 +687,16 @@ func testAppArmorInstallation(t *testing.T) {
 			t.Errorf("the script has overwritten the profile with %q", got)
 		}
 	})
+	t.Run("failure", func(t *testing.T) { // The next attempt must create the profile again.
+		c := newComputer(t, debian, "apt-get")
+		c.addProgram("go", c.goCommand())
+		c.restrictUserNamespaces()
+		c.addProgram("apparmor_parser", "echo problem >&2; exit 3")
+		if got := c.install("", "--noconfirm", "--no-dependencies"); got.status != 3 || got.stderr != "problem\n" {
+			t.Errorf("got %+v", got)
+		}
+		c.expectFiles(palliumFiles...)
+	})
 	t.Run("not restricted", func(t *testing.T) {
 		c := newComputer(t, debian, "apt-get")
 		c.addProgram("go", c.goCommand())
@@ -672,41 +726,63 @@ func testRemoval(t *testing.T) {
 
 // testPythonVersion checks that the new program remains when the former version of pallium has been removed.
 func testPythonVersion(t *testing.T) {
-	c := newComputer(t, debian, "apt-get")
-	c.addProgram("go", c.goCommand())
-	c.write("local/bin/pallium", "#!/usr/bin/python3\n")
-	c.addProgram("python3", `case "$*" in
-  "-m pip show pallium-sandbox") exec /usr/bin/test -e /usr/local/bin/pallium ;;
+	// install lets pip remove the former version. Its packages are in this directory.
+	addPip := func(c *computer, directory, program string) {
+		c.addProgram("python3", fmt.Sprintf(`case "$*" in
+  "-m pip show pallium-sandbox")
+    [ -e %[2]s ] || exit 1
+    printf 'Name: pallium-sandbox\nLocation: %[1]s\nRequires: jsonschema\n' ;;
   "-m pip uninstall --yes pallium-sandbox")
     log "pip uninstall"
-    exec /usr/bin/rm /usr/local/bin/pallium ;;
-esac
-exit 1`)
-	got := c.install("y\ny\n", "--no-dependencies")
-	if got.status != 0 || !strings.Contains(got.stdout, "\nThe Python version of pallium will be removed using \"python3 -m pip uninstall pallium-sandbox\".\n") {
-		t.Errorf("got %+v", got)
+    exec /usr/bin/rm %[2]s ;;
+esac`, directory, program))
 	}
-	c.expectCalls(compilation, "pip uninstall")
-	c.expectFiles(palliumFiles...)
-	if got := readFile(t, c.path("local/bin/pallium")); strings.HasPrefix(got, "#!") {
-		t.Error("the former version still exists")
-	}
+	const explanation = "\nThe Python version of pallium will be removed using \"python3 -m pip uninstall pallium-sandbox\".\n"
+	t.Run("root", func(t *testing.T) {
+		c := newComputer(t, debian, "apt-get")
+		c.addProgram("go", c.goCommand())
+		c.write("local/bin/pallium", "#!/usr/bin/python3\n")
+		addPip(c, "/usr/local", "/usr/local/bin/pallium")
+		if got := c.install("y\ny\n", "--no-dependencies"); got.status != 0 || !strings.Contains(got.stdout, explanation) {
+			t.Errorf("got %+v", got)
+		}
+		c.expectCalls(compilation, "pip uninstall")
+		c.expectFiles(palliumFiles...)
+		if got := readFile(t, c.path("local/bin/pallium")); strings.HasPrefix(got, "#!") {
+			t.Error("the former version still exists")
+		}
+	})
+	const formerProgram, newProgram = "-rwxr-xr-x /usr/local/bin/pallium", "-rwxr-xr-x ~/.local/bin/pallium"
+	t.Run("tester", func(t *testing.T) {
+		c := newComputer(t, debian)
+		c.account = testerAccount(t)
+		publishRelease(c, "pallium-x86_64-bundle-linux", "#!/bin/sh\n")
+		writeProgram(t, c.path("local/bin/pallium"), "#!/usr/bin/python3\n")
+		addPip(c, "/usr/local", "/usr/local/bin/pallium")
+		output := c.succeed("--binary") // It cannot remove the version of root.
+		if !strings.Contains(output, "\nThe Python version of pallium remains in /usr/local, because only root can remove it.\n") {
+			t.Errorf("got %q", output)
+		}
+		c.expectFiles(formerProgram, newProgram)
+	})
+}
+
+// publishRelease puts a file of a release on the internet.
+func publishRelease(c *computer, name, program string) {
+	c.t.Helper()
+	c.write("downloads/"+name, program)
+	c.write("downloads/SHA256SUMS", fmt.Sprintf("%x  pallium-other-linux\n%x  %s\n", sha256.Sum256(nil), sha256.Sum256([]byte(program)), name))
 }
 
 // testInstallBinary checks the option --binary.
 func testInstallBinary(t *testing.T) {
 	const url = "https://github.com/blechschmidt/pallium/releases/latest/download/"
 	program := readFile(t, thisMachine.shell(t, "command -v pallium"))
-	// release publishes a file of a release.
-	release := func(c *computer, name, program string) {
-		c.write("downloads/"+name, program)
-		c.write("downloads/SHA256SUMS", fmt.Sprintf("%x  pallium-other-linux\n%x  %s\n", sha256.Sum256(nil), sha256.Sum256([]byte(program)), name))
-	}
 	const bundle = "pallium-x86_64-bundle-linux"
 
 	t.Run("root", func(t *testing.T) {
 		c := newComputer(t, debian) // It does not need a package manager.
-		release(c, bundle, program)
+		publishRelease(c, bundle, program)
 		c.restrictUserNamespaces()
 		output := c.succeed("--binary") // It must not ask, because nobody sees the question.
 		want := "Pallium Installation Script\nPallium has been installed as /usr/local/bin/pallium.\nThis directory is not in your PATH.\n" +
@@ -720,7 +796,7 @@ func testInstallBinary(t *testing.T) {
 	t.Run("tester", func(t *testing.T) {
 		c := newComputer(t, debian)
 		c.account = testerAccount(t)
-		release(c, bundle, program)
+		publishRelease(c, bundle, program)
 		c.succeed("--binary")
 		c.expectFiles("-rwxr-xr-x ~/.local/bin/pallium")
 		runCommand(t, c.command(c.path("home/.local/bin/pallium"), "exec", "--one-shot", "{}", "true"), "")
@@ -740,7 +816,7 @@ func testInstallBinary(t *testing.T) {
 		// The script comes from a pipe, as in "curl ... | sh -s -- --binary". The answers are typed into the terminal.
 		c := newComputer(t, debian)
 		c.account = testerAccount(t)
-		release(c, bundle, program)
+		publishRelease(c, bundle, program)
 		script, err := os.Open("../../install.sh")
 		if err != nil {
 			t.Fatal(err)
@@ -767,7 +843,7 @@ func testInstallBinary(t *testing.T) {
 	})
 	t.Run("wget", func(t *testing.T) {
 		c := newComputer(t, debian)
-		release(c, bundle, "#!/bin/sh\n")
+		publishRelease(c, bundle, "#!/bin/sh\n")
 		c.removeProgram("curl")
 		c.install("", "--binary").expect(t, 1, "Pallium Installation Script\n", "Error: curl or wget are required. Aborting.\n")
 		c.addProgram("wget", fmt.Sprintf(`[ "$1 $2" = "-q -O" ] && /usr/bin/cp "%s/${4##*/}" "$3"`, c.path("downloads")))
@@ -781,7 +857,7 @@ func testInstallBinary(t *testing.T) {
 		} {
 			c := newComputer(t, debian)
 			c.addProgram("uname", "echo "+machine)
-			release(c, name, "#!/bin/sh\n")
+			publishRelease(c, name, "#!/bin/sh\n")
 			output := c.succeed("--binary")
 			c.expectCalls("download "+url+name, "download "+url+"SHA256SUMS")
 			if strings.Contains(output, "the release does not contain Tor") == strings.Contains(name, "bundle") {
@@ -810,6 +886,16 @@ func testInstallationFailures(t *testing.T) {
 	t.Run("unknown option", func(t *testing.T) {
 		c := newComputer(t, debian, "apt-get")
 		c.install("", "--no-confirm").expect(t, 1, "", "Error: Unknown option: --no-confirm. The option --help shows all of them.\n")
+	})
+	t.Run("contradiction", func(t *testing.T) {
+		for option, explanation := range map[string]string{
+			"--dependencies-only": "The option --binary installs pallium, so it cannot be combined with --dependencies-only.",
+			"--test-dependencies": "The option --binary cannot be combined with --test-dependencies.",
+		} {
+			c := newComputer(t, debian, "apt-get")
+			c.install("", "--binary", option).expect(t, 1, "Pallium Installation Script\n", "Error: "+explanation+"\n")
+			c.expectCalls()
+		}
 	})
 	t.Run("help", func(t *testing.T) {
 		c := newComputer(t, debian, "apt-get")
