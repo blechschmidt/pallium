@@ -477,6 +477,14 @@ func TestLabFailure(t *testing.T) {
 
 // TestLabCommand checks the program lab, which starts a lab for other programs.
 func TestLabCommand(t *testing.T) {
+	// A lab with this server instead of the real one never becomes ready. The second file only has a content after its start.
+	programs := t.TempDir()
+	server, started := filepath.Join(programs, "pppoe-server"), filepath.Join(programs, "started")
+	writeFile(t, started, "")
+	writeFile(t, server, "#!/bin/sh\necho yes > "+started+"\nexec sleep 1000\n")
+	if err := os.Chmod(server, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	check := newLeakCheck(t, os.TempDir())
 	t.Run("program", func(t *testing.T) {
 		cmd := exec.CommandContext(t.Context(), "lab", "-services", "socks,http-proxy", "-user", "tester",
@@ -525,13 +533,14 @@ func TestLabCommand(t *testing.T) {
 
 	// The lab must not survive its program, however it ends.
 	for _, test := range []struct {
-		signal  syscall.Signal
-		started string // part of the output after which the signal is sent
-		except  []string
+		signal syscall.Signal
+		// starting means that the lab is still starting when it gets the signal. Otherwise, the program already runs.
+		starting bool
+		except   []string
 	}{
-		{syscall.SIGTERM, "ready", nil},
-		{syscall.SIGINT, "", nil}, // while the lab is starting
-		{syscall.SIGKILL, "ready", []string{files}},
+		{syscall.SIGTERM, false, nil},
+		{syscall.SIGINT, true, nil}, // Later, only the program decides what to do.
+		{syscall.SIGKILL, false, []string{files}},
 	} {
 		t.Run(test.signal.String(), func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), "lab", "-services", "ssh,pppoe", "-user", "tester",
@@ -540,12 +549,22 @@ func TestLabCommand(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			var stderr bytes.Buffer
+			if test.starting {
+				cmd.Env = append(os.Environ(), "PATH="+programs+":"+os.Getenv("PATH"))
+				cmd.Stderr = &stderr
+			}
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
-			if test.started == "" {
-				time.Sleep(2 * time.Second)
-			} else if _, err := stdout.Read(make([]byte, len(test.started))); err != nil {
+			if test.starting {
+				eventually(t, func() error {
+					if content, err := os.ReadFile(started); err != nil || len(content) == 0 {
+						return fmt.Errorf("the server has not started: %v", err)
+					}
+					return nil
+				})
+			} else if _, err := stdout.Read(make([]byte, len("ready"))); err != nil {
 				t.Fatal(err)
 			}
 			if err := cmd.Process.Signal(test.signal); err != nil {
@@ -554,6 +573,9 @@ func TestLabCommand(t *testing.T) {
 			cmd.Wait()
 			if cmd.ProcessState.Success() {
 				t.Error("the program has ended successfully")
+			}
+			if text := stderr.String(); test.starting && !strings.Contains(text, "interrupt signal received") {
+				t.Errorf("the signal has not ended the start of the lab:\n%s", text)
 			}
 			check.in(t).nothingRemainsSoon(test.except...)
 		})
