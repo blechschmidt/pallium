@@ -233,8 +233,12 @@ messages:
   program starts in the root directory, and the client learns about it. This is necessary for the current directory of
   the user, which is often not available in a [sandbox](#sandbox).
 - The init process collects all ended processes in its PID namespace, including those whose parents have ended. For
-  this, it calls `wait4` for any child. This must not happen while a program is being started, because the Go standard
-  library waits for the new process itself if the start fails. A lock ensures this.
+  this, it calls `wait4` for any child, even while it starts a program. Another program can delay this start, for
+  example with a lease on the file, and the ends of all others must still be reported. A program can thus end before the
+  init process knows its ID, so it remembers the unknown processes that it collects meanwhile.
+- Programs cannot end the init process with `kill`. With `sigqueue`, however, they can send it a signal such as
+  `SIGSEGV` that looks like a fault of the init process itself to the Go runtime. The session then ends together with
+  all of its programs. A program of the same user could also end all others directly.
 - The restrictions in the configuration of the set apply to every program in it, whoever starts it, see
   [Sandbox](#sandbox).
 

@@ -52,11 +52,13 @@ type server struct {
 	// closing is closed when the session has ended all programs, see [awaitOutput].
 	closing chan struct{}
 
-	// mu keeps the server from collecting processes while one is being started. The standard library collects the process
-	// itself if the start fails. It also makes sure that a signal cannot hit a new process with the same ID.
+	// mu protects the following fields. It also makes sure that a signal cannot hit a new process with the same ID.
 	mu       sync.Mutex
 	programs map[int]*runningProgram
 	ending   bool // whether no more programs can be started
+	starting int  // the number of programs that are being started
+	// ended contains the processes that the server has collected meanwhile without knowing them. One of them can be such a program.
+	ended map[int]unix.WaitStatus
 }
 
 // runningProgram is a child process.
@@ -90,7 +92,10 @@ type (
 func newServer(userNamespace bool, restrictions Restrictions) *server {
 	s := &server{
 		userNamespace: userNamespace, restrictions: restrictions, closing: make(chan struct{}),
-		programs: make(map[int]*runningProgram),
+		programs: make(map[int]*runningProgram), ended: make(map[int]unix.WaitStatus),
+	}
+	if runtime.GOMAXPROCS(0) < 2 {
+		runtime.GOMAXPROCS(2) // One of them has to wait for each start of a program, see fork.
 	}
 	ended := make(chan os.Signal, 1) // One is enough, because each signal causes all ended processes to be collected.
 	signal.Notify(ended, syscall.SIGCHLD)
@@ -327,28 +332,61 @@ func (s *server) prepareThread(request programRequest, newUserNamespace bool) er
 
 // fork starts a program on a new thread for which the given function has been called. This is never the main thread, whose root
 // directory is that of the process for others, see [Namespace.OpenRoot].
+//
+// Meanwhile, the server continues to collect processes, because other programs can delay the start for up to a minute, for example
+// with a lease on the file of the program.
 func (s *server) fork(path string, args []string, attributes *syscall.ProcAttr, prepare func() error) (*runningProgram, error) {
-	program := &runningProgram{server: s, done: make(chan struct{})}
-	err := sysutil.OnNewThread(func() error {
+	if !s.beginStart() {
+		return nil, errInitEnded
+	}
+	var pid int
+	err := sysutil.OnNewThread(func() (err error) {
 		if err := prepare(); err != nil {
 			return err
 		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.ending {
-			return errInitEnded
-		}
-		pid, err := syscall.ForkExec(path, args, attributes)
-		if err != nil {
-			return err
-		}
-		program.pid = pid
-		s.programs[pid] = program
-		s.reports.Add(1)
-		return nil
+		pid, err = syscall.ForkExec(path, args, attributes)
+		return err
 	})
+	program, err := s.finishStart(pid, err)
 	if err != nil {
+		s.reports.Done()
 		return nil, err
+	}
+	return program, nil
+}
+
+// beginStart announces the start of a program, unless the session ends.
+func (s *server) beginStart() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ending {
+		return false
+	}
+	s.starting++
+	s.reports.Add(1)
+	return true
+}
+
+// finishStart registers a program, unless its start has failed.
+func (s *server) finishStart(pid int, err error) (*runningProgram, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	status, ended := s.ended[pid]
+	if s.starting--; s.starting == 0 {
+		clear(s.ended)
+	}
+	program := &runningProgram{server: s, pid: pid, done: make(chan struct{})}
+	switch {
+	case err != nil:
+		return nil, err
+	case ended && unix.Kill(pid, 0) == unix.ESRCH: // Otherwise, this is the status of an older process with the same ID.
+		program.status = status
+		close(program.done)
+	case s.ending: // endAll may not have seen it.
+		unix.Kill(pid, unix.SIGKILL)
+		return nil, errInitEnded
+	default:
+		s.programs[pid] = program
 	}
 	return program, nil
 }
@@ -373,6 +411,8 @@ func (s *server) collect() bool {
 			delete(s.programs, pid)
 			program.status = status
 			close(program.done)
+		} else if s.starting > 0 {
+			s.ended[pid] = status
 		}
 	}
 }

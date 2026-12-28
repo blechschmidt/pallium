@@ -57,6 +57,7 @@ func init() {
 			if err != nil {
 				clients.Wait()
 				killDescendants(s)
+				s.reports.Wait() // The init process does the same.
 				return 0
 			}
 			client, err := ipc.FromFile(files[0])
@@ -554,7 +555,63 @@ func testConcurrentPrograms(t *testing.T, n *Namespace) {
 	group.Wait()
 }
 
-// TestStartDuringEnd checks that no program starts after the init process has begun to end all of them.
+// TestDelayedStart checks that other programs can start and end while a lease on its file delays the start of a program.
+func TestDelayedStart(t *testing.T) { forEachServer(t, testDelayedStart) }
+
+func testDelayedStart(t *testing.T, n *Namespace) {
+	path := filepath.Join(t.TempDir(), "program")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 4\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	setLease := func(lease int) error {
+		_, err := unix.FcntlInt(file.Fd(), unix.F_SETLEASE, lease)
+		return err
+	}
+	if err := setLease(unix.F_WRLCK); err == unix.EINVAL {
+		t.Skip("the file system does not support leases")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	exitStatus := func(args ...string) string {
+		process, err := n.Start(t.Context(), Program{Args: args})
+		if err != nil {
+			return err.Error()
+		}
+		defer process.Close()
+		status, err := process.Wait()
+		return fmt.Sprint(status.ExitStatus(), err)
+	}
+	delayed := make(chan string, 1)
+	go func() { delayed <- exitStatus(path) }()
+	for lease := unix.F_WRLCK; lease == unix.F_WRLCK; time.Sleep(time.Millisecond) { // It changes when somebody waits for its end.
+		if lease, err = unix.FcntlInt(file.Fd(), unix.F_GETLEASE, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := exitStatus("sh", "-c", "exit 3"), "3 <nil>"; got != want {
+		t.Errorf("another program has the exit status %s, want %s", got, want)
+	}
+	select {
+	case got := <-delayed:
+		t.Errorf("the lease has not delayed the program, which has the exit status %s", got)
+		return
+	default:
+	}
+	if err := setLease(unix.F_UNLCK); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := <-delayed, "4 <nil>"; got != want {
+		t.Errorf("the program has the exit status %s, want %s", got, want)
+	}
+}
+
+// TestStartDuringEnd checks that no program starts after the init process has begun to end all of them, and that this also ends a
+// program that is just starting.
 func TestStartDuringEnd(t *testing.T) {
 	null, err := os.Open(os.DevNull)
 	if err != nil {
@@ -562,10 +619,34 @@ func TestStartDuringEnd(t *testing.T) {
 	}
 	defer null.Close()
 	s := &server{programs: make(map[int]*runningProgram), ending: true}
-	program, err := s.start(programRequest{Args: []ipc.Bytes{"sh"}}, []*os.File{null, null, null})
+	prepared := false
+	program, err := s.fork("/bin/sleep", []string{"sleep", "0"}, &syscall.ProcAttr{}, func() error {
+		prepared = true
+		return nil
+	})
+	if !errors.Is(err, errInitEnded) || prepared {
+		t.Errorf("got the program %v and the error %v, want %v", program, err, errInitEnded)
+	}
+
+	output, file, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	s.ending = false
+	program, err = s.fork("/bin/sleep", []string{"sleep", "100"}, &syscall.ProcAttr{Files: []uintptr{null.Fd(), file.Fd()}}, func() error {
+		s.ending = true
+		return nil
+	})
+	file.Close()
 	if !errors.Is(err, errInitEnded) {
 		t.Errorf("got the program %v and the error %v, want %v", program, err, errInitEnded)
 	}
+	output.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if _, err := output.Read(make([]byte, 1)); err != io.EOF {
+		t.Errorf("the program has not ended: %v", err)
+	}
+	s.reports.Wait()
 }
 
 func TestTerminal(t *testing.T) { forEachServer(t, testTerminal) }
