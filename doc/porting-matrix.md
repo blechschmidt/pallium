@@ -84,11 +84,16 @@ include tests that only consist of other tests:
   text of an error message. The table contains the repetition of this shard with commit `584f26f`, which only corrects
   the test. The fourth run used commit `cb47e01`. There, `TestProfileBridge/routes` failed in the shard `routing`,
   because the test still routed a reserved range that `ed444de` had made an error. The table contains the repetition of
-  this shard with commit `b699007`, which only changes that test. After `b699007`, only this section has changed.
+  this shard with commit `b699007`, which only changes that test. After `b699007`, nothing in pallium itself has
+  changed, only the documentation, the workflow and the two tests in the next point.
 - **GitHub:** The first push with the new workflows was commit `5884b8a`, also on 2026-12-28. GitHub's runners repeated
   all shards with hardware virtualization, and each test had the same result as in the fourth run. GitHub still marks
   [this run](https://github.com/blechschmidt/pallium/actions/runs/52357694283) as failed, because it had no free
-  computer with macOS for the job `other-systems`, which has nothing to do with these tests.
+  computer with macOS for the job `other-systems`, which has nothing to do with these tests. Since `6d8811a`, this job
+  does not need one. In each of the next two runs, one test failed because it depended on the speed of the computer:
+  `TestSeparateBrowser`, corrected by `ce5923e`, and `TestLabCommand/interrupt`, corrected by `30cc055`. In
+  [the run of `30cc055`](https://github.com/blechschmidt/pallium/actions/runs/52368512508), all jobs passed, again with
+  the same result for each test.
 - **Installation:** The group `installation` is not a part of these runs, because it depends on the servers of others.
   All of its eight shards passed, with commit `aa01a86` and again with `9fa0fe3`.
 - **Network:** No virtual machine could reach another computer, because QEMU blocks all of its connections.
