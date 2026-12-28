@@ -588,8 +588,9 @@ program ─────┼── next ── tun0 ═══ network stack ──
   and the kill switch rejects everything else. Without a kill switch, the rest uses the usual table, and thus the
   previous hop.
 - **IP versions:** If a tunnel leads to the internet with only one of them, nothing bypasses it with the other one, even
-  with `"kill_switch": false`. Otherwise, servers would see the address of the user. A program then uses the other address
-  of the server.
+  with `"kill_switch": false`. Otherwise, servers would see the address of the user. A program then uses the other
+  address of the server. This depends on the state of the tunnel at the start. pallium does not adapt the rules if a VPN
+  supports other versions after an interruption.
 
 The network stack for a proxy has some differences to that for the host:
 

@@ -72,6 +72,10 @@ another port than 53, for example `tcp://192.0.2.7:5353`.
 
 An empty array means that the programs have no DNS server.
 
+The first hop itself, and programs in a session without any hops, use the DNS servers of the host. pallium reads them
+only once, when the session starts. If they change later, for example because you connect your computer with another
+network, start the session again.
+
 Services of the host that look up names, such as systemd-resolved, nscd or Avahi, are not available in a session,
 because they would not use the chain. This also applies to names that only they know, for example `printer.local`.
 However, programs can still reach some of these services over D-Bus. For example, the queries of `resolvectl` do not go
@@ -97,10 +101,10 @@ This is not possible without a terminal, for example in a profile that you start
 password, write the username and the password into the profile or enter them, too. `openvpn` cannot ask for it if they are
 in a file that the option `auth-user-pass` names.
 
-Whether programs can use IPv4, IPv6 or both depends on the server, and also whether there is a DNS server. If the VPN does
-not lead to the internet, see [Kill switch](#kill-switch). Programs cannot reach the address of the VPN server itself,
-because the way there does not lead through the VPN. If this is necessary, use another address of the server, such as the
-one that it has within the VPN.
+Whether programs can use IPv4, IPv6 or both depends on the server, and also whether there is a DNS server. Search
+domains of the server have no effect. If the VPN does not lead to the internet, see [Kill switch](#kill-switch).
+Programs cannot reach the address of the VPN server itself, because the way there does not lead through the VPN. If this
+is necessary, use another address of the server, such as the one that it has within the VPN.
 
 Behind a hop that does not support UDP, such as Tor, the server has to accept connections over TCP. The configuration file
 then contains `proto tcp`.
@@ -157,6 +161,9 @@ from a menu, use a key without a passphrase or an agent.
 
 The server opens the connections of the programs, so it has to permit TCP forwarding. UDP is not possible. `ssh` has to
 stay in the foreground, so do not use its option `-f`.
+
+If the connection is interrupted, `ssh` ends, and pallium does not start it again. The traffic is then blocked until you
+start the session again.
 
 `ssh` does not share a connection with other processes in a session, whatever your configuration says about
 `ControlMaster`. Otherwise, the connection could bypass the previous hops. If the server is behind a jump host and there
@@ -309,9 +316,10 @@ Some VPNs do not lead to the internet, but only to certain networks, such as tha
 reach these networks. If they try to connect to other computers, they get an error at once.
 
 With `"kill_switch": false`, traffic bypasses a hop that does not work any more, and everything that is not in the
-networks of such a VPN bypasses the hop from the beginning. If the VPN does not provide any DNS server, programs then use
-the same servers as without this hop. There is one exception: if a VPN leads to the internet, but only with IPv4,
-programs cannot use IPv6, because this would reveal your address.
+networks of such a VPN bypasses the hop from the beginning. If the VPN does not provide any DNS server, programs then
+use the same servers as without this hop. There is one exception: if a VPN leads to the internet, but only with IPv4,
+programs cannot use IPv6, because this would reveal your address. pallium only takes into account what the VPN supports
+at the start of the session. If the VPN connects again later and then lacks IPv6, this traffic bypasses it.
 
 ### Network without root privileges
 
@@ -587,6 +595,9 @@ can access all files that John can access.
 
 If the programs are supposed to run as root, `"user": "root"` turns off the warning.
 
+The user must have an entry in the file `/etc/passwd`. pallium does not find users who only exist in another source,
+such as LDAP or systemd-homed. The same applies to the user who starts pallium with `sudo`.
+
 ### User Namespaces
 
 On most systems, every user can create user namespaces, in which programs have root privileges. This gives them access to
@@ -628,8 +639,8 @@ Some things are different on gVisor:
 - Not every program works, because gVisor does not have all features of Linux. Programs also start more slowly, and
   everything that involves many files takes longer.
 - `/dev`, `/proc` and `/sys` always exist, and gVisor determines what is in them. Devices of the system, such as
-  `/dev/video*`, are not available. pallium shows a warning if the property `paths` contains such a path, because these
-  rules have no effect.
+  `/dev/video*`, are not available. pallium shows a warning if `whitelist`, `bind` or `fsmount` contains such a path,
+  because these rules have no effect. Those in `blacklist` do not have any effect there either.
 - If root runs the programs, they cannot use raw sockets. For example, `ping` only works for other users.
 - gVisor checks the permissions of files itself, and does not know access control lists (ACLs). If an ACL is the only
   reason why a [real user](#real-users) cannot access a file, do not make this file available.
@@ -754,8 +765,9 @@ is the object `paths`, which determines which programs pallium uses:
 
 The name of each property is that of a program: `openvpn`, `pppd`, `runsc`, `slirp4netns`, `slirpnetstack`, `ssh`,
 `tor`, `tun2socks` or `xpra`. Its value is an absolute path, or the name of another program in one of the directories
-in the environment variable `PATH`. A path in a profile, such as `openvpn_path`, takes precedence. If the object contains
-`tun2socks`, all hops of the types SOCKS, HTTP, SSH and Tor use this program instead of the client in pallium.
+in the environment variable `PATH`. Other names have no effect. A path in a profile, such as `openvpn_path`, takes
+precedence. If the object contains `tun2socks`, all hops of the types SOCKS, HTTP, SSH and Tor use this program instead
+of the client in pallium.
 
 The file must belong to root, and nobody else may be able to write to it. Otherwise, pallium reports an error.
 `pallium debug` shows which programs pallium finds.
@@ -775,6 +787,8 @@ This is a summary of what pallium does not support, or only under certain condit
   kernel, and there are no other protocols than TCP and UDP.
 * [Port forwarding](#port-forwarding) only supports IPv4. It makes ports of the session available on the host, but not
   the other way round.
+* If a program such as `ssh` or `tor` ends, pallium does not start it again. The traffic is then blocked until you start
+  the session again. Likewise, pallium does not notice if the [DNS servers of the host](#dns-servers) change.
 * pallium only routes traffic. Programs that ask a service of the host over [D-Bus](#dns-servers) to do something, such as
   `resolvectl`, can cause traffic outside of the chain.
 
@@ -788,7 +802,7 @@ This is a summary of what pallium does not support, or only under certain condit
 * In some cases, programs can [rename or delete excluded files](#excluded-files-in-available-directories) in available
   directories.
 * `"unpriv_user_ns": false` only works on the architectures amd64, 386, arm64 and arm.
-* Selecting [another user of the system](#real-users) requires root privileges.
+* Selecting [another user of the system](#real-users) requires root privileges and an entry in `/etc/passwd`.
 * [`gui` and `audio`](/README.md#gui-commands-and-audio) make a sandbox permeable to a certain extent.
 
 **System**
