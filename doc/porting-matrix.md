@@ -1,10 +1,13 @@
 # Porting matrix
 
-This document tracks the port of pallium from Python to Go. It has one row for each documented usage scenario, command
-line option, configuration property and Python test, and also covers features that are implemented but not documented.
+This document describes the port of pallium from Python to Go. It has one row for each documented usage scenario, command
+line option, configuration property and Python test, and also covers features that were implemented but not documented.
+It shows where a feature comes from, and which test proves that it works.
 
-Use it to see what is still missing, where a feature comes from and which test proves that it works. A Python file may
-be deleted only when every row that names it has one of the final statuses.
+The port is complete. Every row has one of the final statuses, and the Python code has been removed. It was in the
+directories `pallium` and `tests` up to commit [`e718f05`](https://github.com/blechschmidt/pallium/tree/e718f05662d4b566b61feda80d40a67ba89fdfd9),
+to which all paths and line numbers in the columns "Source" and "Python module" refer. What pallium does not support is
+in [the list of its limitations](overview.md#limitations).
 
 Sections: [Complete runs of the integration tests](#complete-runs-of-the-integration-tests),
 [Installation and distribution](#installation-and-distribution),
@@ -123,11 +126,13 @@ only exception is explained below. The numbers do not include tests that only co
 | INS-20 | `dist/build.sh --novirt` builds for all architectures without a virtual machine | `dist/build.sh:8` | `dist/build.sh` | `dist` | ci | pass |
 | INS-21 | `dist/build.sh --install` is the entry point of the build container | `dist/build.sh:6` | `dist/build.sh` | – | – | dropped |
 | INS-22 | Pushing a tag such as `v1.2.3` builds, attests and drafts a release | `.github/workflows/deploy.yml:4` | `.github/workflows/deploy.yml` | – | ci | skipped |
-| INS-23 | CI runs the tests on every push ([F51](#findings)) | `.github/workflows/run-tests.yml:2` | `.github/workflows/run-tests.yml` | – | ci | ported T15 |
+| INS-23 | CI runs the tests on every push ([F51](#findings)) | `.github/workflows/run-tests.yml:2` | `.github/workflows/run-tests.yml` | – | ci | skipped |
 | INS-24 | Apart from the programs in the documentation, nothing has to be installed, not even tools such as `ip`, `nft`, `iptables`, `unshare`, `mount`, `dnsmasq` or `tcpdump` | `README.md:75` | `pallium/dhcp.py`, `pallium/debugging.py`, `pallium/slirp.py` | `cmd/pallium` | `TestExternalPrograms`, `TestDependencies`, `integration.TestWithoutPrograms` | pass |
 
 INS-02 and INS-22 are not tested, because only GitHub can create an attestation or a draft of a release, and only for a
-tag of this repository. INS-21 is not necessary, because there is no build container any more.
+tag of this repository. INS-23 is not tested either, because GitHub starts the workflow only after a push. However,
+`actionlint` accepts it, and the commands of its jobs ran in a virtual machine with the system of GitHub's runners, which
+is Ubuntu 26.04. INS-21 is not necessary, because there is no build container any more.
 
 The jobs `build` and `reproducibility` in [`build.yml`](../.github/workflows/build.yml) check INS-19 and INS-20. The
 same commands also ran on the computer of the port: the files for all seven architectures are identical if somebody else
@@ -593,10 +598,10 @@ with the command `/proc/self/exe`.
 
 Each test in `tests/` with its Go equivalent.
 
-The tests in `tests/test_api.py` use the [service lab](../test/README.md#the-service-lab) now instead of servers on the
-internet ([F51](#findings)). They show how the Python version behaves there: all of them pass except `test_bridge_dhcp`
-([F60](#findings)). This requires pyroute2 0.7.12 ([F58](#findings)) and a wrapper for tun2socks, which passes the
-options `-device` and `-proxy` on with two dashes ([F59](#findings)).
+Before their removal, the tests in `tests/test_api.py` also ran in the [service lab](../test/README.md#the-service-lab)
+instead of using servers on the internet ([F51](#findings)). They showed how the Python version behaves there: all of
+them passed except `test_bridge_dhcp` ([F60](#findings)). This required pyroute2 0.7.12 ([F58](#findings)) and a wrapper
+for tun2socks, which passes the options `-device` and `-proxy` on with two dashes ([F59](#findings)).
 
 ### `tests/test_api.py`, class `TestPythonInterface`
 
@@ -687,7 +692,7 @@ group `installation`, which only runs on demand, because it depends on the serve
 
 ## Python files
 
-Where the code of each file goes, and in which step.
+Where the code of each file went, and in which step.
 
 | Python file | Go package | Step | Note |
 |---|---|---|---|
@@ -739,14 +744,14 @@ Where the code of each file goes, and in which step.
 | `tests/templates/` | `test/services` | T12 | Removed. The configurations of the servers are part of the code that starts them |
 | `dist/` | `dist` | T14 | Replaced by a static Go build |
 | `setup.py` | – | T14 | Removed. `go build` and `install.sh` replace it |
-| `examples/tor.py` | `pkg/pallium` | T15 | Becomes a Go example |
+| `examples/tor.py` | `pkg/pallium` | T13 | Replaced by the Go program `examples/tor` |
 
-`extra/` is not listed, because its files are kept, except for `firefox_wrapper.py`, which is a Go program now. Rows above
+`extra/` is not listed, because its files remain, except for `firefox_wrapper.py`, which is a Go program now. Rows above
 cover them.
 
 ## Findings
 
-Differences between the Python version and its documentation, and defects that the port should not copy. "run" means
+Differences between the Python version and its documentation, and defects that the port does not copy. "run" means
 that the behavior was observed by running the unmodified Python code, and "code" that the finding follows from reading
 the source. For F01 to F57, except F26, the code ran without namespaces (Python 3.14, pyroute2 0.9.8), so only the code
 up to that point was run. F26, F58 and the following ones come from complete sessions in the

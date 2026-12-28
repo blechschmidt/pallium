@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// The syntax of the command line is that of the Python module argparse, on which the first version of pallium was based:
+// The syntax of the command line is that of the Python module argparse, on which the former version of pallium was based:
 //
 //   - Options and other arguments can have any order, except for the command of "pallium exec".
 //   - The value of an option can follow as the next argument, after "=", or directly after the letter of a short option.

@@ -51,7 +51,7 @@ func TestPPPDevice(t *testing.T) {
 	existing := []string{"eth0", "eth0.7", "wan", "user"}
 	exists := func(name string) bool { return slices.Contains(existing, name) }
 	for name, test := range map[string]struct{ content, want string }{
-		// This is what the Python version has expected.
+		// This is what the former version of pallium has expected.
 		"with the plugin": {"plugin rp-pppoe.so eth0\nuser \"alice\"\n", "eth0"},
 		"new plugin":      {"noauth\nplugin pppoe.so eth0.7", "eth0.7"},
 		"path of plugin":  {"plugin /usr/lib64/pppd/2.4.9/rp-pppoe.so eth0 noauth", "eth0"},

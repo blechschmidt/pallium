@@ -227,7 +227,7 @@ func Stop(ctx context.Context, dirs config.Dirs, location string, index int) err
 	lock, err := os.Open(directory.path(lockName))
 	guard.Close()
 	if errors.Is(err, fs.ErrNotExist) {
-		return errors.New("the session belongs to the Python version of pallium, which has to stop it")
+		return errors.New("a former version of pallium has started the session, so it only ends together with its program")
 	}
 	if err != nil {
 		return err

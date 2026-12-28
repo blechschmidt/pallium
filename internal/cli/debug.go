@@ -62,7 +62,7 @@ func debugCommand() command {
 	return command{
 		name: "debug", help: "Debug pallium. Functionality for pallium developers.",
 		options: []option{
-			flag("", "pyshell", "Open a console with diagnostic commands. It replaces the Python shell of former versions.", &interactive),
+			flag("", "pyshell", "Open a console with diagnostic commands.", &interactive),
 		},
 		handlesSignals: true,
 		run: func(p *process) (int, error) {

@@ -63,7 +63,7 @@ func TestParseFile(t *testing.T) {
 				PublicKey: public, PresharedKey: preshared, Host: "2001:db8::1", Port: 1234, Keepalive: 25, AllowedIPs: prefixes("0.0.0.0/0", "::/0"),
 			}}}},
 		},
-		// The Python version did not accept a file without PresharedKey, DNS or PersistentKeepalive.
+		// The former version of pallium did not accept a file without PresharedKey, DNS or PersistentKeepalive.
 		"optional_keys": {content: minimal + peer, want: File{Device: device, Addresses: prefixes(minimalAddress)}},
 		"several_peers": {
 			content: minimal + peer + "[Peer]\nPublicKey = " + public2Text + "\nAllowedIPs = 10.1.0.0/16\n",

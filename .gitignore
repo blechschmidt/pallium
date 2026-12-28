@@ -1,14 +1,8 @@
-/venv*
-*.py[cdo]
+/pallium
 *.swp
 .idea
-__pycache__
-/pallium/fs/
 *.secret
 *.secrets
 bin/
-htmlcov/
-.coverage
 *.bak
 .env
-/pallium/gvisor-init/gvisor-init

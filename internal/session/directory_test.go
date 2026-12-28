@@ -194,8 +194,8 @@ func TestUnremovableSession(t *testing.T) {
 	}
 }
 
-// TestPythonSessions checks that the directory of a session of the Python version is not removed while it runs.
-func TestPythonSessions(t *testing.T) {
+// TestFormerVersion checks that the directory of a session of a former version is not removed while it runs.
+func TestFormerVersion(t *testing.T) {
 	runtimeDir := t.TempDir()
 	profile := NewProfileDir(runtimeDir, "file:///profile.json")
 	program := exec.Command("sleep", "60")
@@ -216,7 +216,7 @@ func TestPythonSessions(t *testing.T) {
 		}
 	}
 	// The kernel shows the new command line only after execve.
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline) && !profile.Session(0).runsInPython(); {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline) && !profile.Session(0).belongsToFormerVersion(); {
 		time.Sleep(time.Millisecond)
 	}
 	expectRunning(t, profile, 0)

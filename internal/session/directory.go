@@ -239,7 +239,7 @@ func (d ProfileDir) examine() (running, dead []int, err error) {
 func (d Dir) isRunning() (bool, error) {
 	lock, err := os.Open(d.path(lockName))
 	if errors.Is(err, fs.ErrNotExist) {
-		return d.runsInPython(), nil
+		return d.belongsToFormerVersion(), nil
 	}
 	if err != nil {
 		return false, err
@@ -249,8 +249,9 @@ func (d Dir) isRunning() (bool, error) {
 	return !released, err
 }
 
-// runsInPython says whether the session belongs to a running process of the Python version, which does not lock a file.
-func (d Dir) runsInPython() bool {
+// belongsToFormerVersion says whether a former version of pallium, which did not lock a file, still runs the session. The user can
+// have installed the current version in the meantime, and it must not remove the files of this session.
+func (d Dir) belongsToFormerVersion() bool {
 	content, err := os.ReadFile(d.path(pidName))
 	if err != nil {
 		return false
