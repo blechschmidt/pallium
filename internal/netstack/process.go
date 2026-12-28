@@ -106,6 +106,9 @@ func start(ctx context.Context, device *os.File, config Config, options Options,
 	cmd.ExtraFiles = []*os.File{file}
 	cmd.Dir, cmd.Stderr = "/", os.Stderr
 	cmd.Env = []string{} // Otherwise, it would contain that of root.
+	if zone, ok := os.LookupEnv("TZ"); ok {
+		cmd.Env = append(cmd.Env, "TZ="+zone) // The time in messages must fit to that in all others.
+	}
 	if options.Root {
 		var capabilities []uintptr
 		if config.Mark != 0 {

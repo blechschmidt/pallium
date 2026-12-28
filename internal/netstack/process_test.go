@@ -120,6 +120,7 @@ func TestProcess(t *testing.T) {
 		}
 	})
 	t.Run("cancelled", func(t *testing.T) {
+		t.Setenv("TZ", "UTC")
 		ctx, cancel := context.WithCancelCause(t.Context())
 		reason := errors.New("the reason")
 		time.AfterFunc(100*time.Millisecond, func() { cancel(reason) })
@@ -127,8 +128,8 @@ func TestProcess(t *testing.T) {
 		cleanup := &sysutil.Cleanup{}
 		defer cleanup.Run()
 		_, err := Start(ctx, device, config, Options{Launch: func(cmd *exec.Cmd) (*sysutil.Process, error) {
-			if cmd.Env == nil || len(cmd.Env) > 0 { // The variables of the user can contain secrets.
-				t.Errorf("The process gets the environment %q (default: %v).", cmd.Env, cmd.Env == nil)
+			if !slices.Equal(cmd.Env, []string{"TZ=UTC"}) { // The other variables of the user can contain secrets.
+				t.Errorf("The process gets the environment %q.", cmd.Env)
 			}
 			cmd.Env = append(cmd.Env, hangVariable+"=1")
 			return sysutil.Start(cmd)
