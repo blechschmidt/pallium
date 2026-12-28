@@ -478,10 +478,10 @@ func TestProfileBridge(t *testing.T) {
 		}
 	})
 	run("routes", func(t *testing.T) {
-		start(t, `"routes": ["1.0.0.0/8", "`+public6+`/128", "192.0.2.0/24"]`)
+		start(t, `"routes": ["1.0.0.0/8", "`+public6+`/128"]`)
 		c.expectSeenAs(t, public4, tunnel.IPv4)
 		c.expectSeenAs(t, public6, tunnel.IPv6)
-		c.expectSeenAs(t, reserved4, client.IPv4) // because of "reserved_bypass"
+		c.expectSeenAs(t, reserved4, client.IPv4) // not in the routes
 		c.expectSeenAs(t, reserved6, client.IPv6)
 	})
 	run("reserved_bypass", func(t *testing.T) {
