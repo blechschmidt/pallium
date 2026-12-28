@@ -555,7 +555,8 @@ Without `/etc/resolv.conf`, programs cannot look up any names. Remember to add i
 `base`. All programs in the sandbox, and the libraries that they need, have to be in `whitelist` in this mode, too.
 
 If the sandbox contains neither the current directory nor a home directory, programs start in the root directory. The
-property `workdir` selects another one.
+property `workdir` selects another one. It does not affect programs in the other namespaces (`--namespace`), and with a
+virtual user or `paths`, it does not affect those that you start with `--root`.
 
 The programs can read the original paths of all directories that you have made available in `/proc/self/mountinfo`. If the
 names of your directories are a secret, do not use them in a sandbox.

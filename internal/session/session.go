@@ -368,7 +368,7 @@ func (s *Session) Hops() []Hop {
 // the user has them, too. The standard files, the terminal and the umask are those of the template, which
 // [netns.RunInForeground] provides.
 func (s *Session) NewProgram(hop int, args []string, root bool, template netns.Program) (netns.Program, error) {
-	program, directory, shell := template, s.state.Workdir, os.Getenv("SHELL")
+	program, directory, shell := template, "", os.Getenv("SHELL")
 	program.Args, program.Env = args, os.Environ()
 	if !root && !security.IsRoot() {
 		program.User = &netns.User{UID: os.Getuid(), GID: os.Getgid()}
@@ -383,7 +383,7 @@ func (s *Session) NewProgram(hop int, args []string, root bool, template netns.P
 		}
 		program.Env = account.Environment(program.Env)
 		if !root || !account.OwnFiles { // Otherwise, root must not depend on what other programs of the sandbox do.
-			program.Env = s.state.Desktop.Environment(program.Env)
+			program.Env, directory = s.state.Desktop.Environment(program.Env), s.state.Workdir
 		}
 		if directory == "" {
 			// The current directory may not exist in the sandbox, or the user has no access to it.

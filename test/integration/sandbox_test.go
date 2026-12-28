@@ -556,7 +556,13 @@ func TestPaths(t *testing.T) {
 		pallium(t, "exec", `{"sandbox": {"paths": {}, "workdir": ""}}`, "pwd").expect(t, 1, "",
 			"Error: cannot change to the working directory "+directory+": no such file or directory\n")
 		virtualUser(t, "worker")
-		pallium(t, "exec", `{"sandbox": {"virtuser": "worker", "workdir": "/tmp"}}`, "pwd").expect(t, 0, "/tmp\n", "")
+		profile := `{"sandbox": {"virtuser": "worker", "workdir": "/tmp"}}`
+		pallium(t, "exec", profile, "pwd").expect(t, 0, "/tmp\n", "")
+		// The programs of the user control this directory, so root starts elsewhere.
+		pallium(t, "exec", "--root", profile, "pwd").expect(t, 0, "/\n", "")
+		// In the other namespaces, the directory does not have to exist.
+		pallium(t, "exec", "--namespace", "0", `{"chain": [{"type": "dummy"}, {"type": "dummy"}], "sandbox": {"virtuser": "worker", "workdir": "/home/worker"}}`,
+			"pwd").expect(t, 0, directory+"\n", "")
 	})
 
 	t.Run("invalid", func(t *testing.T) {
