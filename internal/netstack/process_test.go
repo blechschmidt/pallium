@@ -31,9 +31,17 @@ func startProcess(t *testing.T, ctx context.Context, config Config) (*Process, *
 	inner, outer := newDevices(t)
 	cleanup := &sysutil.Cleanup{}
 	t.Cleanup(func() { cleanup.Run() })
-	process, err := Start(ctx, outer, config, Options{}, cleanup)
+	process, err := Start(ctx, outer, config, Options{Launch: launch}, cleanup)
 	outer.Close() // The process has a reference of its own.
 	return process, inner, cleanup, err
+}
+
+// launch starts the process with the settings of the race detector. Without them, it waits for a second before it ends.
+func launch(cmd *exec.Cmd) (*sysutil.Process, error) {
+	if settings, isSet := os.LookupEnv("GORACE"); isSet {
+		cmd.Env = append(cmd.Env, "GORACE="+settings)
+	}
+	return sysutil.Start(cmd)
 }
 
 func TestProcess(t *testing.T) {

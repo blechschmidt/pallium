@@ -99,12 +99,17 @@ func TestIsSuspended(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(path, "100")
+	cmd.Args[0] = "sleep" // Some versions of the program end at once if somebody calls them by another name.
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	pid := cmd.Process.Pid
-	defer cmd.Wait()
-	defer cmd.Process.Kill()
+	defer func() {
+		cmd.Process.Kill()
+		if err := cmd.Wait(); err == nil || err.Error() != "signal: killed" {
+			t.Errorf("The program has not waited for the signals (%v).", err)
+		}
+	}()
 	for _, test := range []struct {
 		signal syscall.Signal
 		want   bool
