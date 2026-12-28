@@ -147,9 +147,9 @@ func TestTorControl(t *testing.T) {
 		"another value": {answer: "250-status/circuit-established=10\r\n250 OK\r\n"},
 		"failure": {
 			answer:  "552 Unrecognized key\r\n",
-			wantErr: "Tor has not accepted the command \"" + command + "\": 552 Unrecognized key",
+			wantErr: "the command \"" + command + "\" has not been accepted by Tor: 552 Unrecognized key",
 		},
-		"short line": {answer: "250\r\n", wantErr: "Tor has not accepted the command \"" + command + "\": 250"},
+		"short line": {answer: "250\r\n", wantErr: "the command \"" + command + "\" has not been accepted by Tor: 250"},
 		"no answer":  {wantErr: errControlEnded.Error()},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -267,7 +267,7 @@ func TestTorReadiness(t *testing.T) {
 	t.Run("failed command", func(t *testing.T) {
 		control, _ := startFakeTor(t, func([]string) string { return "551 Internal error\r\n" })
 		err := Config{}.awaitCircuit(t.Context(), &fakeProgram{}, control, &hops.Tor{Timeout: long, CircuitBuildTimeout: long})
-		const want = `Tor has not accepted the command "GETINFO status/circuit-established": 551 Internal error`
+		const want = `the command "GETINFO status/circuit-established" has not been accepted by Tor: 551 Internal error`
 		if err == nil || err.Error() != want {
 			t.Errorf("got the error %v, want %q", err, want)
 		}

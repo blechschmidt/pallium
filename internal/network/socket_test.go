@@ -1,7 +1,6 @@
 package network
 
 import (
-	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -195,15 +193,19 @@ func unspecified(address netip.Addr) netip.Addr {
 	return netip.IPv6Unspecified()
 }
 
-func TestWaitForListener(t *testing.T) {
+func TestHasListener(t *testing.T) {
+	expect := func(port uint16, want bool) {
+		t.Helper()
+		if got, err := HasListener(Current, nft.UDP, port); err != nil || got != want {
+			t.Errorf("got %v (%v), want %v", got, err, want)
+		}
+	}
 	conn, err := net.ListenUDP("udp", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	port := uint16(conn.LocalAddr().(*net.UDPAddr).Port)
-	if err := WaitForListener(t.Context(), Current, nft.UDP, port); err != nil {
-		t.Error(err)
-	}
+	expect(port, true)
 	conn.Close()
 	// A client that uses the same port does not count, and neither does another server.
 	loopback := net.IPv4(127, 0, 0, 1)
@@ -217,10 +219,5 @@ func TestWaitForListener(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer other.Close()
-	ctx, cancel := context.WithTimeoutCause(t.Context(), 50*time.Millisecond, errors.New("the reason"))
-	defer cancel()
-	err = WaitForListener(ctx, Current, nft.UDP, port)
-	if want := fmt.Sprintf("no program listens on the udp port %d: the reason", port); err == nil || err.Error() != want {
-		t.Errorf("got the error %v, want %q", err, want)
-	}
+	expect(port, false)
 }

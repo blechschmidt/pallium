@@ -139,7 +139,7 @@ func TestFind(t *testing.T) {
 
 func TestWrite(t *testing.T) {
 	files := testFiles(t, "1")
-	if testArchive(t, files) != testArchive(t, files) {
+	if first, second := testArchive(t, files), testArchive(t, files); first != second {
 		t.Error("the archive is different each time")
 	}
 	if err := Write(new(bytes.Buffer), []File{{"tor/tor", files[0].Content[:50]}}); err == nil {

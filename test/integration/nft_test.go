@@ -71,7 +71,7 @@ func TestNftRules(t *testing.T) {
 					one(nft.From(prefixes("fd00::/64")[0]), nft.Accept()),
 					one(nft.From(prefixes("fd00::7/128")[0]), nft.Accept()),
 					one(nft.To(prefixes("192.0.2.7/32")[0]), nft.ToPort(nft.UDP, 53), nft.Accept()),
-					one(nft.To(prefixes("2001:db8:1200::/39")[0]), nft.FromPort(nft.TCP, 65535), nft.Accept()),
+					one(nft.To(prefixes("2001:db8:1200::/39")[0]), nft.ToPort(nft.TCP, 65535), nft.Accept()),
 				}},
 				{Name: "output", Hook: nft.Output, Rules: []nft.Rule{one(nft.Return())}},
 				{Name: "reroute", Hook: nft.Reroute, Rules: []nft.Rule{

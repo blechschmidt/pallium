@@ -3,7 +3,6 @@ package network
 import (
 	"bufio"
 	"cmp"
-	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -15,30 +14,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/blechschmidt/pallium/internal/nft"
 )
-
-// listenerInterval is the time between two attempts to find a listener.
-const listenerInterval = 20 * time.Millisecond
-
-// WaitForListener waits until a program in the network namespace accepts packets or connections on a port of any
-// address.
-func WaitForListener(ctx context.Context, space Space, protocol nft.Protocol, port uint16) error {
-	ticker := time.NewTicker(listenerInterval)
-	defer ticker.Stop()
-	for {
-		if found, err := HasListener(space, protocol, port); found || err != nil {
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("no program listens on the %s port %d: %w", protocol, port, context.Cause(ctx))
-		case <-ticker.C:
-		}
-	}
-}
 
 // HasListener says whether a program in the network namespace accepts packets or connections on a port of any address.
 func HasListener(space Space, protocol nft.Protocol, port uint16) (bool, error) {

@@ -275,8 +275,8 @@ func installation(path, home string) (string, error) {
 	}
 	isShared := directory == "/" || directory == filepath.Join(home, ".local") || strings.HasPrefix(home+"/", directory+"/")
 	if isShared && directory != "/usr" {
-		return "", fmt.Errorf("Xpra is installed in %s together with other files, to which the X server must not have access. Install it in a "+
-			"directory of its own", directory)
+		return "", fmt.Errorf("the directory %s contains Xpra together with other files, to which the X server must not have access. Install Xpra "+
+			"in a directory of its own", directory)
 	}
 	return directory, nil
 }

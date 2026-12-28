@@ -42,15 +42,12 @@ type Stream interface {
 	Close() error
 }
 
-// Run passes data on in both directions until both have ended, and closes both connections.
+// run passes data on in both directions until both have ended, and closes both connections. It calls the function as soon as
+// b has everything that a has sent, or never will have. This can happen more than once.
 //
-// If one of them is interrupted, Run interrupts the other one as well, so that nobody mistakes the data for complete.
+// If one of them is interrupted, run interrupts the other one as well, so that nobody mistakes the data for complete.
 // Before that, the other side gets everything that has arrived so far. For example, a server can reject a request and
 // close the connection while the client is still sending.
-func Run(a, b Stream) { run(a, b, func() {}) }
-
-// run is like [Run]. It calls the function as soon as b has everything that a has sent, or never will have. This can happen
-// more than once.
 func run(a, b Stream, complete func()) {
 	toA := &direction{to: a, from: b, ended: make(chan struct{})}
 	toB := &direction{to: b, from: a, ended: make(chan struct{})}

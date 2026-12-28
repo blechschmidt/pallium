@@ -54,7 +54,7 @@ func (t *Transfer) End() {
 	delete(t.transfers.active, t)
 }
 
-// Run is like the function [Run]. The transfer is the direction to the second connection.
+// Run is like the function [run]. The transfer is the direction to the second connection.
 func (t *Transfer) Run(from Stream, to *TCP) {
 	t.transfers.mu.Lock()
 	t.from, t.to = from, to

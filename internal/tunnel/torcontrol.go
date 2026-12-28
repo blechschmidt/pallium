@@ -18,7 +18,7 @@ import (
 const circuitKey = "status/circuit-established"
 
 // errControlEnded means that Tor has closed the control connection. This only happens when it ends.
-var errControlEnded = errors.New("Tor has closed its control connection")
+var errControlEnded = errors.New("the control connection has been closed by Tor")
 
 // torControl is the connection through which pallium controls Tor. It belongs to Tor from the beginning, so nobody else can
 // use it, and Tor ends as soon as pallium closes it. See https://spec.torproject.org/control-spec/.
@@ -74,7 +74,7 @@ func (c *torControl) command(command string) ([]string, error) {
 		// The last line has a space after the status, and all others have a different character.
 		line = strings.TrimRight(line, "\r\n")
 		if len(line) < 4 || !strings.HasPrefix(line, "250") {
-			return nil, fmt.Errorf("Tor has not accepted the command %q: %s", command, line)
+			return nil, fmt.Errorf("the command %q has not been accepted by Tor: %s", command, line)
 		}
 		answer = append(answer, line[4:])
 		if line[3] == ' ' {

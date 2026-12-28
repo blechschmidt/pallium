@@ -96,6 +96,7 @@ func createLink(text, path string, exact bool) error {
 	}
 	name := filepath.Base(path)
 	parent, err = createIn(parent, func(fd int) error { return unix.Symlinkat(text, fd, name) })
+	//lint:ignore SA5001 The function returns a directory even if there is an error.
 	defer parent.Close()
 	if err == unix.EEXIST && linkIn(parent, name) == text {
 		return nil

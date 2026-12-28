@@ -240,7 +240,7 @@ func TestDocumentedProperties(t *testing.T) {
 			continue
 		}
 		_, err := Parse([]byte(document))
-		_, list, ok := strings.Cut(fmt.Sprint(err), "unknown property (supported: ")
+		_, list, _ := strings.Cut(fmt.Sprint(err), "unknown property (supported: ")
 		if list, ok = strings.CutSuffix(list, ")"); !ok {
 			t.Errorf("%s: got the error %v, want a list of the supported properties", section.Name, err)
 			continue

@@ -412,7 +412,7 @@ func (d *desktop) testErrors(t *testing.T) {
 		// The X server would have access to everything in the home directory.
 		home := strings.TrimSpace(d.run(t, "sh", "-ec", `mkdir "$HOME/bin"; cp /bin/true "$HOME/bin/xpra"; echo "$HOME"`))
 		defer d.run(t, "rm", "-r", home+"/bin")
-		expect(t, nested, "Xpra is installed in "+home+" together with other files, to which the X server must not have access. Install it in a directory of its own",
+		expect(t, nested, "the directory "+home+" contains Xpra together with other files, to which the X server must not have access. Install Xpra in a directory of its own",
 			"PATH="+home+"/bin:"+os.Getenv("PATH"))
 	})
 	check.nothingRemains()

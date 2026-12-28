@@ -194,11 +194,6 @@ func loadPort(offset, register uint32) *expr.Payload {
 	return &expr.Payload{DestRegister: register, Base: expr.PayloadBaseTransportHeader, Offset: offset, Len: 2}
 }
 
-// FromPort matches packets with the given source port.
-func FromPort(protocol Protocol, port uint16) Expr {
-	return matchPort(protocol, "sport", sourcePort, port)
-}
-
 // ToPort matches packets with the given destination port.
 func ToPort(protocol Protocol, port uint16) Expr {
 	return matchPort(protocol, "dport", destinationPort, port)

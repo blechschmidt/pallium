@@ -97,7 +97,8 @@ func connectionRequestOf(pkt *stack.PacketBuffer) (connectionRequest, bool) {
 		if !ip.IsValid(size) {
 			return connectionRequest{}, false
 		}
-		protocol, program, server = ip.TransportProtocol(), ip.SourceAddress(), ip.DestinationAddress()
+		// If there is an extension header, this is its type. The kernel does not add any to the packets of a connection.
+		protocol, program, server = tcpip.TransportProtocolNumber(ip.NextHeader()), ip.SourceAddress(), ip.DestinationAddress()
 		packet = packet[header.IPv6MinimumSize:]
 	}
 	segment := header.TCP(packet)

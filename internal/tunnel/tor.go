@@ -47,7 +47,7 @@ var (
 var onionNetwork = netip.MustParsePrefix("10.123.0.0/16")
 
 // errTorTimeout is the reason why pallium does not wait for Tor any longer.
-var errTorTimeout = errors.New("Tor takes too long")
+var errTorTimeout = errors.New("the start of Tor takes too long")
 
 // torCommand returns the arguments with which Tor becomes a proxy. If an option occurs more than once, the last value counts.
 // The networks are those for .onion names.

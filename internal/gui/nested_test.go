@@ -138,7 +138,7 @@ func TestInstallation(t *testing.T) {
 			t.Errorf("%s with the home directory %q: got %q (%v), want %q", test.path, test.home, got, err, test.want)
 		}
 	}
-	const want = "Xpra is installed in /home/jane together with other files, to which the X server must not have access. Install it in a directory of its own"
+	const want = "the directory /home/jane contains Xpra together with other files, to which the X server must not have access. Install Xpra in a directory of its own"
 	if _, err := installation(home+"/bin/xpra", home); err == nil || err.Error() != want {
 		t.Errorf("got the error %v, want %q", err, want)
 	}

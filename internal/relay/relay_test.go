@@ -76,7 +76,7 @@ func runBetween(t *testing.T, a, b *net.TCPConn) (ended chan struct{}) {
 	ended = make(chan struct{})
 	go func() {
 		defer close(ended)
-		Run(streamA, streamB)
+		run(streamA, streamB, func() {})
 		for _, conn := range []*net.TCPConn{a, b} {
 			if err := conn.SetDeadline(time.Time{}); !errors.Is(err, net.ErrClosed) {
 				t.Errorf("A connection is still open after the end: %v", err)
@@ -349,7 +349,7 @@ func TestRunLastData(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				client := &scriptedClient{start: time.Now()}
-				Run(client, &scriptedServer{answers: []string{"first", "second"}, end: end})
+				run(client, &scriptedServer{answers: []string{"first", "second"}, end: end}, func() {})
 				got := slices.Compact(client.events) // Both directions can reset the connection.
 				if want := []string{"first after 1s", "second after 2s", "reset after 4s"}; !slices.Equal(got, want) {
 					t.Errorf("The client has noticed %q, want %q.", got, want)

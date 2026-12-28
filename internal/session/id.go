@@ -15,33 +15,19 @@ import (
 )
 
 const (
-	// idPrefix marks the names that belong to pallium.
-	idPrefix = "pm"
-
-	profilePrefix = "profile_"
+	profilePrefix = "profile_pm"
 	sessionPrefix = "session_"
 )
-
-// ID is a unique identifier of a profile or a session. It is a hash of the location, so that all processes derive the
-// same names from it.
-type ID [sha256.Size]byte
-
-// NewID returns the ID for a location, which is a URL like file:///etc/pallium/profiles/tor.json.
-func NewID(location string) ID {
-	return sha256.Sum256([]byte(location))
-}
-
-// String returns the ID in a format that is suitable for file names.
-func (id ID) String() string {
-	return idPrefix + base64.RawURLEncoding.EncodeToString(id[:])
-}
 
 // ProfileDir is the directory that contains the state of all running sessions of a profile.
 type ProfileDir string
 
-// NewProfileDir returns the directory for the profile at the given location. It does not create the directory.
+// NewProfileDir returns the directory for the profile at the given location, which is a URL like
+// file:///etc/pallium/profiles/tor.json. Its name contains a hash, so that all processes derive the same one from the
+// location. The function does not create the directory.
 func NewProfileDir(runtimeDir, location string) ProfileDir {
-	return ProfileDir(filepath.Join(runtimeDir, profilePrefix+NewID(location).String()))
+	hash := sha256.Sum256([]byte(location))
+	return ProfileDir(filepath.Join(runtimeDir, profilePrefix+base64.RawURLEncoding.EncodeToString(hash[:])))
 }
 
 // profileDirs returns the directories of all profiles that have sessions. The sessions do not have to be running.
@@ -87,8 +73,3 @@ func (d ProfileDir) indexes() ([]int, error) {
 
 // Dir is the directory that contains the state of a running session.
 type Dir string
-
-// ID returns the ID of the session.
-func (d Dir) ID() ID {
-	return NewID("file://" + string(d))
-}

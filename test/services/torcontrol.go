@@ -42,7 +42,7 @@ func (c *torControl) command(command string) error {
 		return err
 	}
 	if !c.lines.Scan() {
-		return errors.Join(errors.New("Tor has closed the control connection"), c.lines.Err())
+		return errors.Join(errors.New("the control connection has been closed by Tor"), c.lines.Err())
 	}
 	if answer := c.lines.Text(); !strings.HasPrefix(answer, "250 ") {
 		return fmt.Errorf("the command %q has failed: %s", command, answer)

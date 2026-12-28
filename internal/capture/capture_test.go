@@ -27,7 +27,7 @@ func (r *ring) store(block int, packets ...unix.Tpacket3Hdr) {
 		for i := range data {
 			data[i] = byte(i)
 		}
-		packet.Next_offset = uint32(packet.Mac) + packet.Snaplen + 7&^7
+		packet.Next_offset = (uint32(packet.Mac) + packet.Snaplen + 7) &^ 7
 		*(*unix.Tpacket3Hdr)(unsafe.Pointer(&content[offset])) = packet
 		offset += packet.Next_offset
 	}
