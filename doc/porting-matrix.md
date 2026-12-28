@@ -64,32 +64,35 @@ of the row:
 ## Complete runs of the integration tests
 
 If a row has the status "pass" or "substituted" and names an integration test, this test passed in all complete runs of
-the suite that contain it. There were three of them. The first two ran on 2026-12-27, one directly after the other. The
-third one ended on 2026-12-28, after step T14, which has added the shard `installer` and the group `distributions`. The
-only exception is explained below. The numbers do not include tests that only consist of other tests:
+the suite that contain it. There were four of them. The first two ran on 2026-12-27, one directly after the other. The
+other two ran on 2026-12-28: the third one after step T14, which has added the shard `installer` and the group
+`distributions`, and the fourth one with the final version. The only exception is explained below. The numbers do not
+include tests that only consist of other tests:
 
-| Group | Shards | First run | Second run | Third run |
-|---|---|---|---|---|
-| `cli-sandbox` | 7 | 535 passed, 2 skipped | 535 passed, 2 skipped | 580 passed, 2 skipped |
-| `proxies-tor` | 4 | 175 passed, 2 skipped | 175 passed, 2 skipped | 175 passed, 2 skipped |
-| `vpns` | 6 | 174 passed, 0 skipped | 174 passed, 0 skipped | 174 passed, 0 skipped |
-| `bridge-routing` | 8 | 270 passed, 0 skipped | 270 passed, 0 skipped | 270 passed, 0 skipped |
-| `gui-audio` | 7 | 60 passed, 2 skipped | 60 passed, 2 skipped | 60 passed, 2 skipped |
-| `distributions` | 8 | – | – | 92 passed, 0 skipped |
-| **all** | 40 | 1214 passed, 6 skipped | 1214 passed, 6 skipped | 1351 passed, 6 skipped |
+| Group | Shards | First run | Second run | Third run | Fourth run |
+|---|---|---|---|---|---|
+| `cli-sandbox` | 7 | 535 passed, 2 skipped | 535 passed, 2 skipped | 580 passed, 2 skipped | 596 passed, 3 skipped |
+| `proxies-tor` | 4 | 175 passed, 2 skipped | 175 passed, 2 skipped | 175 passed, 2 skipped | 175 passed, 2 skipped |
+| `vpns` | 6 | 174 passed, 0 skipped | 174 passed, 0 skipped | 174 passed, 0 skipped | 178 passed, 0 skipped |
+| `bridge-routing` | 8 | 270 passed, 0 skipped | 270 passed, 0 skipped | 270 passed, 0 skipped | 274 passed, 0 skipped |
+| `gui-audio` | 7 | 60 passed, 2 skipped | 60 passed, 2 skipped | 60 passed, 2 skipped | 60 passed, 2 skipped |
+| `distributions` | 8 | – | – | 92 passed, 0 skipped | 92 passed, 0 skipped |
+| **all** | 40 | 1214 passed, 6 skipped | 1214 passed, 6 skipped | 1351 passed, 6 skipped | 1375 passed, 7 skipped |
 
 - **Version:** The first run used commit `1d33ce2`, the second one `461bc9b`, which only adds this section, and the third
   one `aa01a86`. There, `TestRestrictions` failed in the shard `sandbox-user`, because it still expected the previous
   text of an error message. The table contains the repetition of this shard with commit `584f26f`, which only corrects
-  the test.
-- **Installation:** The group `installation` is not a part of these runs, because it depends on the servers of others. All
-  of its eight shards passed once, with commit `aa01a86`.
+  the test. The fourth run used commit `cb47e01`. There, `TestProfileBridge/routes` failed in the shard `routing`,
+  because the test still routed a reserved range that `ed444de` had made an error. The table contains the repetition of
+  this shard with commit `b699007`, which only changes that test. After `b699007`, only this section has changed.
+- **Installation:** The group `installation` is not a part of these runs, because it depends on the servers of others.
+  All of its eight shards passed, with commit `aa01a86` and again with `9fa0fe3`.
 - **Network:** No virtual machine could reach another computer, because QEMU blocks all of its connections.
   `TestSmoke/network` in `test/vm` checks this from inside a machine.
 - **Reboot timer:** All tests that route the whole traffic of a machine belong to the shards `bridge` and `routing`.
   They ran under `with-reboot-timer`, which was cancelled each time after a check of the connection. It never had to
   restart a machine.
-- **Skipped tests:** These six tests only make sense for one kind of user. The scenario is tested for the other one:
+- **Skipped tests:** These seven tests only make sense for one kind of user. The scenario is tested for the other one:
 
 | Skipped test | Shard | Reason | Tested in |
 |---|---|---|---|
@@ -99,6 +102,7 @@ only exception is explained below. The numbers do not include tests that only co
 | `TestLeaks/tester/ppp` | `leaks` | A PPP hop requires root privileges | `leaks`, as root |
 | `TestGUI/no_server` | `gui-user` | Only root can remove the directory with the sockets of the X servers | `gui-root` |
 | `TestFirefoxWrapper/files_of_root` | `audio-user` | It is about a program that runs as root | `audio-root` |
+| `TestPaths/unchangeable` | `sandbox-root` | The sandbox does not restrict root | `sandbox-user` |
 
 ## Installation and distribution
 
