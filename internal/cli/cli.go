@@ -13,6 +13,7 @@ import (
 	"github.com/blechschmidt/pallium/internal/config"
 	"github.com/blechschmidt/pallium/internal/logging"
 	"github.com/blechschmidt/pallium/internal/security"
+	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
 // The exit statuses of pallium itself. The commands that run a program return its status.
@@ -69,8 +70,13 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return exitUsage
 	}
-	fmt.Fprintln(stderr, "Error:", err)
+	printError(stderr, err)
 	return exitFailure
+}
+
+// printError tells the user about an error. It can contain text from elsewhere, such as the name of a file in a sandbox.
+func printError(stderr io.Writer, err error) {
+	fmt.Fprintln(stderr, "Error:", sysutil.Printable(err.Error()))
 }
 
 func (p *process) main(args []string) (int, error) {

@@ -11,6 +11,8 @@ import (
 	"os"
 	"strconv"
 	"sync"
+
+	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
 // LevelCritical is the highest level. pallium itself has no messages with this level, so it hides all of them.
@@ -106,7 +108,7 @@ func (h *handler) Handle(_ context.Context, record slog.Record) error {
 	line = append(line, ' ')
 	line = strconv.AppendInt(line, int64(os.Getpid()), 10)
 	line = append(line, ' ')
-	line = append(line, record.Message...)
+	line = append(line, sysutil.Printable(record.Message)...)
 	line = append(line, h.attributes...)
 	record.Attrs(func(attribute slog.Attr) bool {
 		line = appendAttribute(line, h.group, attribute)

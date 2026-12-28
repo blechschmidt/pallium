@@ -10,9 +10,10 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
 // ownTerminal is the controlling terminal of the current process, whatever its standard files are.
@@ -54,12 +55,7 @@ func Ask(ctx context.Context, question string, visible bool) (string, error) {
 }
 
 func ask(ctx context.Context, file *os.File, question string, visible bool) (_ string, err error) {
-	question = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) && r != '\n' && r != '\t' {
-			return unicode.ReplacementChar // A server could try to control the terminal.
-		}
-		return r
-	}, question)
+	question = sysutil.Printable(question)
 	interrupt := func() { file.SetReadDeadline(time.Now()) }
 	defer context.AfterFunc(ctx, interrupt)()
 

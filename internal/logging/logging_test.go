@@ -21,12 +21,14 @@ func TestHandler(t *testing.T) {
 		slog.Group("link", "name", "eth0"), "wait", time.Second, slog.Attr{})
 	logger.Log(t.Context(), LevelCritical+1, "critical")
 	logger.Log(t.Context(), slog.LevelError+1, "error")
+	logger.Info("a file\x1b[2J", "path", "/\x1b[2J")
 
 	want := []string{
 		"INFO %d a message",
 		`WARNING %d another session=0 hop.path="/a b" hop.error="line 1\nline 2" hop.link.name="eth0" hop.wait=1s`,
 		"CRITICAL %d critical",
 		"ERROR %d error",
+		"INFO %d a file\uFFFD[2J path=\"/\\x1b[2J\"",
 	}
 	lines := strings.Split(strings.TrimSuffix(output.String(), "\n"), "\n")
 	if len(lines) != len(want) {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/blechschmidt/pallium/internal/netns"
 	"github.com/blechschmidt/pallium/internal/reexec"
+	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
 const (
@@ -40,7 +41,7 @@ func (s *Session) Command(ctx context.Context, hop int, root bool, args []string
 func runCommand(args []string) int {
 	status, err := runInSession(args)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Error:", err)
+		fmt.Fprintln(os.Stderr, "Error:", sysutil.Printable(err.Error()))
 		return commandFailure
 	}
 	return netns.ExitStatus(status)

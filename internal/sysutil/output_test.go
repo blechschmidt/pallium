@@ -46,6 +46,21 @@ func TestOutput(t *testing.T) {
 	}
 }
 
+func TestPrintable(t *testing.T) {
+	for text, want := range map[string]string{
+		"":                             "",
+		"a line\n\tand ä":              "a line\n\tand ä",
+		"\x1b]0;title\x07":             "\uFFFD]0;title\uFFFD",
+		"\r\x7f\u009b2J":               "\uFFFD\uFFFD\uFFFD2J",
+		"\x9b2J\xff":                   "\uFFFD2J\uFFFD", // the same command for terminals that do not use UTF-8
+		"/a\x00b\x1b[31m in a sandbox": "/a\uFFFDb\uFFFD[31m in a sandbox",
+	} {
+		if got := Printable(text); got != want {
+			t.Errorf("%q: got %q, want %q", text, got, want)
+		}
+	}
+}
+
 // lockedBuffer is a writer whose content can be read at any time.
 type lockedBuffer struct {
 	mu     sync.Mutex

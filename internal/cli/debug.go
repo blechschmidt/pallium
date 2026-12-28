@@ -138,7 +138,7 @@ func (p *process) console() (int, error) {
 			return 0, nil
 		}
 		if last = p.runInConsole(words[0], words[1:]); last != nil {
-			fmt.Fprintln(p.stderr, "Error:", last)
+			printError(p.stderr, last)
 		}
 	}
 }

@@ -178,12 +178,21 @@ func describe(problem, output string) error {
 // clean makes a part of the output suitable for an error message. It can contain text from a server, for example, which must
 // not control the terminal of the user.
 func clean(output []byte) string {
-	return strings.TrimSpace(strings.Map(func(r rune) rune {
+	return strings.TrimSpace(replaceControls(strings.ToValidUTF8(string(output), string(unicode.ReplacementChar)), -1))
+}
+
+// Printable makes a text from elsewhere suitable for the terminal, for example the name of a file in a sandbox or a question of a
+// server. Control characters could change what the terminal shows, or even make it write something as if it was input.
+func Printable(text string) string { return replaceControls(text, unicode.ReplacementChar) }
+
+// replaceControls replaces all control characters except for those that only move the text. A negative number removes them.
+func replaceControls(text string, replacement rune) string {
+	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) && r != '\n' && r != '\t' {
-			return -1
+			return replacement
 		}
 		return r
-	}, strings.ToValidUTF8(string(output), "\uFFFD")))
+	}, text)
 }
 
 // Program is a program in the background that only ends if something is wrong or because it has to.

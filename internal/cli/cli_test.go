@@ -181,6 +181,7 @@ func TestCommandLine(t *testing.T) {
 			{args: []string{"shell", "-s", "3", "stopped"}, err: "there is no running session with the index 3"},
 			{args: []string{"exec", "missing", "true"}, err: "cannot find the profile: .*"},
 			{args: []string{"cp", "/missing", "."}, err: "open /missing: no such file or directory"},
+			{args: []string{"cp", "/\x1b[2J", "."}, err: "open /\uFFFD\\[2J: no such file or directory"},
 			{args: []string{"mv", "--from", "stopped", "/a", "."}, err: "stopped: there is no running session with the index 0"},
 			{args: []string{"cp", "--to", "missing", "/dev/null", "/a"}, err: "missing: cannot find the profile: .*"},
 			{args: []string{"cp", "/", "/dev/null"}, err: "/ is a directory, which can only be copied recursively"},
