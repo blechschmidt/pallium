@@ -53,8 +53,8 @@ feature yourself and submit it as a pull request.
 Pallium is named after [the Roman cloak](https://en.wikipedia.org/wiki/Pallium_(Roman_cloak)). Like a cloak, pallium is
 supposed to provide a reasonable level of protection.
 
-## Why is it programmed in Python?
-The project started out as a simple script which was straightforward to write in Python. Python has the advantage that
-it is present on many systems while it does not require an additional compiler. Using the pallium API is therefore very
-uncomplicated. The disadvantage is that if pallium requires privileged helpers in the future (e.g. port forwarding),
-this may require hacky workarounds (such as standalone binaries provided through PyInstaller).
+## Why is it programmed in Go?
+The project started out as a simple script which was straightforward to write in Python. As pallium has grown, the
+advantages of Go have become more important: The result is a single static executable, which runs on every distribution
+without an interpreter or libraries. gVisor is written in Go as well, so pallium itself contains its network stack
+instead of depending on additional programs. Go programs can use pallium [as a package](/pkg/pallium).

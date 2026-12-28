@@ -399,7 +399,7 @@ go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
 ## Testing the harness
 
-This test starts seven virtual machines and shows that the tests run in them and that the reboot timer works. It breaks
+This test starts nine virtual machines and shows that the tests run in them and that the reboot timer works. It breaks
 the network of one virtual machine, lets a test hang in another one, and checks that the timer restarts both. It also
 checks that the timer is cancelled after a successful test, and that no test runs if the timer cannot be armed.
 

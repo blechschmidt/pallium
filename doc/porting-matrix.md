@@ -60,23 +60,27 @@ of the row:
 
 ## Complete runs of the integration tests
 
-If a row has the status "pass" or "substituted" and names an integration test, this test passed in two complete runs of
-the suite on 2026-12-27, one directly after the other. All shards passed in both of them, and each test had the same
-result. The numbers do not include tests that only consist of other tests:
+If a row has the status "pass" or "substituted" and names an integration test, this test passed in all complete runs of
+the suite that contain it. There were three of them. The first two ran on 2026-12-27, one directly after the other. The
+third one ended on 2026-12-28, after step T14, which has added the shard `installer` and the group `distributions`. The
+only exception is explained below. The numbers do not include tests that only consist of other tests:
 
-| Group | Shards | First run | Second run |
-|---|---|---|---|
-| `cli-sandbox` | 6 | 535 passed, 2 skipped | 535 passed, 2 skipped |
-| `proxies-tor` | 4 | 175 passed, 2 skipped | 175 passed, 2 skipped |
-| `vpns` | 6 | 174 passed, 0 skipped | 174 passed, 0 skipped |
-| `bridge-routing` | 8 | 270 passed, 0 skipped | 270 passed, 0 skipped |
-| `gui-audio` | 7 | 60 passed, 2 skipped | 60 passed, 2 skipped |
-| **all** | 31 | 1214 passed, 6 skipped | 1214 passed, 6 skipped |
+| Group | Shards | First run | Second run | Third run |
+|---|---|---|---|---|
+| `cli-sandbox` | 7 | 535 passed, 2 skipped | 535 passed, 2 skipped | 580 passed, 2 skipped |
+| `proxies-tor` | 4 | 175 passed, 2 skipped | 175 passed, 2 skipped | 175 passed, 2 skipped |
+| `vpns` | 6 | 174 passed, 0 skipped | 174 passed, 0 skipped | 174 passed, 0 skipped |
+| `bridge-routing` | 8 | 270 passed, 0 skipped | 270 passed, 0 skipped | 270 passed, 0 skipped |
+| `gui-audio` | 7 | 60 passed, 2 skipped | 60 passed, 2 skipped | 60 passed, 2 skipped |
+| `distributions` | 8 | – | – | 92 passed, 0 skipped |
+| **all** | 40 | 1214 passed, 6 skipped | 1214 passed, 6 skipped | 1351 passed, 6 skipped |
 
-- **Version:** The first run used commit `1d33ce2` and the second one `461bc9b`, which only adds this section. Nothing
-  interrupted them. An earlier run on the same day had the same result, but it has three parts, because other programs on
-  the computer needed its memory for a while: 20 shards ran with commit `bf08ea3`, 4 with `8606695` and 7 with `1d33ce2`.
-  These commits only differ in the test harness and in unit tests.
+- **Version:** The first run used commit `1d33ce2`, the second one `461bc9b`, which only adds this section, and the third
+  one `aa01a86`. There, `TestRestrictions` failed in the shard `sandbox-user`, because it still expected the previous
+  text of an error message. The table contains the repetition of this shard with commit `584f26f`, which only corrects
+  the test.
+- **Installation:** The group `installation` is not a part of these runs, because it depends on the servers of others. All
+  of its eight shards passed once, with commit `aa01a86`.
 - **Network:** No virtual machine could reach another computer, because QEMU blocks all of its connections.
   `TestSmoke/network` in `test/vm` checks this from inside a machine.
 - **Reboot timer:** All tests that route the whole traffic of a machine belong to the shards `bridge` and `routing`.
@@ -97,30 +101,37 @@ result. The numbers do not include tests that only consist of other tests:
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| INS-01 | Download the release binary, make it executable and run it | `README.md:38` | `dist/build.sh`, `dist/bootstrap.py` | `cmd/pallium` | `integration.TestReleaseBundle/starts` | todo T14 |
-| INS-02 | Verify the downloaded binary with `gh attestation verify` | `README.md:47` | `.github/workflows/deploy.yml` | – | manual | todo T14 |
-| INS-03 | Install from a clone with `sudo ./install.sh`, which requires root, detects the package manager and asks before each step | `README.md:55`, `install.sh:121` | `install.sh` | – | `integration.TestInstallScript/confirmation` | todo T14 |
-| INS-04 | The installer supports apk, yum, dnf, apt, apt-get, pacman and zypper | `install.sh:129` | `install.sh` | – | `integration.TestInstallScript/package_managers` | todo T14 |
-| INS-05 | The installer adds the external programs for the most common uses ([F52](#findings), [F54](#findings)) | `README.md:62`, `install.sh:320` | `install.sh` | – | `integration.TestInstallScript/dependencies` | todo T14 |
-| INS-06 | `install.sh --noconfirm` does not ask questions | `install.sh:25` | `install.sh` | – | `integration.TestInstallScript/noconfirm` | todo T14 |
-| INS-07 | `install.sh --dependencies-only` installs only the external programs | `install.sh:22` | `install.sh` | – | `integration.TestInstallScript/dependencies_only` | todo T14 |
-| INS-08 | `install.sh --no-dependencies` installs only pallium | `install.sh:23` | `install.sh` | – | `integration.TestInstallScript/no_dependencies` | todo T14 |
-| INS-09 | `install.sh --test-dependencies` is accepted but has no effect | `install.sh:24` | `install.sh` | – | `integration.TestInstallScript/test_dependencies` | stub T14 |
-| INS-10 | `install.sh --binary` installs the release binary, also without root, and asks for the directory | `install.sh:26` | `install.sh` | – | `integration.TestInstallScript/binary` | todo T14 |
-| INS-11 | The installer adds a Tor profile at `/etc/pallium/profiles/tor.json` that only root can read | `install.sh:222` | `install.sh` | – | `integration.TestInstallScript/default_profile` | todo T14 |
-| INS-12 | Install manually without root: `pip install .`, in Go `go install` | `README.md:66` | `setup.py` | `cmd/pallium` | ci | todo T14 |
-| INS-13 | An installation as root adds the Bash completion and `/etc/pallium/profiles` | `setup.py:14` | `setup.py` | – | `integration.TestInstallScript/completion` | todo T14 |
+| INS-01 | Download the release binary, make it executable and run it | `README.md:38` | `dist/build.sh`, `dist/bootstrap.py` | `cmd/pallium`, `dist` | `integration.TestRelease/root/session`, `integration.TestRelease/tester/session` | pass |
+| INS-02 | Verify the downloaded binary with `gh attestation verify` | `README.md:47` | `.github/workflows/deploy.yml` | – | manual | skipped |
+| INS-03 | Install from a clone with `sudo ./install.sh`, which requires root, detects the package manager and asks before each step | `README.md:55`, `install.sh:121` | `install.sh` | – | `integration.TestInstallScript/confirmation`, `integration.TestInstallScript/failures/not_root` | pass |
+| INS-04 | The installer supports apk, yum, dnf, apt, apt-get, pacman and zypper | `install.sh:129` | `install.sh` | – | `integration.TestInstallScript/package_managers` | pass |
+| INS-05 | The installer adds the external programs for the most common uses ([F52](#findings), [F54](#findings)) | `README.md:62`, `install.sh:320` | `install.sh` | – | `integration.TestInstallScript/dependencies` | pass |
+| INS-06 | `install.sh --noconfirm` does not ask questions | `install.sh:25` | `install.sh` | – | `integration.TestInstallScript/noconfirm` | pass |
+| INS-07 | `install.sh --dependencies-only` installs only the external programs | `install.sh:22` | `install.sh` | – | `integration.TestInstallScript/dependencies_only` | pass |
+| INS-08 | `install.sh --no-dependencies` installs only pallium | `install.sh:23` | `install.sh` | – | `integration.TestInstallScript/no_dependencies` | pass |
+| INS-09 | `install.sh --test-dependencies` is accepted. In the Python version, it has no effect. In Go, it installs what the tests need | `install.sh:24` | `install.sh` | – | `integration.TestInstallScript/test_dependencies` | pass |
+| INS-10 | `install.sh --binary` installs the release binary, also without root, and asks for the directory | `install.sh:26` | `install.sh` | – | `integration.TestInstallScript/binary` | pass |
+| INS-11 | The installer adds a Tor profile at `/etc/pallium/profiles/tor.json` that only root can read | `install.sh:222` | `install.sh` | – | `integration.TestInstallScript/default_profile` | pass |
+| INS-12 | Install manually without root: `pip install .`, in Go `go build` | `README.md:66` | `setup.py` | `cmd/pallium`, `dist` | `TestManualInstallation` | pass |
+| INS-13 | An installation as root adds the Bash completion and `/etc/pallium/profiles` | `setup.py:14` | `setup.py` | – | `integration.TestInstallScript/completion` | pass |
 | INS-14 | A feature needs only its own external programs, and a missing program causes a clear error | `README.md:75` | `pallium/util.py`, `pallium/slirp.py`, `pallium/sandbox.py`, `pallium/hops/hop.py` | `internal/sysutil` | `TestLookupTool/missing`, `integration.TestSlirp/missing_program` | pass |
-| INS-15 | Programs from the bundle take precedence over `PATH`, and Tor uses its bundled libraries | `pallium/util.py:534` | `pallium/util.py` | `internal/sysutil` | `TestLookupBundledTool` | todo T14 |
-| INS-16 | `dist/build.sh` without options builds a standalone binary | `dist/build.sh:11` | `dist/build.sh` | `cmd/pallium` | ci | todo T14 |
-| INS-17 | `dist/build.sh --bundle` adds the external programs and their licenses ([F54](#findings)) | `dist/build.sh:9` | `dist/build.sh` | `cmd/pallium` | ci | todo T14 |
-| INS-18 | `dist/build.sh --dist` builds in a container with an old glibc | `dist/build.sh:5` | `dist/build.sh`, `dist/Dockerfile` | `cmd/pallium` | ci | todo T14 |
-| INS-19 | `dist/build.sh --multiarch` builds for amd64, arm32v7, arm64v8, i386, ppc64le, riscv64 and s390x | `dist/build.sh:7`, `dist/build.sh:132` | `dist/build.sh`, `dist/Vagrantfile` | `cmd/pallium` | ci | todo T14 |
-| INS-20 | `dist/build.sh --novirt` builds for all architectures without a virtual machine | `dist/build.sh:8` | `dist/build.sh` | `cmd/pallium` | ci | todo T14 |
-| INS-21 | `dist/build.sh --install` is the entry point of the build container | `dist/build.sh:6` | `dist/build.sh` | `cmd/pallium` | ci | todo T14 |
-| INS-22 | Pushing a tag such as `v1.2.3` builds, attests and drafts a release | `.github/workflows/deploy.yml:4` | `.github/workflows/deploy.yml` | – | ci | todo T14 |
-| INS-23 | CI runs the tests on every push ([F51](#findings)) | `.github/workflows/run-tests.yml:2` | `.github/workflows/run-tests.yml` | – | ci | todo T14 |
+| INS-15 | Programs from the bundle take precedence over `PATH`, and Tor uses its bundled libraries | `pallium/util.py:534` | `pallium/util.py` | `internal/sysutil`, `internal/bundle`, `internal/session`, `internal/tunnel` | `TestLookupCompanion`, `TestUseBundle`, `TestUseBundledTor`, `integration.TestRelease/information` | pass |
+| INS-16 | `dist/build.sh` without options builds a standalone binary. In Go, `go run ./dist/cmd/build` builds all files | `dist/build.sh:11` | `dist/build.sh` | `dist` | `integration.TestRelease/static` | pass |
+| INS-17 | `dist/build.sh --bundle` adds the external programs and their licenses ([F54](#findings)) | `dist/build.sh:9` | `dist/build.sh` | `dist`, `internal/bundle`, `extra/licensing` | `integration.TestRelease/information` | pass |
+| INS-18 | `dist/build.sh --dist` builds in a container with an old glibc. In Go, this is not necessary, because the executable is static | `dist/build.sh:5` | `dist/build.sh`, `dist/Dockerfile` | `dist` | `integration.TestRelease/static` | pass |
+| INS-19 | `dist/build.sh --multiarch` builds for amd64, arm32v7, arm64v8, i386, ppc64le, riscv64 and s390x | `dist/build.sh:7`, `dist/build.sh:132` | `dist/build.sh`, `dist/Vagrantfile` | `dist` | ci | pass |
+| INS-20 | `dist/build.sh --novirt` builds for all architectures without a virtual machine | `dist/build.sh:8` | `dist/build.sh` | `dist` | ci | pass |
+| INS-21 | `dist/build.sh --install` is the entry point of the build container | `dist/build.sh:6` | `dist/build.sh` | – | – | dropped |
+| INS-22 | Pushing a tag such as `v1.2.3` builds, attests and drafts a release | `.github/workflows/deploy.yml:4` | `.github/workflows/deploy.yml` | – | ci | skipped |
+| INS-23 | CI runs the tests on every push ([F51](#findings)) | `.github/workflows/run-tests.yml:2` | `.github/workflows/run-tests.yml` | – | ci | ported T15 |
 | INS-24 | Apart from the programs in the documentation, nothing has to be installed, not even tools such as `ip`, `nft`, `iptables`, `unshare`, `mount`, `dnsmasq` or `tcpdump` | `README.md:75` | `pallium/dhcp.py`, `pallium/debugging.py`, `pallium/slirp.py` | `cmd/pallium` | `TestExternalPrograms`, `TestDependencies`, `integration.TestWithoutPrograms` | pass |
+
+INS-02 and INS-22 are not tested, because only GitHub can create an attestation or a draft of a release, and only for a
+tag of this repository. INS-21 is not necessary, because there is no build container any more.
+
+The jobs `build` and `reproducibility` in [`build.yml`](../.github/workflows/build.yml) check INS-19 and INS-20. The
+same commands also ran on the computer of the port: the files for all seven architectures are identical if somebody else
+builds them, and each of them starts there, if necessary with the emulation of its processor by QEMU.
 
 ## Profiles, sessions and runtime behavior
 
@@ -148,7 +159,10 @@ result. The numbers do not include tests that only consist of other tests:
 | PRF-20 | Everything is cleaned up after a normal exit, `SIGINT`, `SIGTERM` and a failed setup ([F46](#findings)) | `pallium/onexit.py:27`, `pallium/profiles.py:1277` | `pallium/onexit.py`, `pallium/profiles.py` | `internal/sysutil`, `internal/netns`, `internal/supervisor`, `internal/session` | `integration.TestCleanup`, `integration.TestSupervisorCleanup` | pass |
 | PRF-21 | By default, only the network is isolated. Host files and the X11 socket stay available | `README.md:282`, `doc/examples.md:129` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestDefaultIsolation`, `integration.TestBitTorrent` | pass |
 | PRF-22 | With `Profile.debug`, `tcpdump` records the traffic of every interface. In Go, this is the command `capture` of `debug --pyshell`, or the option `CaptureDir` of the Go package. It does not need `tcpdump` | `pallium/debugging.py:17` | `pallium/debugging.py`, `pallium/profiles.py` | `internal/session`, `internal/capture` | `integration.TestDebugCapture`, `integration.TestCapture` | pass |
-| PRF-23 | Other systems than Linux are rejected | `pallium/cmd.py:355` | `pallium/cmd.py` | `cmd/pallium` | ci | ported T14 |
+| PRF-23 | Other systems than Linux are rejected | `pallium/cmd.py:355` | `pallium/cmd.py` | `cmd/pallium` | ci | pass |
+
+The job `other-systems` in [`run-tests.yml`](../.github/workflows/run-tests.yml) checks PRF-23 on macOS. The same
+program for WebAssembly (`GOOS=wasip1`) showed the error on the computer of the port.
 
 ## Command line
 
@@ -644,25 +658,32 @@ options `-device` and `-proxy` on with two dashes ([F59](#findings)).
 
 ### `tests/test_distributions.py`, class `TestInstallScript`
 
+[Virtual machines with the images of the distributions](../test/README.md#other-distributions) replace the Vagrant
+boxes.
+
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| PYT-34 | `TestInstallScript.test_fedora_latest` | `tests/test_distributions.py:39` | `install.sh` | – | `integration.TestInstallScript/fedora_latest` | todo T14 |
-| PYT-35 | `TestInstallScript.test_archlinux` | `tests/test_distributions.py:42` | `install.sh` | – | `integration.TestInstallScript/archlinux` | todo T14 |
-| PYT-36 | `TestInstallScript.test_debian_bullseye` | `tests/test_distributions.py:45` | `install.sh` | – | `integration.TestInstallScript/debian_bullseye` | todo T14 |
-| PYT-37 | `TestInstallScript.test_ubuntu_jammy` | `tests/test_distributions.py:48` | `install.sh` | – | `integration.TestInstallScript/ubuntu_jammy` | todo T14 |
-| PYT-38 | `TestInstallScript.test_centos_stream8` | `tests/test_distributions.py:51` | `install.sh` | – | `integration.TestInstallScript/centos_stream8` | todo T14 |
-| PYT-39 | `TestInstallScript.test_opensuse_leap15` | `tests/test_distributions.py:54` | `install.sh` | – | `integration.TestInstallScript/opensuse_leap15` | todo T14 |
+| PYT-34 | `TestInstallScript.test_fedora_latest` | `tests/test_distributions.py:39` | `install.sh` | – | `integration.TestInstallation` on Fedora 45 | pass |
+| PYT-35 | `TestInstallScript.test_archlinux` | `tests/test_distributions.py:42` | `install.sh` | – | `integration.TestInstallation` on Arch Linux | pass |
+| PYT-36 | `TestInstallScript.test_debian_bullseye` | `tests/test_distributions.py:45` | `install.sh` | – | `integration.TestInstallation` on Debian 13 | substituted |
+| PYT-37 | `TestInstallScript.test_ubuntu_jammy` | `tests/test_distributions.py:48` | `install.sh` | – | `integration.TestInstallation` on Ubuntu 22.04 | pass |
+| PYT-38 | `TestInstallScript.test_centos_stream8` | `tests/test_distributions.py:51` | `install.sh` | – | `integration.TestInstallation` on CentOS Stream 9 | substituted |
+| PYT-39 | `TestInstallScript.test_opensuse_leap15` | `tests/test_distributions.py:54` | `install.sh` | – | `integration.TestInstallation` on openSUSE Leap 15.6 | pass |
+
+The package servers of CentOS Stream 8 do not exist any more, and those of Debian 11 are not complete. The tests
+therefore use the next versions with all packages, which are CentOS Stream 9 and Debian 13. These tests belong to the
+group `installation`, which only runs on demand, because it depends on the servers of others.
 
 ### `tests/test_distributions.py`, class `TestPyinstallerBuild`, which inherits all but one test
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| PYT-40 | `TestPyinstallerBuild.test_fedora_latest` | `tests/test_distributions.py:39` | `dist/build.sh` | `cmd/pallium` | `integration.TestReleaseBundle/fedora_latest` | todo T14 |
-| PYT-41 | `TestPyinstallerBuild.test_archlinux` | `tests/test_distributions.py:42` | `dist/build.sh` | `cmd/pallium` | `integration.TestReleaseBundle/archlinux` | todo T14 |
-| PYT-42 | `TestPyinstallerBuild.test_debian_bullseye` | `tests/test_distributions.py:45` | `dist/build.sh` | `cmd/pallium` | `integration.TestReleaseBundle/debian_bullseye` | todo T14 |
-| PYT-43 | `TestPyinstallerBuild.test_ubuntu_jammy` | `tests/test_distributions.py:48` | `dist/build.sh` | `cmd/pallium` | `integration.TestReleaseBundle/ubuntu_jammy` | todo T14 |
-| PYT-44 | `TestPyinstallerBuild.test_centos_stream8` | `tests/test_distributions.py:71` | `dist/build.sh` | `cmd/pallium` | `integration.TestReleaseBundle/centos_stream8` | todo T14 |
-| PYT-45 | `TestPyinstallerBuild.test_opensuse_leap15` | `tests/test_distributions.py:54` | `dist/build.sh` | `cmd/pallium` | `integration.TestReleaseBundle/opensuse_leap15` | todo T14 |
+| PYT-40 | `TestPyinstallerBuild.test_fedora_latest` | `tests/test_distributions.py:39` | `dist/build.sh` | `cmd/pallium`, `dist` | `integration.TestRelease` on Fedora 45 | pass |
+| PYT-41 | `TestPyinstallerBuild.test_archlinux` | `tests/test_distributions.py:42` | `dist/build.sh` | `cmd/pallium`, `dist` | `integration.TestRelease` on Arch Linux | pass |
+| PYT-42 | `TestPyinstallerBuild.test_debian_bullseye` | `tests/test_distributions.py:45` | `dist/build.sh` | `cmd/pallium`, `dist` | `integration.TestRelease` on Debian 11 | pass |
+| PYT-43 | `TestPyinstallerBuild.test_ubuntu_jammy` | `tests/test_distributions.py:48` | `dist/build.sh` | `cmd/pallium`, `dist` | `integration.TestRelease` on Ubuntu 22.04 | pass |
+| PYT-44 | `TestPyinstallerBuild.test_centos_stream8` | `tests/test_distributions.py:71` | `dist/build.sh` | `cmd/pallium`, `dist` | `integration.TestRelease` on CentOS Stream 8 | pass |
+| PYT-45 | `TestPyinstallerBuild.test_opensuse_leap15` | `tests/test_distributions.py:54` | `dist/build.sh` | `cmd/pallium`, `dist` | `integration.TestRelease` on openSUSE Leap 15.6 | pass |
 
 ## Python files
 
@@ -716,8 +737,8 @@ Where the code of each file goes, and in which step.
 | `pallium/xpra.py` | `internal/gui` | T11 | The nested X11 server starts together with the session |
 | `tests/provision.py` | `test/services`, `test/vm` | T02, T12 | Removed. Local servers replace those at DigitalOcean, and the virtual machines of the harness replace the Vagrant boxes |
 | `tests/templates/` | `test/services` | T12 | Removed. The configurations of the servers are part of the code that starts them |
-| `dist/` | – | T14 | Replaced by a static Go build |
-| `setup.py` | – | T14 | Replaced by `go install` and `install.sh` |
+| `dist/` | `dist` | T14 | Replaced by a static Go build |
+| `setup.py` | – | T14 | Removed. `go build` and `install.sh` replace it |
 | `examples/tor.py` | `pkg/pallium` | T15 | Becomes a Go example |
 
 `extra/` is not listed, because its files are kept, except for `firefox_wrapper.py`, which is a Go program now. Rows above
