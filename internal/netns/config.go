@@ -41,6 +41,11 @@ type Restrictions struct {
 	DisableKeyrings bool
 	// DisableUserNamespaces keeps programs from creating and joining namespaces. It includes NoNewPrivileges.
 	DisableUserNamespaces bool
+	// DisableMountNamespaces keeps programs from creating mount namespaces, but not others. It includes NoNewPrivileges.
+	//
+	// The kernel does not permit to rename a file if it is the place of a mount in the current namespace. In a namespace of its own, a
+	// program could remove all mounts, and then move a file that a mount covers to a directory in which nothing covers it.
+	DisableMountNamespaces bool
 }
 
 // File is the new version of a file. It belongs to root.

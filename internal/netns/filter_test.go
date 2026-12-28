@@ -1,8 +1,10 @@
 package netns
 
 import (
+	"cmp"
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"os"
 	"runtime"
 	"strings"
@@ -94,6 +96,44 @@ func TestNamespaceFilter(t *testing.T) {
 	newFilterMachine(t, "x32", namespaceFilter, filteredCalls["amd64"]).check(t, unix.AUDIT_ARCH_X86_64, x32Bit|callsAMD64.setns, 0, refused)
 }
 
+func TestMountNamespaceFilter(t *testing.T) {
+	const newest = 1 << 20 // The flag of unshare for an empty mount namespace. Older kernels do not know it.
+	architectures := maps.Clone(filteredCalls)
+	architectures["native"] = []systemCalls{callsNative}
+	for name, architectures := range architectures {
+		m := newFilterMachine(t, name, mountNamespaceFilter, architectures)
+		for _, calls := range architectures {
+			for number := range uint32(1024) {
+				switch number {
+				case calls.clone, calls.unshare:
+				case calls.clone3, openTree, fsmount, openTreeAttributes:
+					m.check(t, calls.architecture, number, 0, missing)
+				default:
+					m.check(t, calls.architecture, number, ^uint64(0), permitted)
+				}
+			}
+			// This is what the sandboxes of browsers need.
+			const others = unix.CLONE_NEWUSER | unix.CLONE_NEWPID | unix.CLONE_NEWNET | unix.CLONE_NEWIPC
+			for flags, want := range map[uint64]uint32{
+				0: permitted, others: permitted, others | uint64(unix.SIGCHLD): permitted, unix.CLONE_PARENT_SETTID | unix.CLONE_VM | unix.CLONE_THREAD: permitted,
+				unix.CLONE_NEWNS: refused, others | unix.CLONE_NEWNS | uint64(unix.SIGCHLD): refused, 1<<32 | unix.CLONE_NEWNS: refused,
+			} {
+				m.check(t, calls.architecture, calls.clone, flags, want)
+			}
+			for flags, want := range map[uint64]uint32{
+				0: permitted, others: permitted, unix.CLONE_FS | unix.CLONE_FILES | unix.CLONE_SYSVSEM: permitted, unix.CLONE_NEWTIME: permitted,
+				unix.CLONE_NEWNS: refused, unix.CLONE_NEWUSER | unix.CLONE_NEWNS: refused, newest: refused, unix.CLONE_NEWUSER | newest: refused,
+			} {
+				m.check(t, calls.architecture, calls.unshare, flags, want)
+			}
+		}
+		if name != "native" {
+			m.check(t, unix.AUDIT_ARCH_S390X, 1, 0, killed)
+		}
+	}
+	newFilterMachine(t, "x32", mountNamespaceFilter, filteredCalls["amd64"]).check(t, unix.AUDIT_ARCH_X86_64, x32Bit|callsAMD64.unshare, unix.CLONE_NEWNS, refused)
+}
+
 func TestKeyringFilter(t *testing.T) {
 	for name, architectures := range filteredCalls {
 		m := newFilterMachine(t, name, keyringFilter, architectures)
@@ -132,6 +172,9 @@ func TestSystemCalls(t *testing.T) {
 	if got != want {
 		t.Errorf("got the numbers %+v, want %+v", got, want)
 	}
+	if got, want := [...]int{openTree, fsmount, openTreeAttributes}, [...]int{unix.SYS_OPEN_TREE, unix.SYS_FSMOUNT, unix.SYS_OPEN_TREE_ATTR}; got != want {
+		t.Errorf("got the numbers %v, want %v", got, want)
+	}
 }
 
 func init() {
@@ -146,6 +189,19 @@ func init() {
 		fmt.Printf("unshare %s, share %q, setns %s, clone %s, clone3 %s\n",
 			result(unix.SYS_UNSHARE, unix.CLONE_NEWUSER), result(unix.SYS_UNSHARE, unix.CLONE_FS), result(unix.SYS_SETNS, 0, unix.CLONE_NEWUSER),
 			result(unix.SYS_CLONE, unix.CLONE_NEWUSER|uintptr(unix.SIGCHLD)), result(unix.SYS_CLONE3))
+		return 0
+	})
+	reexec.Register("test-mount-calls", func([]string) int {
+		runtime.LockOSThread()
+		var results []any
+		for _, call := range [][2]uintptr{
+			{unix.SYS_UNSHARE, unix.CLONE_NEWNS}, {unix.SYS_UNSHARE, unix.CLONE_NEWUSER | unix.CLONE_NEWNS}, {unix.SYS_UNSHARE, unix.CLONE_FS},
+			{unix.SYS_CLONE, unix.CLONE_NEWNS | uintptr(unix.SIGCHLD)}, {unix.SYS_CLONE3}, {unix.SYS_OPEN_TREE}, {unix.SYS_FSMOUNT}, {unix.SYS_OPEN_TREE_ATTR},
+		} {
+			_, _, errno := unix.RawSyscall(call[0], call[1], 0, 0)
+			results = append(results, cmp.Or(unix.ErrnoName(errno), "permitted"))
+		}
+		fmt.Println(results...)
 		return 0
 	})
 	reexec.Register("test-keyring-calls", func([]string) int {
@@ -169,6 +225,22 @@ func TestDisableUserNamespaces(t *testing.T) {
 	got, status := run(t, n, Program{Args: args})
 	if want := "unshare EPERM, share \"\", setns EPERM, clone EPERM, clone3 ENOSYS\n"; got != want || status != 0 {
 		t.Errorf("got %q with the status %x, want %q", got, status, want)
+	}
+	const script = `while read -r name value; do case "$name" in NoNewPrivs:|Seccomp:) echo $value;; esac; done </proc/$$/status`
+	if got, _ := run(t, n, Program{Args: []string{"sh", "-c", script}}); got != "1\n2\n" {
+		t.Errorf("got the settings %q, want 1 and 2", strings.Fields(got))
+	}
+}
+
+func TestDisableMountNamespaces(t *testing.T) {
+	n := startServer(t, "without mount namespaces")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := append([]string{executable}, reexec.Command("test-mount-calls").Args[1:]...)
+	if got, status := run(t, n, Program{Args: args}); got != "EPERM EPERM permitted EPERM ENOSYS ENOSYS ENOSYS ENOSYS\n" || status != 0 {
+		t.Errorf("got %q with the status %x", got, status)
 	}
 	const script = `while read -r name value; do case "$name" in NoNewPrivs:|Seccomp:) echo $value;; esac; done </proc/$$/status`
 	if got, _ := run(t, n, Program{Args: []string{"sh", "-c", script}}); got != "1\n2\n" {

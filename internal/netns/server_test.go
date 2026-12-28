@@ -43,7 +43,7 @@ func init() {
 		discardSignals()
 		s := newServer(false, Restrictions{
 			DisableUserNamespaces: slices.Contains(args, "restricted"), DisableKeyrings: slices.Contains(args, "without keyrings"),
-			NoNewPrivileges: slices.Contains(args, "without keyrings"),
+			NoNewPrivileges: slices.Contains(args, "without keyrings"), DisableMountNamespaces: slices.Contains(args, "without mount namespaces"),
 		})
 		if slices.Contains(args, "guest") {
 			if err := useWrappers(s); err != nil {

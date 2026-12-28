@@ -371,19 +371,21 @@ func TestNew(t *testing.T) {
 	})
 }
 
-// TestExcluded checks that the sandbox notices excluded files with a new name, and says so if there are too many of them.
+// TestExcluded checks that the sandbox notices excluded files with a new name, and that it keeps programs from renaming them.
 func TestExcluded(t *testing.T) {
 	h := newHost(t, "/tree/visible", "/tree/secret")
-	create := func() *Sandbox {
+	create := func(c config.Sandbox) *Sandbox {
 		t.Helper()
-		paths := &config.Paths{Mode: config.PathModeBase, Whitelist: []string{h.root + "/tree"}, Blacklist: []string{h.root + "/tree/secret*"}}
-		s, err := New(t.Context(), Settings{Config: config.Sandbox{Paths: paths}})
+		if c.Paths == nil {
+			c.Paths = &config.Paths{Mode: config.PathModeBase, Whitelist: []string{h.root + "/tree"}, Blacklist: []string{h.root + "/tree/secret*"}}
+		}
+		s, err := New(t.Context(), Settings{Config: c, Programs: map[string]string{"runsc": "/bin/true"}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return s
 	}
-	s := create()
+	s := create(config.Sandbox{})
 	if err := os.Rename(h.root+"/tree/secret", h.root+"/tree/new"); err != nil {
 		t.Fatal(err)
 	}
@@ -396,13 +398,38 @@ func TestExcluded(t *testing.T) {
 		files = append(files, fmt.Sprintf("/tree/secret-%d", i))
 	}
 	writeFiles(t, h, files...)
-	s = create()
-	const want = "The profile excludes 1001 files that programs could rename. The sandbox only notices it for 1000 of them."
-	if got := s.Warnings(); len(got) != 1 || !strings.HasPrefix(got[0], want) {
-		t.Errorf("got the warnings %q, want %q", got, want)
+	s = create(config.Sandbox{})
+	if atEnd := s.Close(); len(s.layout.excluded) != len(files) || len(s.Warnings()) > 0 || len(atEnd) > 0 {
+		t.Errorf("got %d excluded files and the warnings %q at the start and %q at the end", len(s.layout.excluded), s.Warnings(), atEnd)
 	}
-	if got := s.Close(); len(got) > 0 {
-		t.Errorf("got the warnings %q at the end", got)
+
+	// Mount namespaces are only a problem if programs could rename an excluded file.
+	directory := &config.Paths{Mode: config.PathModeBase, Whitelist: []string{h.root + "/tree/visible"}, Blacklist: []string{h.root + "/tree/secret-1"}}
+	for name, test := range map[string]struct {
+		sandbox     config.Sandbox
+		isPrevented bool
+		warning     string
+	}{
+		"default":                 {isPrevented: true},
+		"unavailable directory":   {sandbox: config.Sandbox{Paths: directory}},
+		"no user namespaces":      {sandbox: config.Sandbox{DisableUserNamespaces: true}},
+		"gvisor":                  {sandbox: config.Sandbox{GVisor: true}},
+		"permitted":               {sandbox: config.Sandbox{AllowMountNamespaces: true}, warning: "because the property \"unpriv_user_ns\" is true."},
+		"permitted and no reason": {sandbox: config.Sandbox{AllowMountNamespaces: true, Paths: directory}},
+	} {
+		if test.isPrevented && !netns.CanDisableMountNamespaces() {
+			test.isPrevented, test.warning = false, "because pallium cannot prevent this"
+		}
+		s := create(test.sandbox)
+		s.Close()
+		var c netns.Config
+		s.Configure(&c)
+		if c.Restrictions.DisableMountNamespaces != test.isPrevented {
+			t.Errorf("%s: got the restrictions %+v", name, c.Restrictions)
+		}
+		if got := strings.Join(s.Warnings(), "\n"); (got == "") != (test.warning == "") || !strings.Contains(got, test.warning) {
+			t.Errorf("%s: got the warning %q, want %q", name, got, test.warning)
+		}
 	}
 }
 

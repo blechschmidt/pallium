@@ -39,6 +39,9 @@ type Sandbox struct {
 	// DisableUserNamespaces prevents the applications from creating user namespaces. This makes it harder to exploit
 	// vulnerabilities of the kernel, but breaks programs that have a sandbox of their own, such as Chromium.
 	DisableUserNamespaces bool
+	// AllowMountNamespaces lets the applications create mount namespaces in any case. By default, they cannot do so if this would
+	// give them access to files that Paths excludes.
+	AllowMountNamespaces bool
 	// Workdir is the directory in which the command starts. By default, this is the home directory of the virtual user
 	// or, if there is none, the current directory.
 	Workdir string
@@ -58,13 +61,17 @@ func readSandbox(v jsonconf.Value) (Sandbox, error) {
 			}
 			return setPaths(files)
 		},
-		"user":           jsonconf.Set(&sandbox.User, jsonconf.Value.NonEmptyText),
-		"gui":            jsonconf.Set(&sandbox.GUI, readGUI),
-		"audio":          jsonconf.Set(&sandbox.Audio, jsonconf.Value.Bool),
-		"gvisor":         jsonconf.Set(&sandbox.GVisor, jsonconf.Value.Bool),
-		"unpriv_user_ns": jsonconf.Set(&sandbox.DisableUserNamespaces, jsonconf.Value.Not),
-		"workdir":        jsonconf.Set(&sandbox.Workdir, jsonconf.Nullable(readWorkdir)),
-		"hostname":       jsonconf.Set(&sandbox.Hostname, jsonconf.Value.NonEmptyText),
+		"user":   jsonconf.Set(&sandbox.User, jsonconf.Value.NonEmptyText),
+		"gui":    jsonconf.Set(&sandbox.GUI, readGUI),
+		"audio":  jsonconf.Set(&sandbox.Audio, jsonconf.Value.Bool),
+		"gvisor": jsonconf.Set(&sandbox.GVisor, jsonconf.Value.Bool),
+		"unpriv_user_ns": func(property jsonconf.Value) error {
+			possible, err := property.Bool()
+			sandbox.DisableUserNamespaces, sandbox.AllowMountNamespaces = !possible, possible
+			return err
+		},
+		"workdir":  jsonconf.Set(&sandbox.Workdir, jsonconf.Nullable(readWorkdir)),
+		"hostname": jsonconf.Set(&sandbox.Hostname, jsonconf.Value.NonEmptyText),
 	})
 	if err != nil {
 		return sandbox, err

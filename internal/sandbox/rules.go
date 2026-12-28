@@ -499,7 +499,8 @@ func (v *view) mountPoint(name string) (destination, error) {
 // layout is the result of the rules.
 type layout struct {
 	mounts []netns.Mount
-	// excluded contains the files and directories of the host that programs cannot access, but possibly rename.
+	// excluded contains the files and directories of the host that are excluded, or contain something that is, and that only a mount
+	// keeps programs from renaming.
 	excluded []string
 	warnings []string
 }
@@ -517,6 +518,9 @@ func (v *view) mounts() (layout, error) {
 	}
 	b := builder{view: v, layout: layout{mounts: []netns.Mount{emptyDirectory("/")}, warnings: v.warnings}}
 	b.addEntries("/", &v.root, content{kind: nothing, origin: "/", rules: &v.root})
+	if state := (&lookup{host: v.host}).trace(v.host.state).file; v.host.state != "" && v.isReplaceable(path.Dir(state)) {
+		b.excluded = append(b.excluded, state)
+	}
 	for i := range b.mounts {
 		if m := &b.mounts[i]; isBind(*m) {
 			// Programs cannot create links in /proc, and some of those of the kernel are useful.
@@ -569,7 +573,7 @@ type builder struct {
 // add adds the mounts for a path in the sandbox, and for everything below it. The node contains the rules for this path.
 func (b *builder) add(target string, n *node, c content) {
 	isHost := c.origin == target // The rules are the same ones in this case.
-	count := len(b.mounts)
+	count, before := len(b.mounts), c
 	switch {
 	case target == procDirectory: // It is part of every new root directory.
 		c = content{kind: newFile}
@@ -605,6 +609,9 @@ func (b *builder) add(target string, n *node, c content) {
 	case !isHost && c.rules.hasRule(allowed) && c.kind == nothing:
 		b.mounts = append(b.mounts, netns.Mount{Source: c.origin, Target: target, Original: c.original})
 		c.kind = hostFile
+	}
+	if len(b.mounts) > count && before.kind == hostFile && before.changeable && before.rules.protects() {
+		b.excluded = append(b.excluded, before.origin)
 	}
 	switch {
 	case len(b.mounts) > count: // The rules already determine what is there.
@@ -647,9 +654,6 @@ func (b *builder) exclude(target string, n *node, c content, exact bool) {
 		b.mounts = append(b.mounts, b.emptyDirectory(target))
 	} else {
 		b.mounts = append(b.mounts, netns.Mount{Target: target, Deny: true, Exact: exact})
-	}
-	if c.kind == hostFile && c.changeable {
-		b.excluded = append(b.excluded, c.origin)
 	}
 }
 

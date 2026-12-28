@@ -819,6 +819,68 @@ func TestPathRules(t *testing.T) {
 					"/home/john/project/ssh/id": "/home/john/.ssh/id", "/tmp/share/project/config/app": covered, "/home/john/project/code": missing, "/data/run": "/opt/app/run",
 				},
 			},
+			"file with a mount in its place": {
+				changeable: []string{"/home/john"},
+				paths: &config.Paths{
+					Mode: config.PathModeAppend, Blacklist: []string{"/home/john/project/.sec*"},
+					Bind: []config.BindMount{{Target: "/data", Source: "/home/john"}, {Target: "/home/john/project/.secret", Source: "/srv/reason"}},
+				},
+				see:      map[string]string{"/data/project/.secret": covered, "/home/john/project/.secret": "/srv/reason"},
+				mounts:   []string{"/home/john/project"},
+				excluded: []string{"/home/john/project/.secret"},
+			},
+			"mount in the place of an excluded file": { // Programs could rename the file below it, too.
+				changeable: []string{"/home/john"},
+				paths: &config.Paths{
+					Mode: config.PathModeAppend, Whitelist: []string{"/home/john/project"}, Blacklist: []string{"/home/john/project/.sec*"},
+					Bind: []config.BindMount{{Target: "/home/john/project/.secret", Source: "/srv/reason"}},
+				},
+				see:      map[string]string{"/home/john/project/.secret": "/srv/reason"},
+				excluded: []string{"/home/john/project/.secret"},
+			},
+			"mount in the place of a directory with an excluded file": {
+				changeable: []string{"/home/john"},
+				paths: &config.Paths{
+					Mode: config.PathModeAppend, Whitelist: []string{"/home/john/project"}, Blacklist: []string{"/home/john/project/config/secret"},
+					Bind: []config.BindMount{{Target: "/home/john/project/config", Source: "/opt/app"}},
+				},
+				see:      map[string]string{"/home/john/project/config/secret": missing, "/home/john/project/config/run": "/opt/app/run"},
+				excluded: []string{"/home/john/project/config"},
+			},
+			"mount in the place of an unchangeable directory": {
+				paths: &config.Paths{
+					Mode: config.PathModeAppend, Whitelist: []string{"/home/john/project"}, Blacklist: []string{"/home/john/project/config/secret"},
+					Bind: []config.BindMount{{Target: "/home/john/project/config", Source: "/opt/app"}},
+				},
+				see: map[string]string{"/home/john/project/config/secret": missing},
+			},
+			"permitted file in the place of an excluded one": {
+				files:      []string{"/home/john/other/app"},
+				changeable: []string{"/home/john"},
+				paths: &config.Paths{
+					Mode: config.PathModeAppend, Whitelist: []string{"/home/john/project/config/app"}, Blacklist: []string{"/home/john/other/app"},
+					Bind: []config.BindMount{{Target: "/home/john/project/config", Source: "/home/john/other"}},
+				},
+				see:      map[string]string{"/home/john/project/config/app": "/home/john/project/config/app"},
+				excluded: []string{"/home/john/other/app"},
+			},
+			"links in an excluded directory": { // Programs cannot change them.
+				changeable: []string{"/home/john"},
+				paths: &config.Paths{
+					Mode: config.PathModeAppend, Blacklist: []string{"/data/project", "/data/project/data/app"}, Bind: []config.BindMount{{Target: "/data", Source: "/home/john"}},
+					FSMount: []config.FSMount{{Target: "/home/john/project", Type: "tmpfs"}},
+				},
+				see:      map[string]string{"/data/project": covered, "/home/john/project": "tmpfs"},
+				excluded: []string{"/home/john/project"},
+			},
+			"link that leads nowhere in the sandbox": { // The file is excluded, so there is no reason for a warning.
+				files:      []string{"/var/keys -> /home/john/.ssh"},
+				changeable: []string{"/home/john"},
+				paths:      &config.Paths{Mode: config.PathModeAppend, Blacklist: []string{"/host/var/keys/id"}, Bind: []config.BindMount{{Target: "/host", Source: "/"}}},
+				see:        map[string]string{"/host/home/john/.ssh": "/home/john/.ssh", "/host/home/john/.ssh/id": covered},
+				mounts:     []string{"/etc", "/home/john/.ssh"},
+				excluded:   []string{"/home/john/.ssh/id"},
+			},
 			"links that match a pattern": { // They can only exclude more files.
 				changeable: []string{"/home/john"},
 				paths:      &config.Paths{Mode: config.PathModeAppend, Whitelist: []string{"/home/john/project"}, Blacklist: []string{"/home/john/project/s*h", "/home/john/project/d*a"}},
@@ -1269,6 +1331,32 @@ func TestInaccessibleFiles(t *testing.T) {
 	})
 }
 
+// TestState checks that the directory with the state of the sessions counts as excluded if programs could rename it.
+func TestState(t *testing.T) {
+	const directory = "/run/user/1000"
+	for name, test := range map[string]struct {
+		paths    config.Paths
+		excluded []string
+	}{
+		"default":           {},
+		"directory":         {config.Paths{Whitelist: []string{directory}}, []string{directory + "/pallium"}},
+		"directory above":   {config.Paths{Whitelist: []string{"/run"}}, []string{directory + "/pallium"}},
+		"second path":       {config.Paths{Bind: []config.BindMount{{Target: "/data", Source: directory}}}, []string{directory + "/pallium"}},
+		"other file":        {config.Paths{Whitelist: []string{directory + "/bus"}}, nil},
+		"excluded as well":  {config.Paths{Whitelist: []string{directory}, Blacklist: []string{directory + "/pallium"}}, []string{directory + "/pallium", directory + "/pallium"}},
+		"another directory": {config.Paths{Whitelist: []string{"/run/user"}, Bind: []config.BindMount{{Target: directory, Source: "/srv"}}}, nil},
+	} {
+		h := newHost(t, directory+"/pallium/", directory+"/bus", "/var/run -> /run", "/srv/file")
+		h.open(t, directory)
+		h.state, h.programs = "/var"+directory+"/pallium", &netns.User{UID: os.Getuid() + 1}
+		test.paths.Mode = config.PathModeAppend
+		result, err := build(h, &test.paths, nil)
+		if err != nil || !slices.Equal(result.excluded, test.excluded) {
+			t.Errorf("%s: got the excluded files %q (error: %v), want %q", name, result.excluded, err, test.excluded)
+		}
+	}
+}
+
 // outcome is what random rules lead to.
 type outcome int
 
@@ -1558,6 +1646,27 @@ func checkRandomRules(t *testing.T, seed uint64) outcome {
 				}
 			}
 		}
+	}
+
+	// In a mount namespace of its own, a program can also rename what a mount covers. This matters if there is something excluded in it.
+	var protected []string
+	for i, m := range result.mounts {
+		file := lookAt(h, result.mounts[:i], m.Target)
+		isInHostDirectory := strings.HasPrefix(lookAt(h, result.mounts[:i], path.Dir(m.Target)), "/")
+		if h.programs == nil || !strings.HasPrefix(file, "/") || !isInHostDirectory || isBind(m) && m.Source == file {
+			continue
+		}
+		for name := range excluded {
+			if isInside(name, file) && !slices.Contains(protected, file) {
+				protected = append(protected, file)
+			}
+		}
+	}
+	got := slices.DeleteFunc(slices.Clone(result.excluded), func(name string) bool { return !contains(name) }) // See isUnnecessary.
+	slices.Sort(got)
+	slices.Sort(protected)
+	if got = slices.Compact(got); !slices.Equal(got, protected) {
+		t.Errorf("got the excluded files %q, want %q", got, protected)
 	}
 
 	for _, name := range paths.Blacklist {

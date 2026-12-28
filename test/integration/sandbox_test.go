@@ -449,7 +449,15 @@ func TestPaths(t *testing.T) {
 			t.Cleanup(func() { os.Remove(path) })
 		}
 		script = "cd " + available + "; for path in .cache/pallium .config/pallium; do ls -A $path 2>&1 | sed 's/.*: //'; done; ls -Ad .config"
-		expectText(t, inSandbox(t, "{"+user+`"paths": {"whitelist": ["`+available+`"]}}`, script), strings.Repeat("Permission denied\n", 2)+".config\n")
+		profile := "{" + user + `"paths": {"whitelist": ["` + available + `"]}}`
+		expectText(t, inSandbox(t, profile, script), strings.Repeat("Permission denied\n", 2)+".config\n")
+		pallium(t, "exec", `{"sandbox": `+profile+`}`, "python3", "-c", exposeScript, available+"/.config", "pallium", "pallium-test").expect(t, 1, "",
+			"Operation not permitted\n")
+		if os.Getuid() != 0 { // The same applies to the directory with the sockets that control the sessions.
+			directory := os.Getenv("XDG_RUNTIME_DIR")
+			pallium(t, "exec", `{"sandbox": `+sandbox(`{"whitelist": ["%s"]}`, directory)+`}`, "python3", "-c", exposeScript, directory, "pallium", "sessions.lock").expect(t, 1, "",
+				"Operation not permitted\n")
+		}
 		t.Run("missing", func(t *testing.T) { // A program cannot create them either. Otherwise, later sessions would use what it puts there.
 			for _, name := range []string{".cache/pallium", ".config/pallium"} {
 				path := available + "/" + name
@@ -604,23 +612,29 @@ func TestPaths(t *testing.T) {
 	})
 }
 
-// renameScript renames a file regardless of the mounts of the sandbox. Every program can do this in a mount namespace of its own. The
-// arguments are the directory, the old name and the new one. The number of the system call pivot_root is that for amd64.
-const renameScript = `import ctypes, os, sys
+// exposeScript reads an excluded file in a directory that programs can change. In a mount namespace of its own, a program can remove
+// the root directory of the sandbox, and rename the file then, because it is no longer the place of a mount there. Nothing covers it
+// in a second mount of the directory. The arguments are the directory and the name of what is excluded in it, and possibly the path
+// of a file in there. The number of the system call pivot_root is that for amd64.
+const exposeScript = `import ctypes, os, sys
 libc = ctypes.CDLL(None, use_errno=True)
 def call(function, *arguments):
     if function(*arguments) < 0: sys.exit(os.strerror(ctypes.get_errno()))
-directory, user, group = os.open(sys.argv[1], os.O_RDONLY), os.getuid(), os.getgid()
+def mount(source, target, kind, flags): call(libc.mount, source.encode(), target.encode(), kind, flags, None)
+(top, name), user, group = sys.argv[1:3], os.getuid(), os.getgid()
 call(libc.unshare, 0x10020000)
-for name, content in ("setgroups", "deny"), ("uid_map", "0 %d 1" % user), ("gid_map", "0 %d 1" % group):
-    with open("/proc/self/" + name, "w") as file: file.write(content)
+for file, content in ("setgroups", "deny"), ("uid_map", "0 %d 1" % user), ("gid_map", "0 %d 1" % group):
+    with open("/proc/self/" + file, "w") as f: f.write(content)
 os.mkdir("/tmp/new")
-call(libc.mount, b"x", b"/tmp/new", b"tmpfs", 0, None)
+mount("x", "/tmp/new", b"tmpfs", 0)
+for directory in top + "/own", "/tmp/new/own", "/tmp/new/old": os.mkdir(directory)
+mount(top + "/own", "/tmp/new/own", None, 0x1000)
+directory = os.open(top, os.O_RDONLY)
 os.chdir("/tmp/new")
-os.mkdir("old")
 call(libc.syscall, 155, b".", b"old")
 call(libc.umount2, b"/old", 2)
-os.rename(sys.argv[2], sys.argv[3], src_dir_fd=directory, dst_dir_fd=directory)`
+os.rename(name, "own/" + name, src_dir_fd=directory, dst_dir_fd=directory)
+print(open("/".join(["/own"] + sys.argv[2:])).read(), end="")`
 
 // excludedFiles creates a directory with files that programs can change, and returns its path. The last result is a property for
 // the sandbox that makes the programs run as the owner of the files.
@@ -660,6 +674,7 @@ func TestExcludedFiles(t *testing.T) {
 	}
 	fill := func(text string) string { return strings.ReplaceAll(text, "%s", directory) }
 	profile := fill(sandbox(`"whitelist": ["%s/tree"], ` + rules))
+	with := func(property string) string { return strings.Replace(profile, `"paths"`, property+`, "paths"`, 1) }
 	unchanged := func(t *testing.T) {
 		t.Helper()
 		for _, name := range []string{"key", "a/b/secret", "hidden/file"} {
@@ -731,17 +746,38 @@ func TestExcludedFiles(t *testing.T) {
 			t.Errorf("got %+v, want the warning %q", got, want)
 		}
 	})
-	t.Run("other namespace", func(t *testing.T) {
-		script := "python3 -c '" + renameScript + "' " + tree + "/a/b secret renamed; cat " + tree + "/a/b/renamed"
-		got := pallium(t, "exec", strings.Replace(fmt.Sprintf(`{"sandbox": %s}`, profile), `"paths"`, `"unpriv_user_ns": false, "paths"`, 1), "sh", "-c", script)
-		got.expect(t, 1, "", "Operation not permitted\ncat: "+tree+"/a/b/renamed: No such file or directory\n")
-		unchanged(t)
-
-		got = runCommand(t, exec.Command("pallium", "exec", fmt.Sprintf(`{"sandbox": %s}`, profile), "sh", "-c", script), "")
-		if got.status != 1 || got.stdout != "" || !strings.Contains(got.stderr, "cat: "+tree+"/a/b/renamed: Permission denied\n") ||
-			!strings.Contains(got.stderr, fill("%s/tree/a/b/secret, which the profile excludes, is now at %s/tree/a/b/renamed.")) {
-			t.Errorf("got %+v, want no access and a warning", got)
+	t.Run("mount namespace", func(t *testing.T) {
+		// Without this restriction, programs could read the files. In the last case, a mount of the profile covers the file.
+		for sandbox, path := range map[string][]string{
+			profile:                         {tree + "/a/b", "secret"},
+			with(`"unpriv_user_ns": false`): {tree + "/a/b", "secret"},
+			fill(sandbox(`"whitelist": ["%s/tree"], "blacklist": ["%s/tree/a/b/secret"], "bind": [["%s/tree/a", "/usr/share"]]`)): {tree, "a", "b/secret"},
+		} {
+			got := pallium(t, append([]string{"exec", fmt.Sprintf(`{"sandbox": %s}`, sandbox), "python3", "-c", exposeScript}, path...)...)
+			got.expect(t, 1, "", "Operation not permitted\n")
 		}
+		unchanged(t)
+		expectMissing(t, tree+"/a/b/own")
+
+		// All others remain possible. If there is nothing to protect, this one is, too.
+		expectText(t, inSandbox(t, profile, "unshare --user --map-root-user --pid --net --ipc --uts --cgroup --fork id --user"), "0\n")
+		expectText(t, inSandbox(t, fill(sandbox(`"whitelist": ["%s/tree"], "blacklist": ["/etc/ssh"]`)), "unshare --user --mount echo possible"), "possible\n")
+
+		// It is possible to turn this off. Then, there are warnings.
+		got := runCommand(t, exec.Command("pallium", "exec", fmt.Sprintf(`{"sandbox": %s}`, with(`"unpriv_user_ns": true`)), "python3", "-c", exposeScript, tree+"/a/b", "secret"), "")
+		if got.status != 0 || got.stdout != "a/b/secret" ||
+			!strings.Contains(got.stderr, fill("Programs can get access to files that are excluded, such as %s/tree/key.")) ||
+			!strings.Contains(got.stderr, fill("%s/tree/a/b/secret, which the profile excludes, is now at %s/tree/a/b/own/secret.")) {
+			t.Errorf("got %+v, want access and two warnings", got)
+		}
+	})
+	t.Run("browser", func(t *testing.T) {
+		// Chromium has a sandbox of its own, and does not start if it cannot create user, process and network namespaces for it.
+		f := startPallium(t, "exec", fmt.Sprintf(`{"sandbox": %s}`, with(`"virtuser": "$tmp"`)),
+			"chromium", "--headless", "--disable-gpu", "--dump-dom", "data:text/html,<p>works</p>")
+		t.Cleanup(f.end)
+		f.patience = desktopTime
+		f.waitForText("<p>works</p>")
 	})
 }
 

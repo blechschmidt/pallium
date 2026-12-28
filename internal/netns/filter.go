@@ -13,9 +13,12 @@ import (
 // systemCalls contains the numbers of the system calls to which the filters apply, for an architecture.
 type systemCalls struct {
 	architecture                  uint32
-	clone, clone3, setns, unshare uint32 // They can create or join a user namespace.
+	clone, clone3, setns, unshare uint32 // They can create or join a namespace.
 	addKey, requestKey, keyctl    uint32 // They give access to the keyrings of the kernel.
 }
+
+// Newer system calls have the same numbers on all of these architectures. These ones can also create a mount namespace.
+const openTree, fsmount, openTreeAttributes = 428, 432, 467
 
 var (
 	callsAMD64 = systemCalls{
@@ -32,7 +35,10 @@ var (
 	}
 	// callsNative is for all other architectures. It applies to all programs there, so those for another variant of the
 	// architecture could have other numbers.
-	callsNative = systemCalls{addKey: unix.SYS_ADD_KEY, requestKey: unix.SYS_REQUEST_KEY, keyctl: unix.SYS_KEYCTL}
+	callsNative = systemCalls{
+		clone: unix.SYS_CLONE, clone3: unix.SYS_CLONE3, setns: unix.SYS_SETNS, unshare: unix.SYS_UNSHARE,
+		addKey: unix.SYS_ADD_KEY, requestKey: unix.SYS_REQUEST_KEY, keyctl: unix.SYS_KEYCTL,
+	}
 )
 
 // filteredCalls contains the architectures for which there is a filter. The kernel can also run programs of the second one
@@ -51,6 +57,8 @@ const (
 	// newNamespaces contains all flags of unshare that create namespaces.
 	newNamespaces = unix.CLONE_NEWCGROUP | unix.CLONE_NEWIPC | unix.CLONE_NEWNET | unix.CLONE_NEWNS | unix.CLONE_NEWPID |
 		unix.CLONE_NEWTIME | unix.CLONE_NEWUSER | unix.CLONE_NEWUTS
+	// ownThread contains all other flags of unshare. They only have an effect on the thread itself.
+	ownThread = unix.CLONE_FILES | unix.CLONE_FS | unix.CLONE_SIGHAND | unix.CLONE_SYSVSEM | unix.CLONE_THREAD | unix.CLONE_VM
 
 	permitCall = uint32(unix.SECCOMP_RET_ALLOW)
 	refuseCall = uint32(unix.SECCOMP_RET_ERRNO) | uint32(unix.EPERM)
@@ -67,35 +75,62 @@ type filterRule struct {
 // CanDisableUserNamespaces says whether there is a filter for the current architecture, see [Restrictions].
 func CanDisableUserNamespaces() bool { return filteredCalls[runtime.GOARCH] != nil }
 
+// CanDisableMountNamespaces is like CanDisableUserNamespaces, but for mount namespaces.
+func CanDisableMountNamespaces() bool { return mountCalls() != nil }
+
+// mountCalls returns the numbers for the filter against mount namespaces, or nil if there is none for the current architecture.
+func mountCalls() []systemCalls {
+	switch runtime.GOARCH {
+	case "loong64", "ppc64le", "riscv64": // They have the same order of arguments as the others.
+		return []systemCalls{callsNative}
+	}
+	return filteredCalls[runtime.GOARCH]
+}
+
+// The actions for a system call.
+var (
+	refuse = []bpf.Instruction{bpf.RetConstant{Val: refuseCall}}
+	// hide is also for clone3, because filters cannot see its arguments, which are in the memory of the program. If this system call
+	// seems to be missing, programs use clone instead.
+	hide = []bpf.Instruction{bpf.RetConstant{Val: missingCall}}
+)
+
+// refuseFlags refuses a system call if its first argument contains one of the flags.
+func refuseFlags(flags uint32) []bpf.Instruction {
+	return []bpf.Instruction{
+		bpf.LoadAbsolute{Off: offsetFlags, Size: 4},
+		bpf.JumpIf{Cond: bpf.JumpBitsNotSet, Val: flags, SkipFalse: 1},
+		bpf.RetConstant{Val: permitCall},
+		bpf.RetConstant{Val: refuseCall},
+	}
+}
+
 // namespaceFilter returns a filter for system calls that makes the kernel refuse new user namespaces. In a user namespace, a
 // program has access to parts of the kernel that are only meant for root, and that have had many vulnerabilities.
 func namespaceFilter(architectures []systemCalls) ([]bpf.RawInstruction, error) {
-	// ifFlags refuses the current system call if its first argument contains one of the flags.
-	ifFlags := func(flags uint32) []bpf.Instruction {
-		return []bpf.Instruction{
-			bpf.LoadAbsolute{Off: offsetFlags, Size: 4},
-			bpf.JumpIf{Cond: bpf.JumpBitsNotSet, Val: flags, SkipFalse: 1},
-			bpf.RetConstant{Val: permitCall},
-			bpf.RetConstant{Val: refuseCall},
-		}
-	}
 	return buildFilter(architectures, func(calls systemCalls) []filterRule {
 		return []filterRule{
-			{calls.clone, ifFlags(unix.CLONE_NEWUSER)},
-			{calls.unshare, ifFlags(newNamespaces)},
-			{calls.setns, []bpf.Instruction{bpf.RetConstant{Val: refuseCall}}},
-			// Filters cannot see the arguments of clone3, because they are in the memory of the program. If the system call seems to
-			// be missing, programs use clone instead.
-			{calls.clone3, []bpf.Instruction{bpf.RetConstant{Val: missingCall}}},
+			{calls.clone, refuseFlags(unix.CLONE_NEWUSER)}, {calls.unshare, refuseFlags(newNamespaces)}, {calls.setns, refuse},
+			{calls.clone3, hide},
+		}
+	})
+}
+
+// mountNamespaceFilter returns a filter for system calls that makes the kernel refuse new mount namespaces, but no other ones. The
+// result of unshare is the same for flags that do not exist yet, because there will be further ones for mount namespaces.
+func mountNamespaceFilter(architectures []systemCalls) ([]bpf.RawInstruction, error) {
+	return buildFilter(architectures, func(calls systemCalls) []filterRule {
+		return []filterRule{
+			{calls.clone, refuseFlags(unix.CLONE_NEWNS)}, {calls.unshare, refuseFlags(unix.CLONE_NEWNS | ^uint32(newNamespaces|ownThread))},
+			{calls.clone3, hide}, {openTree, hide}, {fsmount, hide}, {openTreeAttributes, hide},
 		}
 	})
 }
 
 // keyringFilter returns a filter for system calls that makes the keyrings of the kernel seem to be missing.
 func keyringFilter(architectures []systemCalls) ([]bpf.RawInstruction, error) {
-	missing := []bpf.Instruction{bpf.RetConstant{Val: missingCall}}
 	return buildFilter(architectures, func(calls systemCalls) []filterRule {
-		return []filterRule{{calls.addKey, missing}, {calls.requestKey, missing}, {calls.keyctl, missing}}
+		return []filterRule{{calls.addKey, hide}, {calls.requestKey, hide}, {calls.keyctl, hide}}
 	})
 }
 
@@ -133,6 +168,22 @@ func disableUserNamespaces() error {
 	}
 	if err != nil {
 		return fmt.Errorf("cannot disable user namespaces: %w", err)
+	}
+	return nil
+}
+
+// disableMountNamespaces keeps the calling thread, and the programs that it starts, from creating mount namespaces. It cannot be
+// undone. The thread must be privileged, or not be able to get new privileges.
+func disableMountNamespaces() error {
+	if !CanDisableMountNamespaces() {
+		return fmt.Errorf("it is not possible to disable mount namespaces on the architecture %s", runtime.GOARCH)
+	}
+	filter, err := mountNamespaceFilter(mountCalls())
+	if err == nil {
+		err = applyFilter(filter)
+	}
+	if err != nil {
+		return fmt.Errorf("cannot disable mount namespaces: %w", err)
 	}
 	return nil
 }

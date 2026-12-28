@@ -133,7 +133,7 @@ func runSession(ctx context.Context, end context.CancelCauseFunc, p plan, resour
 	slog.Debug("the session starts", "index", index, "directory", string(directory))
 	restrictions, err := sandbox.New(ctx, sandbox.Settings{
 		Config: p.Config.Sandbox, Root: p.Root, Account: p.Account, Homes: string(p.Homes), Hidden: ipc.Convert[string](p.Hidden),
-		Programs: p.programs(),
+		State: runtimeDir, Programs: p.programs(),
 	})
 	if err != nil {
 		return err

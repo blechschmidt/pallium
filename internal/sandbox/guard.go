@@ -19,9 +19,8 @@ const deletedSuffix = " (deleted)"
 
 // guard finds out whether excluded files have got another name.
 //
-// Programs cannot rename such a file, because it is the place of a mount. However, this only applies in the mount namespace of
-// the sandbox. In a namespace of its own, a program can remove all mounts and then rename files in a directory that it has
-// opened before. The content of the file remains hidden, but the next session would make it available under its new name.
+// The next session would not exclude such a file under its new name. Programs can only rename it in a mount namespace of their own,
+// which is normally not possible, see [netns.Restrictions]. However, the user can permit this, and can also rename the file.
 type guard struct{ files []guardedFile }
 
 type guardedFile struct {

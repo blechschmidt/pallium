@@ -392,7 +392,7 @@ object `sandbox` changes this:
 | paths | [Restrictions of the file system](#file-system). The name `files` has the same meaning. |
 | user | The name of the [user of the system](#real-users) who runs the programs. This requires root privileges. |
 | gvisor | If set to `true`, the programs run on the kernel of [gVisor](#gvisor) instead of that of the system. |
-| unpriv_user_ns | If set to `false`, the programs cannot create [user namespaces](#user-namespaces). |
+| unpriv_user_ns | If set to `false`, the programs cannot create [user namespaces](#user-namespaces). By default, there is only a restriction for mount namespaces, and only if `paths` [excludes files that programs could move](#excluded-files-in-available-directories). With `true`, there is none at all. |
 | workdir | The directory in which programs start. (Default: the home directory of the virtual or real user in the sandbox. If there is no such user, the current directory.) |
 | hostname | The name of the computer inside the session. (Default: `pallium`) |
 | gui | Access to the screen, see [GUI Commands and Audio](/README.md#gui-commands-and-audio). With `true` or `"xpra"`, the programs get an X11 server of their own. With `"expose"`, they use yours. (Default: `false`) |
@@ -554,15 +554,20 @@ It is safer to make exactly those files available that a program needs than to m
 exclude some files in it. In particular, do not make your complete home directory available to programs that you do not
 trust. They could change the settings of your shell, for example, and thus gain access to everything.
 
-Programs cannot read excluded files. However, if a program can change the directory of such a file, it can rename or
-delete the file in some cases, because every program can create mount namespaces of its own. The next session would not
-exclude it under the new name. pallium notices this at the end of the session and shows a warning. If you move the file
-back, the rule applies again. pallium also warns you if there is no file at an excluded path. With
-[`"unpriv_user_ns": false`](#user-namespaces) or [`"gvisor": true`](#gvisor), programs cannot do this.
+Programs cannot read, rename or delete excluded files. They also cannot rename a directory that contains such a file,
+and get the error message "Device or resource busy". It is also a separate file system for them, so they have to copy
+files instead of moving them there. Most programs do this on their own.
 
-Programs also cannot rename a directory that contains an excluded file. They get the error message "Device or resource
-busy". It is also a separate file system for them, so they have to copy files instead of moving them there. Most programs
-do this on their own.
+If a program can change the directory of an excluded file, it could circumvent this in a mount namespace of its own.
+That is why programs cannot create any in such a sandbox. Some programs need them, such as Flatpak, Steam and
+Bubblewrap. Browsers such as Chromium and Firefox work, because they only use other namespaces for their own sandbox.
+If you set [`"unpriv_user_ns"`](#user-namespaces) to `true`, the others work, too, but every program can then read,
+rename and delete the excluded files. pallium shows a warning in this case. With [`"gvisor": true`](#gvisor), there is
+neither the danger nor the restriction.
+
+The rules are about paths. If you move an excluded file yourself, the next session does not exclude it at its new
+place. pallium warns you at the end of a session if an excluded file has got another name, and at the beginning if
+there is no file at an excluded path.
 
 #### Mount points
 
@@ -610,9 +615,11 @@ On most systems, every user can create user namespaces, in which programs have r
 parts of the kernel that are otherwise reserved for root, and many vulnerabilities of the kernel can only be exploited in
 this way. With `"unpriv_user_ns": false`, programs in the sandbox cannot create any. As a consequence, programs that have
 a sandbox of their own no longer work, for example Chromium and Flatpak. Do not turn off the sandbox of a browser in order
-to use this property, because this would remove more protection than it adds.
+to use this property, because this would remove more protection than it adds. The value `false` is available on the
+architectures amd64, 386, arm64 and arm.
 
-The property is available on the architectures amd64, 386, arm64 and arm.
+Without this property, programs can create user namespaces, but no mount namespaces if they could get access to
+[excluded files](#excluded-files-in-available-directories) in this way. The value `true` permits these as well.
 
 ### gVisor
 
@@ -805,9 +812,11 @@ This is a summary of what pallium does not support, or only under certain condit
 * A sandbox does not limit how much memory, processor time and disk space the programs use.
 * Without the property [`paths`](#file-system) and without a [virtual user](#virtual-users), programs can access all of
   your files. Then they also see the network interfaces of the host in `/sys`.
-* In some cases, programs can [rename or delete excluded files](#excluded-files-in-available-directories) in available
-  directories.
+* If a profile [excludes files in available directories](#excluded-files-in-available-directories), programs that need
+  mount namespaces do not work in some cases, for example Flatpak.
 * `"unpriv_user_ns": false` only works on the architectures amd64, 386, arm64 and arm.
+* On some architectures, such as s390x, programs can get access to excluded files in directories that they can change.
+  pallium shows a warning then.
 * Selecting [another user of the system](#real-users) requires root privileges and an entry in `/etc/passwd`.
 * [`gui` and `audio`](/README.md#gui-commands-and-audio) make a sandbox permeable to a certain extent.
 

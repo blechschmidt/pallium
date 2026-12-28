@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 
 	"github.com/blechschmidt/pallium/internal/config"
@@ -29,6 +30,8 @@ type Settings struct {
 	// Hidden contains the directories in which pallium stores its files. The programs must not see them, because they contain
 	// passwords, the files of all virtual users, and programs that pallium starts outside of the sandbox.
 	Hidden []string
+	// State is the directory with the sockets for the control of the sessions. The init process covers it, see [netns.Config].
+	State string
 	// Programs replaces external programs. It comes from the global configuration.
 	Programs map[string]string
 }
@@ -38,8 +41,10 @@ type Sandbox struct {
 	Settings
 	layout layout
 	guard  *guard // nil if programs have access to all files
-	files  map[string]netns.File
-	gvisor *gvisor.Installation // nil if the programs run on the kernel of the host
+	// disableMountNamespaces says that programs must not create mount namespaces, because they could read excluded files there.
+	disableMountNamespaces bool
+	files                  map[string]netns.File
+	gvisor                 *gvisor.Installation // nil if the programs run on the kernel of the host
 }
 
 // RestrictsFiles says whether programs can only access some of the files.
@@ -93,7 +98,9 @@ func New(ctx context.Context, settings Settings) (*Sandbox, error) {
 	if directory := settings.Account.RuntimeDir; directory != "" {
 		mounts = append(mounts, settings.Account.PrivateDirectory(directory))
 	}
-	h := host{replaced: append(slices.Collect(maps.Keys(s.files)), dns.ResolvConfPath), hidden: settings.Hidden, programs: s.programs()}
+	h := host{
+		replaced: append(slices.Collect(maps.Keys(s.files)), dns.ResolvConfPath), hidden: settings.Hidden, state: settings.State, programs: s.programs(),
+	}
 	if home := sysutil.Variable(settings.Account.Environment(os.Environ()), "HOME"); filepath.IsAbs(home) {
 		h.home = settings.Account.PrivateDirectory(filepath.Clean(home))
 	}
@@ -101,12 +108,29 @@ func New(ctx context.Context, settings Settings) (*Sandbox, error) {
 	if s.layout, err = build(h, settings.Config.Paths, mounts); err != nil {
 		return nil, fmt.Errorf("cannot restrict the file system: %w", err)
 	}
-	if count := len(s.layout.excluded); count > maxGuarded {
-		s.layout.warnings = append(s.layout.warnings, fmt.Sprintf("The profile excludes %d files that programs could rename. The sandbox only "+
-			"notices it for %d of them. Exclude whole directories instead.", count, maxGuarded))
-	}
+	s.protectExcluded()
 	s.guard = newGuard(s.layout.excluded)
 	return s, nil
+}
+
+// protectExcluded keeps programs from renaming excluded files in a mount namespace of their own, see [netns.Restrictions], or warns the
+// user. On gVisor, programs cannot do this, and without user namespaces, they cannot create mount namespaces either.
+func (s *Sandbox) protectExcluded() {
+	if len(s.layout.excluded) == 0 || s.Config.GVisor || s.Config.DisableUserNamespaces {
+		return
+	}
+	reason := ""
+	switch {
+	case s.Config.AllowMountNamespaces:
+		reason = "the property \"unpriv_user_ns\" is true. Remove it from the profile to prevent this"
+	case !netns.CanDisableMountNamespaces():
+		reason = "pallium cannot prevent this on the architecture " + runtime.GOARCH
+	default:
+		s.disableMountNamespaces = true
+		return
+	}
+	s.layout.warnings = append(s.layout.warnings, fmt.Sprintf("Programs can get access to files that are excluded, such as %s. They can "+
+		"change the directory and create mount namespaces, because %s.", s.layout.excluded[0], reason))
 }
 
 // programs returns the user who runs the programs, or nil if this is the real root. On gVisor, root has no power over mounts.
@@ -221,6 +245,7 @@ func (s *Sandbox) Configure(c *netns.Config) {
 	restricts := Restricts(s.Config)
 	c.Restrictions = netns.Restrictions{
 		NoNewPrivileges: restricts, DisableKeyrings: restricts, DisableUserNamespaces: s.Config.DisableUserNamespaces,
+		DisableMountNamespaces: s.disableMountNamespaces,
 	}
 	c.GVisor = s.gvisor
 }

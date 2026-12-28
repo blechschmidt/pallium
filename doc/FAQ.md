@@ -62,6 +62,8 @@ changed:
 - `pallium run` and `pallium exec` return the exit status of the program. Before, the exit status was usually 0.
 - Fewer other programs are necessary. pallium no longer needs tun2socks, slirpnetstack, slirp4netns, dnsmasq, `nft`,
   `iptables` and `ip`.
+- A sandbox is stricter in some cases. In particular, programs that need mount namespaces, such as Flatpak, do not work
+  if the profile [excludes files in available directories](/doc/overview.md#excluded-files-in-available-directories).
 - The Python package does not exist any more. The [Go package](/README.md#go-package) takes its place.
 - `pallium debug --pyshell` opens [a console with fixed commands](/README.md#debug) instead of a Python shell.
 

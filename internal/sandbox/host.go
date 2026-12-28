@@ -27,6 +27,8 @@ type host struct {
 	replaced []string
 	// hidden contains directories that programs only see if the profile contains a rule for them, or for something in them.
 	hidden []string
+	// state is a directory that is already covered before the first mount.
+	state string
 	// home is the mount for the home directory of the programs. It is only necessary if the profile makes something in this directory
 	// available, but not the directory itself. Without a target, there is no such directory.
 	home netns.Mount

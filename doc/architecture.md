@@ -980,7 +980,7 @@ supervisor calls it before it creates the first set, so mistakes in a profile ha
 | Another user of the system | The identity of the programs, see [User and group IDs](#user-and-group-ids) |
 | No new privileges | `PR_SET_NO_NEW_PRIVS` for all programs of every sandbox, including those that run as root of the set |
 | No keys of the user | A filter for system calls, see below |
-| No user namespaces | Another filter for system calls |
+| No user namespaces, or no mount namespaces | Other filters for system calls |
 | Another kernel | The programs run on [gVisor](#gvisor) |
 
 **Rules for the file system.** `rules.go` creates a tree of all paths for which there is a rule. A rule is always at the
@@ -1024,16 +1024,25 @@ this from the owner and the permissions. For these directories, `view` and `buil
 |---|---|
 | Replace a path in the profile by a symbolic link, so that the rule applies to another file | If there is a link in such a directory, or in one below it, the session does not start. The only exception are links that match a pattern in `blacklist`. They can only exclude more files |
 | Rename a directory that contains an excluded file or the place of another mount | The kernel does not permit to rename the place of a mount. If necessary, the directory is therefore mounted on itself (`needsProtection`) |
-| Rename the excluded file | It is the place of a mount as well. This is only a protection in the mount namespace of the sandbox, see below |
+| Rename the excluded file | It is the place of a mount as well |
+| Do so nevertheless in a mount namespace of its own | A filter for system calls prevents such namespaces, see below |
 | Make sure that nothing is at the path of an excluded file at the start of a session, or only a link that leads nowhere | pallium shows a warning, because the file could have another name |
 | Withdraw the permission for a directory, so that it is unknown what is in it | If a rule may exclude something in it, and if programs could access it, the session does not start |
 
-A program can create a mount namespace in a user namespace of its own, and remove all mounts there. The kernel makes
-sure that it still cannot read what they cover. However, with a directory that it has opened before, it can rename or
-delete an excluded file, because the kernel only considers the mounts of the current namespace. The next session would
-then find the file under a name for which there is no rule. pallium cannot prevent this. The supervisor keeps the
-excluded files open (`guard.go`), compares their paths at the end of the session, and warns the user if one of them has
-changed. Without user namespaces, or on [gVisor](#gvisor), programs do not have this possibility.
+When a program renames a file, the kernel only considers the mounts of the current namespace. In a mount namespace of
+its own, a program can detach the complete root directory of the sandbox, and then rename an excluded file through a
+directory that it has opened before. The mount still covers the file, but only where it has been mounted. If the new
+name is in a directory of which there is a second mount, for example one that the program has created itself before, it
+can read the file there. It could then move it back, so that nobody would notice. If the file kept its new name, the
+next session would not exclude it.
+
+That is why programs cannot create mount namespaces if there is an excluded file in a directory that they can change
+(`protectExcluded`). The [runtime directory](#mounts) counts as such a file if a profile makes its surroundings
+available. User namespaces and all others remain possible, because browsers need them for their own sandbox. With
+`"unpriv_user_ns": true`, and on architectures without a filter, pallium only shows a warning. Then, and if the user
+changes something during the session, the following can still help: the supervisor keeps the excluded files open
+(`guard.go`), compares their paths at the end of the session, and warns the user if one of them has changed. On
+[gVisor](#gvisor), programs do not have this possibility, because a process outside of it renames the files.
 
 If root runs the programs, none of this is necessary, because nothing restricts them anyway. This does not apply to
 gVisor. pallium does not examine directories that are not available in the session, although programs in a session of
@@ -1054,16 +1063,20 @@ files that only root can read. Files that the user cannot read are missing in th
 that of the system, because `/etc/skel` contains such files on some distributions. In all other cases, they are an
 error.
 
-**User namespaces.** The filter refuses the system calls `unshare` and `setns` for namespaces and `clone` for user
-namespaces. It cannot examine the arguments of `clone3`, so that this system call seems to be missing, and C libraries
-use `clone` instead. The numbers of system calls depend on the architecture. On those that are not in the list, the
-property is an error, and programs for an architecture that the filter does not know cannot run. The init process
-installs the filter in the thread that starts the program. In this way, there is no moment in which the process belongs
-to another user, but has no filter: other programs of this user could take control of it then. This is not possible for
-a program in a nested user namespace, because the filter would prevent this namespace. That is why the init process
-starts `pallium internal launch` in place of the program in this case. This process installs the filter, reports success
-and becomes the program. If something fails, it reports the reason. Its environment is that of the program, but it does
-not use it. Programs in other user namespaces have no control over it.
+**User and mount namespaces.** With `"unpriv_user_ns": false`, a filter refuses the system calls `unshare` and `setns`
+for namespaces and `clone` for user namespaces. It cannot examine the arguments of `clone3`, so that this system call
+seems to be missing, and C libraries use `clone` instead. The numbers of system calls depend on the architecture. On
+those that are not in the list, the property is an error, and programs for an architecture that the filter does not
+know cannot run. The init process installs the filter in the thread that starts the program. In this way, there is no
+moment in which the process belongs to another user, but has no filter: other programs of this user could take control
+of it then. This is not possible for a program in a nested user namespace, because the filter would prevent this
+namespace. That is why the init process starts `pallium internal launch` in place of the program in this case. This
+process installs the filter, reports success and becomes the program. If something fails, it reports the reason. Its
+environment is that of the program, but it does not use it. Programs in other user namespaces have no control over it.
+
+The filter against mount namespaces only refuses the flag for them in `unshare` and `clone`. Newer versions of Linux
+can also create such a namespace with `open_tree` and `fsmount`, so these system calls seem to be missing, like
+`clone3`. As this filter permits user namespaces, the thread can always install it.
 
 **Keyrings.** The kernel can store keys for a user, for example those of Kerberos. These keyrings do not belong to any
 namespace: programs with the same user ID can read the keys, and all programs inherit the session keyring. A filter
@@ -1496,8 +1509,8 @@ the profile contains the property `user`.
 In a [sandbox](#sandbox), the following applies in addition:
 
 - Files that are not permitted are not only hidden: there is no mount below which they could appear again. Paths that a
-  profile excludes in a permitted directory are the only exception. The programs cannot read them, but [rename or delete
-  them](#sandbox) in some cases. Programs that run as root of the set can remove the mount.
+  profile excludes in a permitted directory are the only exception. This is why programs [cannot create mount
+  namespaces](#sandbox) then. Those that run as root of the set can remove the mount nevertheless.
 - A program that runs as root of the set belongs to the same user namespace as the init process, and can control it. The
   init process therefore closes all files outside of the sandbox after the mounts. It only keeps its own version of
   `/etc`, because the DNS servers can change later.

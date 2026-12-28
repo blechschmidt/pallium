@@ -315,13 +315,18 @@ func (s *server) setUser(attributes *syscall.SysProcAttr, user User) {
 // prepareThread changes the settings that a program inherits from the thread that starts it. They cannot be undone, so the
 // thread has to end afterwards. If the program gets a new user namespace, it installs the filter against others itself.
 func (s *server) prepareThread(request programRequest, newUserNamespace bool) error {
-	if request.NoNewPrivileges || s.restrictions.NoNewPrivileges || s.restrictions.DisableUserNamespaces {
+	if r := s.restrictions; request.NoNewPrivileges || r.NoNewPrivileges || r.DisableUserNamespaces || r.DisableMountNamespaces {
 		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 			return err
 		}
 	}
 	if s.restrictions.DisableKeyrings {
 		if err := disableKeyrings(); err != nil {
+			return err
+		}
+	}
+	if s.restrictions.DisableMountNamespaces {
+		if err := disableMountNamespaces(); err != nil {
 			return err
 		}
 	}
