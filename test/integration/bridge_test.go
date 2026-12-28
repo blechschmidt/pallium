@@ -487,13 +487,10 @@ func testReservedBypass(t *testing.T, lab *services.Lab, h host, config chainCon
 }
 
 // testSecondBridge checks that the programs of the host use the bridge of the latest session, and that not a single packet bypasses the
-// other one when this session ends.
+// other one when this session starts and when it ends.
 func testSecondBridge(t *testing.T, lab *services.Lab, h host, config chainConfig) {
 	config.Bridge.Routes = prefixes("0.0.0.0/0", "::/0")
 	_, endFirst := startChain(t, h, config)
-	config.Tunnel = nil // The host forwards the traffic of this session to the router, which hides all addresses.
-	_, endSecond := startChain(t, h, config)
-	h.expectSeenAs(t, public4, lab.Client.IPv4)
 
 	// The packets that the host forwards for a session have another sender.
 	h.shell(t, `nft 'add table inet direct; add chain inet direct postrouting { type filter hook postrouting priority 0; }
@@ -530,12 +527,20 @@ func testSecondBridge(t *testing.T, lab *services.Lab, h host, config chainConfi
 			return nil
 		})
 	}
-	waitForMore()
-	endSecond()
-	waitForMore()
-	if got := direct(); got != "packets 0" {
-		t.Errorf("the host has sent packets that bypass both sessions: %s", got)
+	expectNone := func(moment string) {
+		t.Helper()
+		waitForMore()
+		if got := direct(); got != "packets 0" {
+			t.Errorf("at %s of the second session, packets have bypassed both: %s", moment, got)
+		}
 	}
+	waitForMore()
+	config.Tunnel = nil // The host forwards the traffic of this session to the router, which hides all addresses.
+	_, endSecond := startChain(t, h, config)
+	expectNone("the start")
+	h.expectSeenAs(t, public4, lab.Client.IPv4)
+	endSecond()
+	expectNone("the end")
 	h.expectSeenAs(t, public4, lab.WireGuard.IPv4)
 	endFirst()
 	waitForMore()

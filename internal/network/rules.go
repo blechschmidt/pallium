@@ -106,6 +106,12 @@ func masquerading(networks []netip.Prefix) nft.Chain {
 	return chain
 }
 
+// tableWithoutRoutes returns the rules as long as the programs of the host do not use the bridge.
+func (b Bridge) tableWithoutRoutes(networks []netip.Prefix) nft.Table {
+	b.Routes = nil
+	return b.table(networks, nil, 0)
+}
+
 // table returns the rules for the end of the bridge on the host. The connections are those that are older than the rules.
 func (b Bridge) table(networks []netip.Prefix, existing []connections, mark uint32) nft.Table {
 	device := b.device()

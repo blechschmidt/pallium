@@ -392,6 +392,9 @@ servers that its hops use, as in the case of Tor. It distinguishes the packets b
    chooses the route again. The mark is the number of the table.
 3. A routing rule sends marked packets to the second table.
 
+When a session starts, the chain comes last, and when it ends, the chain disappears first. Otherwise, packets would have
+a mark for which there is no route, and would bypass even the bridge of another session.
+
 The packets of the session come from another namespace. The host only forwards them, so they do not pass this chain, and
 the main routing table applies. The same is true for other machines that use the host as their router.
 
