@@ -2,17 +2,25 @@ package integration
 
 import (
 	"bufio"
+	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"os/user"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
 
 	"github.com/blechschmidt/pallium/internal/netns"
 	"github.com/blechschmidt/pallium/internal/network"
@@ -44,6 +52,7 @@ func TestBridge(t *testing.T) {
 	run("route_all_ipv6", thisMachine, testRouteAllIPv6)
 	run("policy_routing", thisMachine, testPolicyRouting)
 	run("reserved_bypass", thisMachine, testReservedBypass)
+	run("second_bridge", thisMachine, testSecondBridge)
 	run("hardware_addresses", thisMachine, testHardwareAddresses)
 
 	run("name", client, testBridgeName)
@@ -103,11 +112,20 @@ func testRouteAll(t *testing.T, lab *services.Lab, h host, config chainConfig, r
 	version func(services.Addresses) netip.Addr,
 ) {
 	h.expectSeenAs(t, server, version(lab.Client.Addresses))
-	existing := openIncoming(t, clientOf(lab), visitor, h, own)
+	router := clientOf(lab)
+	existing := openStreams(t, router, visitor, h, own)
+	arrivals := router.countArrivals(t, openStreams(t, h, own, router, visitor).port, openDatagrams(t, h, own, router, visitor))
+	eventually(t, func() error {
+		if out := arrivals(); strings.Contains(out, "packets 0") {
+			return fmt.Errorf("a server does not get anything:\n%s", out)
+		}
+		return nil
+	})
 
 	config.Bridge.Routes = prefixes(route)
 	_, end := startChain(t, h, config)
 	capture := lab.Capture(t)
+	before := arrivals()
 	h.expectSeenAs(t, server, version(lab.WireGuard.Addresses))
 
 	// Large packets have to become smaller for the tunnel, in both directions.
@@ -127,12 +145,33 @@ func testRouteAll(t *testing.T, lab *services.Lab, h host, config chainConfig, r
 	if len(queries) == 0 || queries[len(queries)-1].Client.Addr() != version(lab.WireGuard.Addresses) {
 		t.Errorf("the DNS server has not seen a query of the tunnel: %v", queries)
 	}
-	// The router has seen nothing but the tunnel.
+	// Somebody in the local network sends a packet as if the web server had opened the next connection. As the kernel remembers it for a
+	// while, repeated runs need another port.
+	port := uint16(10000 + rand.IntN(20000))
+	client := netip.AddrPortFrom(netip.MustParseAddr(own), port)
+	forged := h.countArrivals(t, port, port)
+	router.forge(t, "downlink", netip.AddrPortFrom(netip.MustParseAddr(server), 80), client)
+	eventually(t, func() error {
+		if !strings.Contains(forged(), "packets 1") {
+			return errors.New("the forged packet has not arrived")
+		}
+		return nil
+	})
+	if got, err := h.seenAs(server, blockedTimeout, fromPort(int(port))); err == nil && got != version(lab.WireGuard.Addresses).String() {
+		t.Errorf("a connection from the port of the forged packet has the address %s", got)
+	}
+	// The router has seen nothing but the tunnel. Programs that had connected to servers before the session cannot reach them any
+	// more, whoever has sent the first packet since then.
 	capture.CheckLeaks(t, lab.WireGuard.IPv4)
+	if after := arrivals(); after != before {
+		t.Errorf("connections from before the session do not use it. The servers have got\n%s\nand later\n%s", before, after)
+	}
 
-	// The computer can still be reached. This includes connections that are older than the session.
+	// The computer can still be reached. This includes connections that are older than the session, and other computers in the local
+	// network that do not know the hardware address.
+	router.shell(t, "ip neighbor flush dev downlink")
 	existing.expectAlive(t)
-	openIncoming(t, clientOf(lab), visitor, h, own).expectAlive(t)
+	openStreams(t, router, visitor, h, own).expectAlive(t)
 	if err := connectToBeacon(); err != nil {
 		t.Errorf("the local network does not work: %v", err)
 	}
@@ -140,16 +179,17 @@ func testRouteAll(t *testing.T, lab *services.Lab, h host, config chainConfig, r
 	h.expectSeenAs(t, server, version(lab.Client.Addresses))
 }
 
-// incoming are connections to a server on a host that sends something all the time, as if somebody had logged in and
+// streams are connections to a server on a host that sends something all the time, as if somebody had logged in and
 // watched the output of a program.
-type incoming struct {
+type streams struct {
 	conns []net.Conn
 	sent  *atomic.Int64 // the number of the last line that the server has sent to any of them
+	port  uint16        // of the server
 }
 
-// openIncoming opens several connections with the given addresses, because it is random which side sends the first
+// openStreams opens several connections with the given addresses, because it is random which side sends the first
 // packet that the connection tracking sees.
-func openIncoming(t *testing.T, from host, source string, to host, address string) incoming {
+func openStreams(t *testing.T, from host, source string, to host, address string) streams {
 	t.Helper()
 	var listener net.Listener
 	err := to.Do(func() (err error) {
@@ -160,7 +200,8 @@ func openIncoming(t *testing.T, from host, source string, to host, address strin
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { listener.Close() })
-	i := incoming{sent: new(atomic.Int64)}
+	server := listener.Addr().(*net.TCPAddr).AddrPort()
+	i := streams{sent: new(atomic.Int64), port: server.Port()}
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -176,8 +217,7 @@ func openIncoming(t *testing.T, from host, source string, to host, address strin
 		}
 	}()
 	for range 8 {
-		conn, err := from.connect(listener.Addr().(*net.TCPAddr).AddrPort(), connectTimeout,
-			fromAddress(netip.MustParseAddr(source)))
+		conn, err := from.connect(server, connectTimeout, fromAddress(netip.MustParseAddr(source)))
 		if err != nil {
 			t.Fatalf("the host cannot be reached: %v", err)
 		}
@@ -187,8 +227,100 @@ func openIncoming(t *testing.T, from host, source string, to host, address strin
 	return i
 }
 
+// openDatagrams is like openStreams, but the programs use UDP, and all of them send something. The result is the port of the server.
+func openDatagrams(t *testing.T, from host, source string, to host, address string) uint16 {
+	t.Helper()
+	listen := func(h host, own string, server net.Addr) (conn *net.UDPConn) {
+		err := h.Do(func() (err error) {
+			if server == nil {
+				conn, err = net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP(own)})
+			} else {
+				conn, err = net.DialUDP("udp", &net.UDPAddr{IP: net.ParseIP(own)}, server.(*net.UDPAddr))
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		return conn
+	}
+	repeat := func(send func() (int, error)) {
+		for err := error(nil); !errors.Is(err, net.ErrClosed); time.Sleep(10 * time.Millisecond) { // All other errors can disappear.
+			_, err = send()
+		}
+	}
+	server := listen(to, address, nil)
+	for range 8 {
+		client := listen(from, source, server.LocalAddr())
+		go repeat(func() (int, error) { return client.Write([]byte("request")) })
+		go repeat(func() (int, error) { return server.WriteTo([]byte("answer"), client.LocalAddr()) })
+	}
+	return server.LocalAddr().(*net.UDPAddr).AddrPort().Port()
+}
+
+// countArrivals counts the packets for a TCP port and a UDP port that a host receives from now on. The result is a function that
+// returns both numbers.
+func (h host) countArrivals(t *testing.T, tcp, udp uint16) func() string {
+	t.Helper()
+	h.shell(t, fmt.Sprintf(`nft 'add table inet arrivals; add chain inet arrivals input { type filter hook input priority 0; }
+		add rule inet arrivals input tcp dport %d counter; add rule inet arrivals input udp dport %d counter'`, tcp, udp))
+	t.Cleanup(func() { h.shell(t, "nft delete table inet arrivals") })
+	return func() string {
+		t.Helper()
+		return h.shell(t, "nft list table inet arrivals | grep -o 'packets [0-9]*'")
+	}
+}
+
+// forge sends the first packet of a TCP connection with a forged sender to another computer in the network of an interface. As the
+// frame is for all computers, the other one does not answer, but its connection tracking remembers the packet.
+func (h host) forge(t *testing.T, device string, from, to netip.AddrPort) {
+	t.Helper()
+	source, destination := tcpip.AddrFromSlice(from.Addr().AsSlice()), tcpip.AddrFromSlice(to.Addr().AsSlice())
+	segment := header.TCP(make([]byte, header.TCPMinimumSize))
+	segment.Encode(&header.TCPFields{
+		SrcPort: from.Port(), DstPort: to.Port(), SeqNum: 1, DataOffset: header.TCPMinimumSize, Flags: header.TCPFlagSyn, WindowSize: 1000,
+	})
+	length := uint16(len(segment))
+	segment.SetChecksum(^segment.CalculateChecksum(header.PseudoHeaderChecksum(header.TCPProtocolNumber, source, destination, length)))
+	var packet []byte
+	protocol := uint16(unix.ETH_P_IP)
+	if from.Addr().Is4() {
+		ip := header.IPv4(make([]byte, header.IPv4MinimumSize))
+		ip.Encode(&header.IPv4Fields{
+			TotalLength: header.IPv4MinimumSize + length, TTL: 64, Protocol: uint8(header.TCPProtocolNumber), SrcAddr: source, DstAddr: destination,
+		})
+		ip.SetChecksum(^ip.CalculateChecksum())
+		packet = ip
+	} else {
+		ip := header.IPv6(make([]byte, header.IPv6MinimumSize))
+		ip.Encode(&header.IPv6Fields{
+			PayloadLength: length, TransportProtocol: header.TCPProtocolNumber, HopLimit: 64, SrcAddr: source, DstAddr: destination,
+		})
+		packet, protocol = ip, unix.ETH_P_IPV6
+	}
+	err := h.Do(func() error {
+		link, err := net.InterfaceByName(device)
+		if err != nil {
+			return err
+		}
+		socket, err := unix.Socket(unix.AF_PACKET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			return err
+		}
+		defer unix.Close(socket)
+		everybody := [8]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
+		return unix.Sendto(socket, append(packet, segment...), 0, &unix.SockaddrLinklayer{
+			Protocol: binary.BigEndian.Uint16(binary.NativeEndian.AppendUint16(nil, protocol)), Ifindex: link.Index, Halen: 6, Addr: everybody,
+		})
+	})
+	if err != nil {
+		t.Fatalf("cannot send a forged packet: %v", err)
+	}
+}
+
 // expectAlive checks that everybody receives what the server sends from now on.
-func (i incoming) expectAlive(t *testing.T) {
+func (i streams) expectAlive(t *testing.T) {
 	t.Helper()
 	now := i.sent.Load()
 	lost := 0
@@ -217,10 +349,10 @@ func testPolicyRouting(t *testing.T, lab *services.Lab, h host, config chainConf
 	got := h.shell(t, `{ ip -4 rule; ip -4 route show table 7367789; ip -6 rule; ip -6 route show table 7367789
 		cat /proc/sys/net/ipv4/conf/vpn/rp_filter /proc/sys/net/ipv4/conf/vpn/src_valid_mark
 		nft list table inet pallium-vpn; } | sed -E 's/([^[:blank:]])[[:blank:]]+/\1 /g; s/ $//'`)
-	// Connections from outside of the virtual machine, such as that of the harness
-	got = regexp.MustCompile(`(?s)\tset incoming4 \{\n\t\ttype inet_service \. ipv4_addr \. inet_service\n[^}]*\}\n\t\}\n\n`).
+	// Connections with the outside of the virtual machine, such as that of the harness
+	got = regexp.MustCompile(`(?s)\tset (incoming|outgoing)_(tcp|udp)[46] \{\n\t\ttype inet_service \. ipv[46]_addr \. inet_service\n[^}]*\}\n\t\}\n\n`).
 		ReplaceAllString(got, "")
-	got = strings.Replace(got, "\t\ttcp sport . ip daddr . tcp dport @incoming4 return\n", "", 1)
+	got = regexp.MustCompile(`\t\t(tcp|udp) sport \. ip6? daddr \. (tcp|udp) dport @(incoming|outgoing)_[^\n]*\n`).ReplaceAllString(got, "")
 	want := `0: from all lookup local
 32765: from all fwmark 0x706c6d lookup 7367789 proto 112
 32766: from all lookup main
@@ -281,7 +413,9 @@ table inet pallium-vpn {
 	chain output {
 		type route hook output priority mangle; policy accept;
 		meta mark != 0x00000000 return
-		ct direction reply return
+		icmpv6 type 133-137 return
+		meta l4proto != tcp ct direction reply return
+		tcp flags != syn / syn,ack ct direction reply return
 		ip daddr @reserved4 return
 		ip6 daddr @reserved6 return
 		ip daddr @routes4 meta mark set 0x00706c6d
@@ -350,6 +484,64 @@ func testReservedBypass(t *testing.T, lab *services.Lab, h host, config chainCon
 	end()
 	if err := connectToBeacon(); err != nil {
 		t.Errorf("the local network does not work after the end of the session: %v", err)
+	}
+}
+
+// testSecondBridge checks that the programs of the host use the bridge of the latest session, and that not a single packet bypasses the
+// other one when this session ends.
+func testSecondBridge(t *testing.T, lab *services.Lab, h host, config chainConfig) {
+	config.Bridge.Routes = prefixes("0.0.0.0/0", "::/0")
+	_, endFirst := startChain(t, h, config)
+	config.Tunnel = nil // The host forwards the traffic of this session to the router, which hides all addresses.
+	_, endSecond := startChain(t, h, config)
+	h.expectSeenAs(t, public4, lab.Client.IPv4)
+
+	// The packets that the host forwards for a session have another sender.
+	h.shell(t, `nft 'add table inet direct; add chain inet direct postrouting { type filter hook postrouting priority 0; }
+		add rule inet direct postrouting oifname "uplink" ip saddr 100.64.0.2 udp dport 9 counter'`)
+	t.Cleanup(func() { h.shell(t, "nft delete table inet direct") })
+	direct := func() string { return h.shell(t, "nft list table inet direct | grep -o 'packets [0-9]*'") }
+	var sent atomic.Int64
+	ctx, stop := context.WithCancel(t.Context())
+	var group sync.WaitGroup
+	group.Go(func() {
+		for ; ctx.Err() == nil; time.Sleep(time.Millisecond) {
+			err := h.Do(func() error { // Every packet belongs to a connection of its own, so that the rules apply to it.
+				conn, err := net.Dial("udp", public4+":9")
+				if err != nil {
+					return err
+				}
+				_, err = conn.Write([]byte("text"))
+				return errors.Join(err, conn.Close())
+			})
+			if err == nil {
+				sent.Add(1)
+			}
+		}
+	})
+	defer group.Wait()
+	defer stop()
+	waitForMore := func() {
+		t.Helper()
+		before := sent.Load()
+		eventually(t, func() error {
+			if number := sent.Load() - before; number < 50 {
+				return fmt.Errorf("a program has only sent %d packets", number)
+			}
+			return nil
+		})
+	}
+	waitForMore()
+	endSecond()
+	waitForMore()
+	if got := direct(); got != "packets 0" {
+		t.Errorf("the host has sent packets that bypass both sessions: %s", got)
+	}
+	h.expectSeenAs(t, public4, lab.WireGuard.IPv4)
+	endFirst()
+	waitForMore()
+	if got := direct(); got == "packets 0" {
+		t.Error("the test does not notice packets that bypass a session")
 	}
 }
 

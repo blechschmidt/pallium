@@ -379,9 +379,9 @@ rule that accepts them.
 ## Bridge
 
 A bridge lets programs of the host and other machines use a session. The user can send all traffic through it with the
-route `0.0.0.0/0`. If this were an ordinary default route, the packets of the session itself would also take it and
-never arrive anywhere. VPN programs avoid this with a separate route to their server. pallium does not know all servers
-that its hops use, as in the case of Tor. It distinguishes the packets by their origin instead:
+routes `0.0.0.0/0` and `::/0`. If these were ordinary default routes, the packets of the session itself would also take
+them and never arrive anywhere. VPN programs avoid this with a separate route to their server. pallium does not know all
+servers that its hops use, as in the case of Tor. It distinguishes the packets by their origin instead:
 
 1. The routes through the bridge are in a second routing table.
 2. An nftables chain sees all packets of local programs. It marks those that should use the bridge, and the kernel then
@@ -396,9 +396,17 @@ The chain does not mark these packets:
 | Packets | Reason |
 |---|---|
 | Those that already have a mark | Another program has its own rules for them. For example, WireGuard marks its packets to keep them out of its tunnel |
+| Messages of the neighbor discovery of IPv6 | Other computers in the local network could not find the host otherwise |
 | Answers to connections from outside | The computer can still be reached, for example over SSH |
-| TCP connections from outside that are older than the session | The same. The kernel does not know who has opened them if it has not tracked connections before. That is why pallium reads them from `/proc/net/tcp` |
 | Those to private and reserved addresses, unless `reserved_bypass` is `false` | The local network can still be reached |
+
+The kernel knows the direction of a connection only if it has tracked connections before the session. For all others, it
+is the direction of the first packet that it sees, and thus random. That is why pallium reads the open TCP connections
+and the connected UDP sockets from `/proc/net/tcp` and `/proc/net/udp`. A connection comes from outside if there is a
+socket that accepts connections to its port. All others get the mark if there is a route for them, no matter what the
+kernel believes. The same applies to the first packet of a TCP connection, which is never an answer. Otherwise, another
+computer in the local network could send a packet with the address of a server as its sender, and the next connection of
+a program to this server would bypass the bridge.
 
 Some more settings are necessary:
 
@@ -435,10 +443,18 @@ supervisor, but its sockets belong to the last set and only receive packets from
 Limits of the bridge:
 
 - Connections that programs of the host have opened before the session are interrupted if the bridge has a route for
-  them. If they continued, they would bypass the hops.
-- For UDP, the kernel considers whoever sends the first packet that it sees as the one who has opened the connection. If
-  this is a server on the host that already had a client before the session, its answers use the bridge until both sides
-  have been silent for two minutes.
+  them. If they continued, they would bypass the hops. This includes connections from outside if their server does not
+  accept any others, because they look the same.
+- Programs can use UDP without connecting their socket. In this case, only the first packet that the kernel sees
+  decides. If a program of the host has already exchanged packets with another computer before the session, for example
+  in a video call, it can continue to do so without the bridge. The answers of a server on the host can use the bridge
+  by mistake. Both end when nobody has sent anything for two minutes. Another computer in the local network can also
+  cause this with forged packets if it knows the ports.
+- A socket that is bound to a network interface, such as that of `ping -I eth0`, only uses the routes of this interface.
+  Its packets bypass the bridge.
+- If the bridges of several sessions have a route for the same network, programs use that of the latest session. If this
+  session is killed, its rules remain, so the packets bypass the other bridges as well. This ends when another session
+  starts or ends, because it removes the rules.
 - systemd-networkd removes the routing rules of other programs when it starts, unless its configuration contains
   `ManageForeignRoutingPolicyRules=no`. The traffic of the host then bypasses the bridge.
 

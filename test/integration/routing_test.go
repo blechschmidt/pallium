@@ -3,7 +3,9 @@ package integration
 import (
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -73,6 +75,33 @@ func TestSystemRouting(t *testing.T) {
 	run("kill_switch", func(t *testing.T) {
 		c.testSystemKillSwitch(t, withRoutes(chainOf(openVPNHop(server.UDP)), everything...))
 	})
+	run("warnings", c.testBypassWarnings)
+}
+
+// testBypassWarnings checks that the user learns about traffic that does not use the bridge although its routes lead to the internet.
+func (c palliumClient) testBypassWarnings(t *testing.T) {
+	c.logLevel = "WARNING"
+	resolvConf := filepath.Join(t.TempDir(), "resolv.conf")
+	writeFile(t, resolvConf, "nameserver 192.168.1.1\nnameserver "+public4+"\n")
+	const local = "does not use the bridge for its DNS server"
+	for _, test := range []struct{ routes, want []string }{
+		{everything, []string{local, "192.168.1.1"}},
+		{everything[:1], []string{"The IPv6 traffic of the system does not use the bridge", "::/0", local, "192.168.1.1"}},
+		{everything[1:], []string{"The IPv4 traffic of the system does not use the bridge", "0.0.0.0/0", local, "192.168.1.1", local, public4}},
+		{[]string{public4 + "/32"}, nil},
+	} {
+		profile := object{"network": object{"bridge": object{"routes": test.routes}}}.String()
+		arguments := append([]string{"--mount", "sh", "-ec", `mount --bind "$0" "$(realpath /etc/resolv.conf)"; exec "$@"`, resolvConf},
+			c.command("exec", "--one-shot", profile, "true").Args...)
+		got := runCommand(t, exec.Command("unshare", arguments...), "")
+		pattern := "(?s)^"
+		for _, text := range test.want {
+			pattern += ".*" + regexp.QuoteMeta(text)
+		}
+		if lines := strings.Count(got.stderr, "\n"); got.status != 0 || !regexp.MustCompile(pattern).MatchString(got.stderr) || lines != len(test.want)/2 {
+			t.Errorf("%v: got %+v, want messages that contain %q", test.routes, got, test.want)
+		}
+	}
 }
 
 // installFile creates a file of the system that does not exist yet. It disappears at the end of the test.
@@ -107,14 +136,14 @@ func (c palliumClient) testSystemRouting(
 	t *testing.T, router host, network object, exit services.Addresses, first netip.Addr, webServers ...string,
 ) {
 	t.Helper()
-	visit := func(server string) incoming { // as if somebody on the internet had logged in to the system
+	visit := func(server string) streams { // as if somebody on the internet had logged in to the system
 		t.Helper()
 		if netip.MustParseAddr(server).Is6() {
-			return openIncoming(t, router, visitor6, c.host, "fd64::2")
+			return openStreams(t, router, visitor6, c.host, "fd64::2")
 		}
-		return openIncoming(t, router, visitor4, c.host, "100.64.0.2")
+		return openStreams(t, router, visitor4, c.host, "100.64.0.2")
 	}
-	var existing []incoming
+	var existing []streams
 	for _, server := range webServers {
 		existing = append(existing, visit(server))
 	}

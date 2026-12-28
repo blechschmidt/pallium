@@ -49,30 +49,54 @@ func areConnected(connections, datagrams []socket) bool {
 		slices.ContainsFunc(connections, func(s socket) bool { return !s.listens() && reachesOthers(s) })
 }
 
-// incomingConnections returns the TCP connections that other computers have opened to programs in the network namespace
-// of the calling thread.
-func incomingConnections() ([]nft.Connection, error) {
-	sockets, err := listSockets(nft.TCP)
-	if err != nil {
-		return nil, err
-	}
-	return selectIncoming(sockets), nil
+// connections are those between the programs in a network namespace and other computers.
+type connections struct {
+	protocol nft.Protocol
+	incoming []nft.Connection // opened by another computer
+	outgoing []nft.Connection // opened by one of the programs
 }
 
-// selectIncoming returns the connections to servers, which are those whose local port accepts connections.
-func selectIncoming(sockets []socket) []nft.Connection {
-	listening := listeningPorts(sockets)
-	var connections []nft.Connection
-	for _, socket := range sockets {
-		if !socket.listens() && listening[socket.local.Port()] && !socket.remote.Addr().IsLoopback() {
-			connections = append(connections, nft.Connection{LocalPort: socket.local.Port(), Remote: socket.remote})
+// listConnections returns the connections of the programs in the network namespace of the calling thread, for each protocol. With
+// UDP, only sockets that a program has connected with another computer are known.
+func listConnections() ([]connections, error) {
+	var result []connections
+	for _, protocol := range []nft.Protocol{nft.TCP, nft.UDP} {
+		sockets, err := listSockets(protocol)
+		if err != nil {
+			return nil, err
 		}
+		result = append(result, classify(protocol, sockets))
+	}
+	return result, nil
+}
+
+// classify finds out who has opened the connections. Those of servers have the address of a socket that accepts connections.
+func classify(protocol nft.Protocol, sockets []socket) connections {
+	result := connections{protocol: protocol}
+	servers := slices.DeleteFunc(slices.Clone(sockets), func(s socket) bool { return !s.listens() })
+	isServer := func(local netip.AddrPort) bool {
+		return slices.ContainsFunc(servers, func(s socket) bool {
+			return s.local.Port() == local.Port() && (s.local.Addr().IsUnspecified() || s.local.Addr() == local.Addr())
+		})
+	}
+	for _, socket := range sockets {
+		if socket.listens() || socket.remote.Addr().IsLoopback() {
+			continue
+		}
+		list := &result.outgoing
+		if isServer(socket.local) {
+			list = &result.incoming
+		}
+		*list = append(*list, nft.Connection{LocalPort: socket.local.Port(), Remote: socket.remote})
 	}
 	// The same computer can use the same port for connections with several local addresses.
-	slices.SortFunc(connections, func(a, b nft.Connection) int {
-		return cmp.Or(cmp.Compare(a.LocalPort, b.LocalPort), a.Remote.Compare(b.Remote))
-	})
-	return slices.Compact(connections)
+	for _, list := range []*[]nft.Connection{&result.incoming, &result.outgoing} {
+		slices.SortFunc(*list, func(a, b nft.Connection) int {
+			return cmp.Or(cmp.Compare(a.LocalPort, b.LocalPort), a.Remote.Compare(b.Remote))
+		})
+		*list = slices.Compact(*list)
+	}
+	return result
 }
 
 // listeningPorts returns the local ports that accept connections.

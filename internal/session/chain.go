@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/blechschmidt/pallium/internal/config"
-	"github.com/blechschmidt/pallium/internal/dhcp"
 	"github.com/blechschmidt/pallium/internal/dns"
 	"github.com/blechschmidt/pallium/internal/forward"
 	"github.com/blechschmidt/pallium/internal/hops"
@@ -521,32 +520,4 @@ func (c *chain) routes(index int) ([]netip.Prefix, error) {
 		return netaddr.Intersect(provided, required), nil // Nothing can bypass the tunnel of the hop.
 	}
 	return netaddr.Minimize(append(available, required...)), nil
-}
-
-// addBridge connects the last hop with the host in the opposite direction, if the profile contains a bridge.
-func (c *chain) addBridge(ctx context.Context) error {
-	bridge := c.Config.Network.Bridge
-	if bridge == nil {
-		return nil
-	}
-	last := c.sets[len(c.sets)-1]
-	settings := network.Bridge{
-		Name: bridge.Name, Set: network.End{Space: last, Name: bridgeName}, Versions: c.versions, Routes: bridge.Routes,
-		ReservedBypass: !bridge.DisableReservedBypass,
-	}
-	if bridge.EthernetBridge != nil {
-		settings.Ethernet = &network.EthernetBridge{Name: bridge.EthernetBridge.Name, Devices: bridge.EthernetBridge.Devices}
-	}
-	link, err := c.host.AddBridge(ctx, settings, c.pool, c.cleanup)
-	if err != nil {
-		return err
-	}
-	slog.Debug("the bridge exists", "interface", link.Inner.Name, "networks", link.Networks)
-	if err := c.captureLink(link, len(c.sets)-1, onHost); err != nil {
-		return err
-	}
-	if !bridge.DHCP {
-		return nil
-	}
-	return dhcp.Start(dhcp.Config{Link: link, DNS: dns.ParseResolvConf(c.resolvConf)}, c.cleanup)
 }

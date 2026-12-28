@@ -1,6 +1,7 @@
 package network
 
 import (
+	"fmt"
 	"net/netip"
 	"slices"
 
@@ -105,31 +106,29 @@ func masquerading(networks []netip.Prefix) nft.Chain {
 	return chain
 }
 
-// table returns the rules for the end of the bridge on the host. The device is the interface that has the addresses:
-// either the end of the link itself or the Ethernet bridge that contains it. The connections are those that other
-// computers have already opened.
-func (b Bridge) table(device string, networks []netip.Prefix, incoming []nft.Connection, mark uint32) nft.Table {
+// table returns the rules for the end of the bridge on the host. The connections are those that are older than the rules.
+func (b Bridge) table(networks []netip.Prefix, existing []connections, mark uint32) nft.Table {
+	device := b.device()
 	table := nft.Table{Name: tablePrefix + b.Name}
 	if len(b.Routes) > 0 {
 		chain := nft.Chain{Name: "output", Hook: nft.Reroute, Rules: []nft.Rule{
 			// Whoever sets a mark wants to choose the route itself. For example, WireGuard keeps its own packets out of its
 			// tunnel in this way.
 			{nft.Marked(), nft.Return()},
-			// The answers to a connection from outside have to go back to where the connection has come from. Otherwise, the
-			// computer could not be reached over SSH any more.
-			{nft.IsReply(), nft.Return()},
+			// Without these messages, other computers in the network of the host could not find it.
+			{nft.NeighborDiscovery(), nft.Return()},
 		}}
 		// The kernel knows the direction only of those connections that began after the first use of connection tracking.
 		// For the others, it is the direction of the first packet that it has seen.
-		for _, set := range []nft.Set{
-			{Name: "incoming4", Connections: filterConnections(incoming, IPv4)},
-			{Name: "incoming6", Connections: filterConnections(incoming, IPv6)},
-		} {
-			if len(set.Connections) > 0 {
-				table.Sets = append(table.Sets, set)
-				chain.Rules = append(chain.Rules, nft.Rule{nft.OfConnection(set), nft.Return()})
-			}
+		for _, connections := range existing {
+			b.addConnections(&table, &chain, connections, mark)
 		}
+		// The answers to a connection from outside have to go back to where the connection has come from. Otherwise, the
+		// computer could not be reached over SSH any more. The first packet of a TCP connection is never such an answer. If
+		// it seems to be one, another computer has sent a packet with a forged sender, so that the connection of a program of
+		// the host would bypass the bridge.
+		chain.Rules = append(chain.Rules,
+			nft.Rule{nft.NotOf(nft.TCP), nft.IsReply(), nft.Return()}, nft.Rule{nft.NotOpening(), nft.IsReply(), nft.Return()})
 		if b.ReservedBypass {
 			for _, set := range []nft.Set{{Name: "reserved4", Networks: reservedIPv4}, {Name: "reserved6", Networks: reservedIPv6}} {
 				table.Sets = append(table.Sets, set)
@@ -168,6 +167,40 @@ func (b Bridge) table(device string, networks []netip.Prefix, incoming []nft.Con
 		postrouting,
 	)
 	return table
+}
+
+// addConnections adds the rules for connections that are older than the table. Those that other computers have opened do not use the
+// bridge. All others do, unless there is no route for them.
+func (b Bridge) addConnections(table *nft.Table, chain *nft.Chain, existing connections, mark uint32) {
+	outgoing := slices.DeleteFunc(slices.Clone(existing.outgoing), func(c nft.Connection) bool { return !b.LeadsTo(c.Remote.Addr()) })
+	for _, group := range []struct {
+		name        string
+		connections []nft.Connection
+		action      nft.Expr
+	}{{"outgoing", outgoing, nft.SetMark(mark)}, {"incoming", existing.incoming, nft.Return()}} {
+		for _, version := range []Version{IPv4, IPv6} {
+			set := nft.Set{
+				Name: fmt.Sprintf("%s_%v%d", group.name, existing.protocol, version), Connections: filterConnections(group.connections, version),
+			}
+			if len(set.Connections) > 0 {
+				table.Sets = append(table.Sets, set)
+				chain.Rules = append(chain.Rules, nft.Rule{nft.OfConnection(existing.protocol, set), group.action})
+			}
+		}
+	}
+}
+
+// LeadsTo says whether the programs of the host use the bridge for an address.
+func (b Bridge) LeadsTo(address netip.Addr) bool {
+	used := slices.ContainsFunc(b.Routes, func(route netip.Prefix) bool { return route.Contains(address) })
+	return used && !(b.ReservedBypass && IsReserved(netip.PrefixFrom(address, address.BitLen())))
+}
+
+// IsReserved says whether a network is private or reserved, so that it is not a part of the internet.
+func IsReserved(network netip.Prefix) bool {
+	return slices.ContainsFunc(slices.Concat(reservedIPv4, reservedIPv6), func(reserved netip.Prefix) bool {
+		return reserved.Bits() <= network.Bits() && reserved.Contains(network.Addr())
+	})
 }
 
 func filterVersion(networks []netip.Prefix, version Version) []netip.Prefix {

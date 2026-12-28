@@ -294,6 +294,9 @@ The object `network` of a profile can contain the chain, a [bridge](#bridging) a
 | slirp_backend      | The [network stack](#network-without-root-privileges) for sessions without root privileges: `embedded` (default), `slirpnetstack`, `slirp4netns`, or `external` for one of the last two.             |
 | port_forwarding    | Makes servers in the session available on the host, see [Port forwarding](#port-forwarding).                                                                                                         |
 
+With root privileges, start the session again if the interface in `outbound_interface` has been disconnected in the
+meantime.
+
 ### Kill switch
 
 The traffic of programs, and that of the hops behind another one, cannot bypass a hop. If a hop does not work any more,
@@ -647,8 +650,8 @@ supported:
 |---|---|
 | name | The name of the bridge, which is exposed in the default network namespace. By default, pallium chooses a name, such as `pallium0`. |
 | dhcp | If set to `true`, machines that are connected to the bridge learn their addresses, their gateway and their DNS servers automatically, over DHCP and IPv6 router advertisements. This should be enabled if you wish to route virtual machine traffic through pallium. |
-| routes | A string array of CIDR notations. If the array is not empty, the specified networks are added as routes via the bridge to the default network namespace. |
-| reserved_bypass | If set to `false`, `routes` also applies to private and reserved addresses, such as `192.168.0.0/16`. By default, they do not use the bridge, so your local network can still be reached. |
+| routes | A string array of CIDR notations. If the array is not empty, the specified networks are added as routes via the bridge to the default network namespace. All traffic needs two routes, `0.0.0.0/0` for IPv4 and `::/0` for IPv6. |
+| reserved_bypass | If set to `false`, `routes` also applies to private and reserved addresses, such as `192.168.0.0/16`. By default, they do not use the bridge, so your local network can still be reached. A route that only consists of such addresses is therefore an error. |
 | eth_bridge | Connects network interfaces of the host with the bridge, see [Connecting network interfaces](#connecting-network-interfaces). |
 
 To route traffic from the default network namespace through the bridge, pallium makes use of a trick. As the IP
@@ -675,11 +678,19 @@ For example, this profile routes all traffic of the computer through Tor:
 Your computer can still be reached from outside while the session is running, for example over SSH, because answers to
 such connections do not use the bridge. Note the following:
 
-* The host keeps its DNS servers. If one of them is in the local network, the queries do not use the bridge, so its owner
-  still sees which names your computer looks up.
+* The host keeps its DNS servers. If one of them is in the local network, such as your router, the queries do not use
+  the bridge, so its operator still sees which names your computer looks up. pallium shows a warning in this case.
+  Configure a server on the internet to avoid this.
+* Traffic that your computer only passes on does not use the bridge. This applies to containers, for example those of
+  Docker, and to virtual machines, unless they are [connected with the bridge](#connecting-network-interfaces).
+* Programs that choose the way of their packets themselves bypass the bridge. Examples are other VPN software, and
+  `curl` with the option `--interface`.
 * Programs lose the connections to the networks in `routes` that they have opened before the session. Otherwise, these
-  connections would bypass the chain.
+  connections would bypass the chain. This does not always work for UDP, so start programs such as those for video calls
+  after the session.
 * When the session ends, the traffic takes its usual way again. There is no kill switch for the bridge.
+* Only one session at a time should have a bridge with routes. See
+  [the limits of the bridge](architecture.md#bridge) for details.
 * When systemd-networkd starts, it removes the rules of other programs, unless its configuration file
   `/etc/systemd/networkd.conf` contains `ManageForeignRoutingPolicyRules=no`. After that, the traffic bypasses the
   bridge.

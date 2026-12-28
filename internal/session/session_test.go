@@ -50,6 +50,16 @@ func TestCheckSupport(t *testing.T) {
 		"embedded network stack": {
 			document: `{"network": {"bridge": {}, "outbound_interface": "eth0", "force_slirp": true, "slirp_backend": "embedded"}}`, root: true,
 		},
+		"routes without effect": {
+			document: `{"network": {"bridge": {"routes": ["0.0.0.0/0", "10.1.0.0/16", "10.0.0.0/7", "fd00::/8"]}}}`, root: true,
+			want: []string{
+				`network.bridge.routes[1]: 10.1.0.0/16 is private or reserved, so it does not use the bridge unless "reserved_bypass" is false`,
+				`network.bridge.routes[3]: fd00::/8 is private or reserved, so it does not use the bridge unless "reserved_bypass" is false`,
+			},
+		},
+		"routes to private networks": {
+			document: `{"network": {"bridge": {"routes": ["10.1.0.0/16"], "reserved_bypass": false}}}`, root: true,
+		},
 		"external network stack": {
 			document: `{"network": {"bridge": {}, "outbound_interface": "eth0", "force_slirp": true, "slirp_backend": "external"}}`, root: true,
 			want: []string{

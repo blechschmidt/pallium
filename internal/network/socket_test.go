@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -164,25 +165,55 @@ func TestIsConnected(t *testing.T) {
 	}
 }
 
-func TestSelectIncoming(t *testing.T) {
+func TestClassify(t *testing.T) {
 	var sockets []socket
 	for _, text := range []string{
-		"0.0.0.0:22 0.0.0.0:0", "[::]:80 [::]:0", // servers
+		"0.0.0.0:22 0.0.0.0:0", "[::]:80 [::]:0", "127.0.0.1:40001 0.0.0.0:0", "192.0.2.1:8080 0.0.0.0:0", // servers
 		"192.0.2.1:22 198.51.100.7:50000", "[2001:db8::1]:80 [2001:db8::7]:50000", "192.0.2.1:80 198.51.100.7:50001",
 		"203.0.113.1:22 198.51.100.7:50000", // the same port for another address of the computer
-		"192.0.2.1:40000 198.51.100.7:22",   // opened by the computer itself
+		"192.0.2.1:8080 198.51.100.7:50002",
+		"192.0.2.1:40000 198.51.100.7:22", "[2001:db8::1]:40000 [2001:db8::7]:443", // opened by the computer itself
+		"192.0.2.1:40001 198.51.100.7:443", "203.0.113.1:8080 198.51.100.7:443", // The servers with these ports have other addresses.
 		"127.0.0.1:22 127.0.0.1:50002", "[::1]:80 [::1]:50002", "127.0.0.1:50002 127.0.0.1:22",
 	} {
 		local, remote, _ := strings.Cut(text, " ")
 		sockets = append(sockets, socket{local: netip.MustParseAddrPort(local), remote: netip.MustParseAddrPort(remote)})
 	}
-	want := []nft.Connection{
-		{LocalPort: 22, Remote: netip.MustParseAddrPort("198.51.100.7:50000")},
-		{LocalPort: 80, Remote: netip.MustParseAddrPort("198.51.100.7:50001")},
-		{LocalPort: 80, Remote: netip.MustParseAddrPort("[2001:db8::7]:50000")},
+	connection := func(port uint16, remote string) nft.Connection {
+		return nft.Connection{LocalPort: port, Remote: netip.MustParseAddrPort(remote)}
 	}
-	if got := selectIncoming(sockets); !slices.Equal(got, want) {
-		t.Errorf("got %v, want %v", got, want)
+	want := connections{
+		protocol: nft.UDP,
+		incoming: []nft.Connection{
+			connection(22, "198.51.100.7:50000"), connection(80, "198.51.100.7:50001"), connection(80, "[2001:db8::7]:50000"), connection(8080, "198.51.100.7:50002"),
+		},
+		outgoing: []nft.Connection{
+			connection(8080, "198.51.100.7:443"), connection(40000, "198.51.100.7:22"), connection(40000, "[2001:db8::7]:443"), connection(40001, "198.51.100.7:443"),
+		},
+	}
+	if got := classify(nft.UDP, sockets); !reflect.DeepEqual(got, want) {
+		t.Errorf("got\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// TestListConnections checks that the lists contain connections of both protocols. The program has opened them itself.
+func TestListConnections(t *testing.T) {
+	existing, err := listConnections()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(existing) != 2 || existing[0].protocol != nft.TCP || existing[1].protocol != nft.UDP {
+		t.Fatalf("got %+v", existing)
+	}
+	// No packet is necessary for this connection. It fails without a route.
+	conn, err := net.Dial("udp", "192.0.2.77:9")
+	if err != nil {
+		t.Skip(err)
+	}
+	defer conn.Close()
+	want := nft.Connection{LocalPort: conn.LocalAddr().(*net.UDPAddr).AddrPort().Port(), Remote: netip.MustParseAddrPort("192.0.2.77:9")}
+	if existing, err = listConnections(); err != nil || !slices.Contains(existing[1].outgoing, want) || slices.Contains(existing[1].incoming, want) {
+		t.Errorf("got %+v (%v) without %v", existing, err, want)
 	}
 }
 

@@ -94,24 +94,42 @@ func (h *Host) AddBridge(ctx context.Context, bridge Bridge, pool *Pool, cleanup
 	if err != nil {
 		return Link{}, fmt.Errorf("cannot create the bridge: %w", err)
 	}
+	if len(bridge.Routes) > 0 {
+		// Another session can have a bridge for the same networks. The programs of the host use it as soon as this one does not
+		// have any routes. If its rules remained until its link has disappeared, the packets would bypass both for a moment.
+		bridge.Routes = nil
+		cleanup.Add(func() error {
+			return h.undo(func(*netlink.Handle) error { return bridge.table(link.Networks, nil, 0).Load() })
+		})
+	}
 	return link, nil
+}
+
+// device returns the interface that has the addresses of the bridge: either the end of the link itself or the Ethernet bridge that
+// contains it.
+func (b Bridge) device() string {
+	if b.Ethernet != nil {
+		return b.Ethernet.Name
+	}
+	return b.Name
 }
 
 // add carries out all changes, starting with the rules.
 func (b Bridge) add(handle *netlink.Handle, link Link) error {
-	device := b.Name
-	if b.Ethernet != nil {
-		device = b.Ethernet.Name
-	}
+	device := b.device()
 	table, err := unusedTable(handle)
 	if err != nil {
 		return err
 	}
-	incoming, err := incomingConnections()
+	// The first version of the rules makes the kernel track all connections. Only those that exist by then have to be known.
+	if err := b.table(link.Networks, nil, uint32(table)).Load(); err != nil {
+		return err
+	}
+	existing, err := listConnections()
 	if err != nil {
 		return err
 	}
-	if err := b.table(device, link.Networks, incoming, uint32(table)).Load(); err != nil {
+	if err := b.table(link.Networks, existing, uint32(table)).Load(); err != nil {
 		return err
 	}
 	if err := link.outerRules(Filter{}); err != nil {
@@ -143,14 +161,15 @@ func (b Bridge) add(handle *netlink.Handle, link Link) error {
 	if err := (End{link.Inner.Space, device}).configure(link.InnerAddresses()); err != nil {
 		return err
 	}
-	return b.route(handle, link, device, table)
+	return b.route(handle, link, table)
 }
 
 // route lets the programs of the host use the bridge.
-func (b Bridge) route(handle *netlink.Handle, link Link, device string, table int) error {
+func (b Bridge) route(handle *netlink.Handle, link Link, table int) error {
 	if len(b.Routes) == 0 {
 		return nil
 	}
+	device := b.device()
 	// According to the main table, the answers should arrive on another interface. In its strict mode, the reverse path
 	// filter would discard them. The larger one of this value and that for all interfaces applies. On some systems, udev
 	// restores the strict mode a moment later. The answers pass the filter anyway if it takes their mark into account.

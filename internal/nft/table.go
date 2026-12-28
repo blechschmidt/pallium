@@ -28,7 +28,7 @@ type Set struct {
 	Connections []Connection
 }
 
-// Connection identifies a TCP connection of a local program.
+// Connection identifies a connection of a local program with another computer.
 type Connection struct {
 	LocalPort uint16
 	Remote    netip.AddrPort

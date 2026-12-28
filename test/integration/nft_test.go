@@ -77,8 +77,11 @@ func TestNftRules(t *testing.T) {
 				{Name: "reroute", Hook: nft.Reroute, Rules: []nft.Rule{
 					one(nft.Marked(), nft.Return()),
 					one(nft.IsReply(), nft.Return()),
-					one(nft.OfConnection(connections), nft.Return()),
-					one(nft.OfConnection(connections6), nft.Return()),
+					one(nft.OfConnection(nft.TCP, connections), nft.Return()),
+					one(nft.OfConnection(nft.UDP, connections6), nft.Return()),
+					one(nft.NotOf(nft.TCP), nft.Return()),
+					one(nft.NotOpening(), nft.IsReply(), nft.Return()),
+					one(nft.NeighborDiscovery(), nft.Return()),
 					one(nft.ToSet(reserved), nft.Return()),
 					one(nft.ToSet(reserved6), nft.Return()),
 					one(nft.ToSet(everything), nft.SetMark(0x706c6d)),

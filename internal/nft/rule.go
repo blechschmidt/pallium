@@ -152,13 +152,14 @@ func ToSet(set Set) Expr {
 }
 
 // OfConnection matches packets that a local program sends on one of the connections in a [Set] of the same table.
-func OfConnection(set Set) Expr {
+func OfConnection(protocol Protocol, set Set) Expr {
 	version := set.version()
 	// The kernel compares consecutive registers of 4 bytes with the elements.
 	const localPort = unix.NFT_REG32_00
 	const address = localPort + 1
 	remotePort := address + version.length/4
-	return and(version.check(), TCP.check(), Expr{"tcp sport . " + version.name + " daddr . tcp dport @" + set.Name, []expr.Any{
+	text := fmt.Sprintf("%[1]s sport . %[2]s daddr . %[1]s dport @%[3]s", protocol, version.name, set.Name)
+	return and(version.check(), protocol.check(), Expr{text, []expr.Any{
 		loadPort(sourcePort, localPort), version.load(version.destination, address), loadPort(destinationPort, remotePort),
 		&expr.Lookup{SourceRegister: localPort, SetName: set.Name},
 	}})
@@ -182,6 +183,33 @@ func (p Protocol) String() string {
 // check matches packets of the protocol. This has to precede every access to a port.
 func (p Protocol) check() Expr {
 	return match("", &expr.Meta{Key: expr.MetaKeyL4PROTO, Register: register}, expr.CmpOpEq, []byte{byte(p)})
+}
+
+// NotOf matches packets of all other protocols.
+func NotOf(protocol Protocol) Expr {
+	return match(fmt.Sprintf("meta l4proto != %s", protocol), &expr.Meta{Key: expr.MetaKeyL4PROTO, Register: register}, expr.CmpOpNeq,
+		[]byte{byte(protocol)})
+}
+
+// NotOpening matches all TCP packets except for the first one of a connection.
+func NotOpening() Expr {
+	const offsetOfFlags, syn, ack = 13, 0x02, 0x10
+	return and(TCP.check(), Expr{"tcp flags != syn / syn,ack", []expr.Any{
+		&expr.Payload{DestRegister: register, Base: expr.PayloadBaseTransportHeader, Offset: offsetOfFlags, Len: 1},
+		&expr.Bitwise{SourceRegister: register, DestRegister: register, Len: 1, Mask: []byte{syn | ack}, Xor: []byte{0}},
+		&expr.Cmp{Op: expr.CmpOpNeq, Register: register, Data: []byte{syn}},
+	}})
+}
+
+// NeighborDiscovery matches the messages with which computers and routers in a network find each other over IPv6. No router
+// passes them on.
+func NeighborDiscovery() Expr {
+	const routerSolicitation, redirect = 133, 137 // The other messages have the numbers between them.
+	load := &expr.Payload{DestRegister: register, Base: expr.PayloadBaseTransportHeader, Len: 1}
+	return Expr{"icmpv6 type 133-137", []expr.Any{
+		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: register}, &expr.Cmp{Op: expr.CmpOpEq, Register: register, Data: []byte{unix.IPPROTO_ICMPV6}},
+		load, &expr.Range{Op: expr.CmpOpEq, Register: register, FromData: []byte{routerSolicitation}, ToData: []byte{redirect}},
+	}}
 }
 
 // The offsets of the ports are the same in the headers of all transport protocols.
