@@ -42,6 +42,16 @@ func (c Config) protectHost(ctx context.Context) error {
 	return c.Set.Mount(ctx, mounts)
 }
 
+// keepRoutes makes sure that the programs of the hop can find the server of the VPN again after an interruption. If they keep the
+// network interface in the meantime, all routes still lead into it.
+func (c Config) keepRoutes() error {
+	routes, err := c.Uplink.Link.KeepRoutes(c.Uplink.DNS...)
+	if err != nil {
+		return err
+	}
+	return c.Uplink.FollowServers(routes.Add)
+}
+
 // externalTunnel returns the tunnel of a client that has set up the network interface with the given name.
 func (c Config) externalTunnel(name string, reach network.Reach) (*Tunnel, error) {
 	device, err := network.End{Space: c.Set, Name: name}.Interface()

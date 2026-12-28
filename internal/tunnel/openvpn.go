@@ -191,8 +191,7 @@ func (c Config) prepareOpenVPN(ctx context.Context, hop *hops.OpenVPN) (permitsS
 	if err := c.protectHost(ctx); err != nil {
 		return false, err
 	}
-	// If openvpn keeps its network interface during an interruption, the routes remain. It then has to find the server again.
-	return permitsUpScript(adapted), c.Uplink.Link.KeepRoutes(c.Uplink.DNS...)
+	return permitsUpScript(adapted), c.keepRoutes()
 }
 
 // findVariable returns the value of an environment variable, or an empty string.

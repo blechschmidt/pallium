@@ -68,6 +68,8 @@ type Uplink struct {
 	NoUDP bool
 	// DNS contains the DNS servers of the hop.
 	DNS []netip.Addr
+	// FollowServers calls a function whenever the programs of the hop get other DNS servers, before they get to know them.
+	FollowServers func(prepare func(servers ...netip.Addr) error) error
 }
 
 // Tunnel is a running hop.

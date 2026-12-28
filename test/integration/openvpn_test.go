@@ -318,11 +318,15 @@ func (c palliumClient) testOpenVPNReconnection(t *testing.T) {
 	server := c.lab.OpenVPN
 	c.logLevel = "WARNING"
 	const remote, sameInterface = "remote 198.51.100.40 1194", "nobind\npersist-tun\npersist-key"
-	// interrupt makes openvpn connect again.
+	// interruptHop makes openvpn connect again.
+	interruptHop := func(t *testing.T, s clientSession, hop int) {
+		t.Helper()
+		kill(t, s.program(t, hop, "openvpn"), syscall.SIGUSR1)
+		s.waitForText(fmt.Sprintf(`The connection of openvpn is interrupted. openvpn tries to restore it. hop=%d reason="SIGUSR1"`, hop))
+	}
 	interrupt := func(t *testing.T, s clientSession) {
 		t.Helper()
-		kill(t, s.program(t, 0, "openvpn"), syscall.SIGUSR1)
-		s.waitForText(`The connection of openvpn is interrupted. openvpn tries to restore it. hop=0 reason="SIGUSR1"`)
+		interruptHop(t, s, 0)
 	}
 	expectConnection := func(t *testing.T, s clientSession) {
 		t.Helper()
@@ -366,6 +370,17 @@ func (c palliumClient) testOpenVPNReconnection(t *testing.T) {
 		expectConnection(t, s)
 	})
 
+	// Here, openvpn has to look up the name of its server with DNS servers for which the configuration of the hop before is responsible.
+	named := c.changedOpenVPNHop(t, server.TCP, "nobind", sameInterface, "remote 198.51.100.40 1194", "remote openvpn.test 1194").with("quiet", false)
+	t.Run("behind a proxy", func(t *testing.T) {
+		// The proxy does not support UDP, so the queries have to use TCP.
+		http := httpHop(c.lab, c.lab.HTTPProxy.IPv4).with("dns", []string{public4})
+		s := c.start(t, chainOf(http, named).String())
+		s.last(t).expectSeenAs(t, public4, server.IPv4)
+		interruptHop(t, s, 1)
+		expectConnection(t, s)
+	})
+
 	// The server can change its mind until the next connection.
 	changeOptions := func(t *testing.T, tunnel services.OpenVPNTunnel, options string) {
 		t.Helper()
@@ -397,6 +412,21 @@ func (c palliumClient) testOpenVPNReconnection(t *testing.T) {
 			c.pallium(t, "exec", s.profile, "curl", "-sS", "--max-time", "60", "http://"+services.WebIPv4Name).expect(t, 0, server.IPv4.String(), "")
 		})
 	}
+	t.Run("other DNS server of the previous hop", func(t *testing.T) {
+		s := c.start(t, chainOf(openVPNHop(server.UDP).with("quiet", false), named).String())
+		s.last(t).expectSeenAs(t, public4, server.IPv4)
+		changeOptions(t, server.UDP, "push-remove \"dhcp-option DNS\"\npush \"dhcp-option DNS "+public4+"\"\n")
+		interrupt(t, s)
+		eventually(t, func() error {
+			if got := s.exec(t, 1, "cat /etc/resolv.conf"); got != "nameserver "+public4 {
+				return fmt.Errorf("resolv.conf contains %q", got)
+			}
+			return nil
+		})
+		expectConnection(t, s) // The second hop may have lost its connection as well, because the first one has got another address.
+		interruptHop(t, s, 1)
+		expectConnection(t, s)
+	})
 	t.Run("rejected credentials", func(t *testing.T) {
 		// The option makes openvpn ask pallium for others without an end.
 		s := c.start(t, chainOf(c.changedOpenVPNHop(t, server.UserPass, "nobind", "nobind\nauth-retry interact\nconnect-retry 1").with(

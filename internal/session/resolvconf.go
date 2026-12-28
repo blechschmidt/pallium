@@ -63,6 +63,8 @@ type provider struct {
 	mu sync.Mutex
 	// users contains the namespaces of the hops that use the servers.
 	users []fileReplacer
+	// preparations contains functions of these hops that need to know the servers first.
+	preparations []func(servers ...netip.Addr) error
 	// changed is the file /etc/resolv.conf for them if the servers have changed since the start of the hop.
 	changed []byte
 }
@@ -93,6 +95,21 @@ func (p *provider) addUser(ctx context.Context, set fileReplacer) error {
 	return set.ReplaceFiles(ctx, resolvConfFile(p.changed))
 }
 
+// follow calls a function whenever there are other servers, before the users get to know them. If nobody provides the servers, they
+// do not change.
+func (p *provider) follow(prepare func(servers ...netip.Addr) error) error {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.preparations = append(p.preparations, prepare)
+	if p.changed == nil {
+		return nil
+	}
+	return prepare(dns.ParseResolvConf(p.changed)...)
+}
+
 // change makes all users use other servers.
 func (p *provider) change(servers tunnel.Servers) {
 	servers = p.usable(servers)
@@ -103,6 +120,11 @@ func (p *provider) change(servers tunnel.Servers) {
 	defer p.mu.Unlock()
 	slog.Debug("the DNS servers of a hop have changed", "hop", p.hop, "servers", servers.DNS)
 	p.changed = formatServers(servers)
+	for _, prepare := range p.preparations {
+		if err := prepare(servers.DNS...); err != nil { // Usually, the session ends.
+			slog.Debug("A hop may be unable to connect again, because it cannot reach its new DNS servers.", "error", err)
+		}
+	}
 	for _, set := range p.users {
 		if err := set.ReplaceFiles(context.Background(), resolvConfFile(p.changed)); err != nil {
 			select {

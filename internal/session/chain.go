@@ -253,6 +253,7 @@ func (c *chain) startHop(ctx context.Context, index int, hop hops.Hop, link netw
 		Index: index, Via: c.via(index), Set: c.sets[index],
 		Uplink: tunnel.Uplink{
 			Link: link, Provided: c.provided, Available: c.available, NoUDP: c.noUDP, DNS: dns.ParseResolvConf(c.resolvConf),
+			FollowServers: c.provider.follow,
 		},
 		Next: nextName, Versions: c.versions, KillSwitch: killSwitch,
 		Root: c.Root, Quiet: quiet, Programs: c.programs(), TorDirectory: string(c.TorDirectory), User: c.User,

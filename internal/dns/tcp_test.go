@@ -312,26 +312,50 @@ func TestIdleTimeout(t *testing.T) {
 	})
 }
 
-// TestExchangeMessages checks the messages in a connection. The server can still send the answer to an earlier query that
-// has taken too long.
+// scriptedConn is a connection to a server that sends the results of a function as soon as it gets a query.
+type scriptedConn struct {
+	net.Conn
+	answers  func(query []byte) [][]byte
+	sent     []byte // the last data for the server
+	received bytes.Buffer
+}
+
+func (c *scriptedConn) Write(data []byte) (int, error) {
+	c.sent = slices.Clone(data)
+	for _, message := range c.answers(c.sent[2:]) {
+		writeMessage(&c.received, message)
+	}
+	return len(data), nil
+}
+
+func (c *scriptedConn) Read(data []byte) (int, error) { return c.received.Read(data) }
+
+// TestExchangeMessages checks the messages in a connection. A server can also send something else than the answer, or the same
+// answer twice.
 func TestExchangeMessages(t *testing.T) {
-	query, other := newQuery(t, 1), newQuery(t, 2)
-	var sent, received bytes.Buffer
-	want := longAnswer(t, query, 3)
-	for _, message := range [][]byte{longAnswer(t, other, 1), query, nil, want, longAnswer(t, other, 2)} {
-		writeMessage(&received, message)
+	first := newQuery(t, 1)
+	second := bytes.Replace(first, []byte("example"), []byte("another"), 1) // Another client has chosen the same ID.
+	conn := &scriptedConn{answers: func(query []byte) [][]byte {
+		other := slices.Clone(query)
+		other[1]++
+		answer := longAnswer(t, query, 3)
+		return [][]byte{longAnswer(t, other, 1), query, nil, answer, answer}
+	}}
+	for _, query := range [][]byte{first, second} {
+		original := slices.Clone(query)
+		got, err := exchangeMessages(conn, query)
+		if want := longAnswer(t, query, 3); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("got the answer %q (%v), want %q", got, err, want)
+		}
+		if length := conn.sent[:2]; !bytes.Equal(length, []byte{0, byte(len(query))}) || !bytes.Equal(conn.sent[4:], query[2:]) {
+			t.Errorf("the server gets %q instead of %q", conn.sent, query)
+		}
+		if !bytes.Equal(query, original) {
+			t.Errorf("the query has changed to %q", query)
+		}
 	}
-	conn := struct {
-		io.Reader
-		io.Writer
-	}{&received, &sent}
-	if got, err := exchangeMessages(conn, query); err != nil || !bytes.Equal(got, want) {
-		t.Errorf("got the answer %q (%v), want %q", got, err, want)
-	}
-	if want := string([]byte{0, byte(len(query))}) + string(query); sent.String() != want {
-		t.Errorf("the server gets %q, want %q", sent.String(), want)
-	}
-	if got, err := exchangeMessages(conn, query); err != io.EOF {
+	conn.answers = func([]byte) [][]byte { return nil }
+	if got, err := exchangeMessages(conn, first); err != io.EOF {
 		t.Errorf("got the answer %q (%v) from a server that has closed the connection", got, err)
 	}
 }
@@ -380,18 +404,9 @@ func TestTCPProxyEnd(t *testing.T) {
 
 // lateConn is a connection to a server that answers at the moment when the time for the query is over.
 type lateConn struct {
-	net.Conn
-	end    context.CancelFunc
-	answer bytes.Buffer
+	scriptedConn
 	closed bool
 }
-
-func (c *lateConn) Write(data []byte) (int, error) {
-	c.end()
-	return len(data), nil
-}
-
-func (c *lateConn) Read(data []byte) (int, error) { return c.answer.Read(data) }
 
 func (c *lateConn) SetDeadline(time.Time) error { return nil }
 
@@ -403,8 +418,11 @@ func (c *lateConn) Close() error {
 // TestLateAnswer checks that the client can use an answer that has arrived just in time.
 func TestLateAnswer(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
-	query, conn, f := newQuery(t, 1), &lateConn{end: cancel}, &forwarder{idle: &idleConnections{}}
-	writeMessage(&conn.answer, longAnswer(t, query, 100))
+	query, conn, f := newQuery(t, 1), new(lateConn), &forwarder{idle: &idleConnections{}}
+	conn.answers = func(query []byte) [][]byte {
+		cancel()
+		return [][]byte{longAnswer(t, query, 100)}
+	}
 	answer, err := f.exchangeOver(ctx, conn, netip.AddrPort{}, query)
 	if err != nil || !isAnswerTo(answer, query) || len(answer) > minimumSize {
 		t.Errorf("got an answer with a length of %d (%v)", len(answer), err)

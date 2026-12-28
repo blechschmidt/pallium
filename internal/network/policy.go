@@ -156,40 +156,61 @@ func (e End) RouteFrom(incoming string, networks []netip.Prefix, restricted []Ve
 	})
 }
 
+// KeptRoutes are the routes through a link that some packets use, even if there are others. See [Link.KeepRoutes].
+type KeptRoutes struct {
+	inner   End
+	table   int
+	servers []netip.Addr // those to which they apply
+}
+
 // KeepRoutes makes some packets of the programs in the inner namespace leave through the link, even if there are other routes
 // later, such as those of a VPN: packets with [BypassMark], and packets to the given servers. It does not affect the packets
 // that the namespace forwards.
-func (l Link) KeepRoutes(servers ...netip.Addr) error {
-	return l.Inner.withLink(func(handle *netlink.Handle, link netlink.Link) error {
-		table, err := unusedTable(handle)
-		if err != nil {
+func (l Link) KeepRoutes(servers ...netip.Addr) (*KeptRoutes, error) {
+	kept := &KeptRoutes{inner: l.Inner}
+	err := l.Inner.withLink(func(handle *netlink.Handle, link netlink.Link) (err error) {
+		if kept.table, err = unusedTable(handle); err != nil {
 			return err
 		}
 		for _, version := range Versions() {
-			if err := copyRoutes(handle, version, link, table); err != nil {
+			if err := copyRoutes(handle, version, link, kept.table); err != nil {
 				return err
 			}
-			marked := netlink.NewRule()
-			marked.Mark = BypassMark
-			rules := []*netlink.Rule{marked}
-			for _, server := range servers {
-				if VersionOf(server) == version {
-					rule := netlink.NewRule()
-					rule.IifName, rule.Dst = loopback, ipNet(netip.PrefixFrom(server, server.BitLen()))
-					rules = append(rules, rule)
-				}
+			rule := netlink.NewRule()
+			rule.Mark, rule.Table = BypassMark, kept.table
+			if err := addRule(handle, version, rule); err != nil {
+				return err
 			}
-			for _, rule := range rules {
-				rule.Table = table
-				if err := addRule(handle, version, rule); err != nil {
-					return err
-				}
-			}
+		}
+		if err := kept.add(handle, servers); err != nil {
+			return err
 		}
 		// The answers have no mark. In its strict mode, the reverse path filter would discard those for which the other routes lead
 		// somewhere else.
 		return writeIfPresent("net/ipv4/conf/"+l.Inner.Name+"/rp_filter", "2")
 	})
+	return kept, err
+}
+
+// Add makes packets to further servers use the routes, too.
+func (k *KeptRoutes) Add(servers ...netip.Addr) error {
+	return k.inner.withLink(func(handle *netlink.Handle, _ netlink.Link) error { return k.add(handle, servers) })
+}
+
+func (k *KeptRoutes) add(handle *netlink.Handle, servers []netip.Addr) error {
+	for _, server := range servers {
+		version := VersionOf(server)
+		if slices.Contains(k.servers, server) || !slices.Contains(Versions(), version) {
+			continue
+		}
+		rule := netlink.NewRule()
+		rule.IifName, rule.Dst, rule.Table = loopback, ipNet(netip.PrefixFrom(server, server.BitLen())), k.table
+		if err := addRule(handle, version, rule); err != nil {
+			return err
+		}
+		k.servers = append(k.servers, server)
+	}
+	return nil
 }
 
 // YieldRoutes takes the routes to other networks from the inner end. A program can then set the default routes itself. If it

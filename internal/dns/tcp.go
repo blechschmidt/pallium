@@ -2,11 +2,13 @@ package dns
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -56,7 +58,13 @@ func (f *forwarder) exchangeOver(ctx context.Context, conn net.Conn, server neti
 }
 
 // exchangeMessages sends a query and waits for the answer. In a connection, the length precedes each message.
+//
+// The query gets another ID. Clients can use the same one several times, and a server that has answered an earlier query twice
+// must not answer this one.
 func exchangeMessages(conn io.ReadWriter, query []byte) ([]byte, error) {
+	id := [2]byte(query)
+	query = slices.Clone(query)
+	rand.Read(query[:len(id)])
 	if _, err := conn.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(query))), query...)); err != nil {
 		return nil, err
 	}
@@ -70,6 +78,7 @@ func exchangeMessages(conn io.ReadWriter, query []byte) ([]byte, error) {
 			return nil, err
 		}
 		if isAnswerTo(message, query) {
+			copy(message, id[:])
 			return message, nil
 		}
 	}

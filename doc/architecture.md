@@ -632,7 +632,8 @@ program ─────┼── next ── tun0 ═══ openvpn ── previ
   connection is interrupted, many clients keep the interface with its routes. A query for the name of the server would then
   go into a tunnel that does not work, so the client could never connect again. For this reason, the way over `previous` is
   also in a second routing table. Routing rules make the programs of the set use it for packets to their DNS servers, and
-  for packets with a mark. The connections of `openvpn` have this mark, so that it can also change to another server.
+  for packets with a mark. The connections of `openvpn` have this mark, so that it can also change to another server. If
+  pallium [asks the servers over TCP](#dns) on behalf of the client, its connections have the mark, too.
 - **DNS servers of the host:** Many VPN clients start scripts that change the DNS servers of the system. The file
   `/etc/resolv.conf` only belongs to the set, but some of these scripts use a service of the host over D-Bus, or the
   program `resolvconf`. Neither is available in the set.
@@ -790,8 +791,10 @@ not exist or does not contain any server, programs on the host use the one at `1
 same as if the file contained it.
 
 **Changes:** A VPN can get other servers when it connects again. The supervisor then replaces `resolv.conf` in all sets
-that use the servers of this hop. `openvpn` reports them after every connection. For `pppd` and scripts, the supervisor
-watches the file that they write (`inotify`). The DHCP server of a [bridge](#bridge) still announces the old ones.
+that use the servers of this hop. If the next hop is a VPN client, the new servers get their routing rules before this, so
+that the client can still [find its server](#programs-with-their-own-network-interface) after an interruption. `openvpn`
+reports the servers after every connection. For `pppd` and scripts, the supervisor watches the file that they write
+(`inotify`). The DHCP server of a [bridge](#bridge) still announces the old ones.
 
 **Name services of the host:** The C library asks services such as systemd-resolved, nscd and Avahi before it reads
 `resolv.conf`, if they are installed. They use the network of the host, so names that a program looks up would become

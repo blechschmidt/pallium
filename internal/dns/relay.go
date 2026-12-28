@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -48,6 +49,8 @@ type forwarder struct {
 	preferred atomic.Int32
 	// idle makes the forwarder ask the servers over TCP, unless it is nil. It contains connections for further queries.
 	idle *idleConnections
+	// mark is the mark of the packets to the servers, unless it is 0.
+	mark int
 }
 
 // StartRelay answers the DNS queries of the computers at a link until the cleanup. It receives them at the given addresses
@@ -61,11 +64,13 @@ func StartRelay(end network.End, addresses []netip.Addr, servers []netip.AddrPor
 }
 
 // StartTCPRelay is like [StartRelay], but it asks the servers over TCP, and from another network. This makes it possible to
-// use servers behind a proxy that does not support UDP.
+// use servers behind a proxy that does not support UDP. If this network keeps the routes through a link for some packets, see
+// [network.Link.KeepRoutes], these include the queries. Otherwise, a VPN could not look up its server again after an
+// interruption.
 func StartTCPRelay(
 	end network.End, addresses []netip.Addr, space network.Space, servers []netip.AddrPort, cleanup *sysutil.Cleanup,
 ) error {
-	f := &forwarder{space: space, servers: servers, idle: &idleConnections{}}
+	f := &forwarder{space: space, servers: servers, idle: &idleConnections{}, mark: network.BypassMark}
 	cleanup.Add(f.idle.close)
 	return startRelay(end, Endpoints(addresses...), f, cleanup)
 }
@@ -258,6 +263,13 @@ func (f *forwarder) connect(ctx context.Context) (*net.TCPConn, error) {
 
 func (f *forwarder) dial(ctx context.Context, protocol string, server netip.AddrPort) (conn net.Conn, err error) {
 	dialer := net.Dialer{Timeout: connectTimeout}
+	if f.mark != 0 {
+		dialer.Control = func(_, _ string, socket syscall.RawConn) error {
+			var optionErr error
+			err := socket.Control(func(fd uintptr) { optionErr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_MARK, f.mark) })
+			return errors.Join(err, os.NewSyscallError("setsockopt", optionErr))
+		}
+	}
 	err = f.space.Do(func() error {
 		// This creates the socket on the current thread, because the address does not contain a name.
 		conn, err = dialer.DialContext(ctx, protocol, server.String())

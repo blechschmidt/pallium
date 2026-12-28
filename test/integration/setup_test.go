@@ -604,16 +604,27 @@ func TestKeepRoutes(t *testing.T) {
 	internet := uplink(t, inSet(first), "eth0", 100, "203.0.113.", "2001:db8:203::")
 	link := linkSets(t, first, second, "10.112.108.0/28", "fd70:616c:6c69::/64")
 
-	const server4, server6 = "192.0.2.1", "2001:db8:192::1"
-	if err := link.KeepRoutes(netip.MustParseAddr(server4), netip.MustParseAddr(server6)); err != nil {
+	const server4, server6, later4, later6 = "192.0.2.1", "2001:db8:192::1", "192.0.2.2", "2001:db8:192::2"
+	routes, err := link.KeepRoutes(netip.MustParseAddr(server4), netip.MustParseAddr(server6))
+	if err != nil {
 		t.Fatal(err)
 	}
 	vpn := uplink(t, middle, "vpn", 100, "198.51.100.", "2001:db8:198::")
 	middle.shell(t, `ip -4 route add 0.0.0.0/1 via 198.51.100.1; ip -4 route add 128.0.0.0/1 via 198.51.100.1
 		ip -6 route add 2000::/3 via 2001:db8:198::1`)
+	for range 2 { // The second time, there is nothing left to do.
+		if err := routes.Add(netip.MustParseAddr(later4), netip.MustParseAddr(later6), netip.MustParseAddr(server4)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rules := middle.shell(t, "ip rule; ip -6 rule"); strings.Count(rules, later4) != 1 || strings.Count(rules, server4) != 1 {
+		t.Errorf("there are the rules %q", rules)
+	}
 	// Both ways lead to servers with the same addresses. The address that they see tells which one a packet has taken.
 	for _, h := range []host{internet, vpn} {
-		h.shell(t, "ip address add "+server4+" dev lo; ip address add "+server6+" dev lo")
+		for _, address := range []string{server4, server6, later4, later6} {
+			h.shell(t, "ip address add "+address+" dev lo")
+		}
 	}
 	linkSets(t, second, third, "10.112.108.16/28", "fd70:616c:6c69:1::/64")
 
@@ -627,8 +638,10 @@ func TestKeepRoutes(t *testing.T) {
 	}{
 		{"marked", middle, public4, public6, link4, link6, []option{withMark(network.BypassMark)}},
 		{"server", middle, server4, server6, link4, link6, nil},
+		{"later_server", middle, later4, later6, link4, link6, nil},
 		{"others", middle, public4, public6, vpn4, vpn6, nil},
 		{"forwarded_to_server", last, server4, server6, vpn4, vpn6, nil},
+		{"forwarded_to_later_server", last, later4, later6, vpn4, vpn6, nil},
 		{"forwarded", last, public4, public6, vpn4, vpn6, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {

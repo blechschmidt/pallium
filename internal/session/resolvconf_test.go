@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -57,6 +58,17 @@ func TestProvider(t *testing.T) {
 		}
 	}
 	early.expect(t) // The servers have not changed yet.
+	var prepared [][]netip.Addr
+	prepare := func(servers ...netip.Addr) error {
+		if len(early.versions) > len(prepared) {
+			t.Error("the programs already know the new servers")
+		}
+		prepared = append(prepared, servers)
+		return errors.New("broken") // This must not affect the others.
+	}
+	if err := p.follow(prepare); err != nil || prepared != nil {
+		t.Errorf("got the servers %v (%v) although they have not changed", prepared, err)
+	}
 
 	p.change(serversOf("127.0.0.53", "192.0.2.1", "10.112.108.1", "2001:db8::1", "fd70::1", "::1"))
 	const first = "nameserver 192.0.2.1\nnameserver 2001:db8::1\n"
@@ -74,6 +86,16 @@ func TestProvider(t *testing.T) {
 		t.Errorf("got the error %v, want %v", err, late.err)
 	}
 	late.expect(t, second)
+	if err := p.follow(prepare); err == nil {
+		t.Error("the error is missing")
+	}
+	want := [][]netip.Addr{serversOf("192.0.2.1", "2001:db8::1").DNS, serversOf("192.0.2.2").DNS, serversOf("192.0.2.2").DNS}
+	if !reflect.DeepEqual(prepared, want) {
+		t.Errorf("got the servers %v, want %v", prepared, want)
+	}
+	if err := (*provider)(nil).follow(prepare); err != nil || len(prepared) != len(want) {
+		t.Errorf("got the servers %v (%v) from nobody", prepared, err)
+	}
 	if want := serversOf("192.0.2.2", "::1").DNS; !slices.Equal(servers.DNS, want) {
 		t.Errorf("the argument has changed to %v", servers.DNS)
 	}

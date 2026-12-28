@@ -49,8 +49,7 @@ func (c Config) startScript(ctx context.Context, hop *hops.Script, cleanup *sysu
 	if err := c.protectHost(ctx); err != nil {
 		return nil, err
 	}
-	// The programs that remain may have to find the server of a VPN again, although all routes lead to it.
-	if err := c.Uplink.Link.KeepRoutes(c.Uplink.DNS...); err != nil {
+	if err := c.keepRoutes(); err != nil {
 		return nil, err
 	}
 	output, file, err := sysutil.NewOutput(c.output())
