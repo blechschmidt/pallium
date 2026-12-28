@@ -342,7 +342,8 @@ install_gvisor() {
   if [ "$(cat "$installed" 2> /dev/null)" = "$CHECKSUM" ]; then
     return
   fi
-  if [ ! -e "$installed" ] && has runsc; then
+  # If the last installation has been interrupted, pallium still prefers the incomplete one.
+  if [ ! -e "$LIBRARY/runsc" ] && has runsc; then
     echo "Pallium uses $(command -v runsc). This script would install the version of gVisor with which pallium has been tested."
     return
   fi

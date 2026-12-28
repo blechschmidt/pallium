@@ -546,6 +546,17 @@ func testDependencies(t *testing.T) {
 		if got := readFile(t, c.path("local/lib/pallium/runsc")); got != "release 2" {
 			t.Errorf("got the program %q", got)
 		}
+
+		// If this is interrupted, pallium still uses its own version, which is incomplete.
+		c.publish(map[string]map[string]string{"gvisor": {"runsc": "release 3", "gvisor-bin/sentry": "sentry"}})
+		c.addProgram("mv", `"${0%/programs/*}/tools/${0##*/}" "$@"; kill -TERM "$PPID"`)
+		if got := c.install("", "--noconfirm", "--dependencies-only"); got.status != 1 {
+			t.Errorf("got %+v", got)
+		}
+		c.expectFiles("-rwxr-xr-x /usr/local/lib/pallium/runsc")
+		c.removeProgram("mv")
+		c.succeed("--noconfirm", "--dependencies-only")
+		c.expectFiles(slices.DeleteFunc(slices.Clone(gVisorFiles), func(file string) bool { return strings.HasSuffix(file, "/old") })...)
 	})
 	t.Run("wrong checksum", func(t *testing.T) {
 		c := newComputer(t, debian, "apt-get")
