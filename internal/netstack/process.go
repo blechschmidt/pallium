@@ -105,6 +105,7 @@ func start(ctx context.Context, device *os.File, config Config, options Options,
 	cmd := reexec.Command(role)
 	cmd.ExtraFiles = []*os.File{file}
 	cmd.Dir, cmd.Stderr = "/", os.Stderr
+	cmd.Env = []string{} // Otherwise, it would contain that of root.
 	if options.Root {
 		var capabilities []uintptr
 		if config.Mark != 0 {

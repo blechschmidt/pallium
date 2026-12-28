@@ -86,6 +86,7 @@ func (c Config) startTor(ctx context.Context, hop *hops.Tor, pool *network.Pool,
 		if user, err = accountOf(hop.User); err != nil {
 			return nil, err
 		}
+		user.env = environmentOf(hop.User, sysutil.Variable(user.env, "HOME"))
 	case c.Root:
 		user = nobody()
 	}

@@ -107,7 +107,7 @@ func TestNobody(t *testing.T) {
 	t.Setenv("LD_LIBRARY_PATH", "")
 	t.Setenv("TZ", "UTC")
 	os.Unsetenv("LD_LIBRARY_PATH")
-	want := []string{"HOME=/nonexistent", "PATH=/some/path", "TZ=UTC", "USER=nobody", "LOGNAME=nobody"}
+	want := []string{"HOME=/nonexistent", "USER=nobody", "LOGNAME=nobody", "PATH=/some/path", "TZ=UTC"}
 	got := nobody()
 	if !slices.Equal(got.env, want) {
 		t.Errorf("got the environment %q, want %q", got.env, want)
@@ -146,6 +146,12 @@ func TestAccount(t *testing.T) {
 	}
 	if a, err := accountOf("no such user"); err == nil {
 		t.Errorf("got %+v for a user who does not exist", a)
+	}
+	t.Setenv("LD_LIBRARY_PATH", "/opt/lib")
+	t.Setenv("TZ", "UTC")
+	want := []string{"HOME=/home/john", "USER=john", "LOGNAME=john", "PATH=" + os.Getenv("PATH"), "LD_LIBRARY_PATH=/opt/lib", "TZ=UTC"}
+	if got := environmentOf("john", "/home/john"); !slices.Equal(got, want) {
+		t.Errorf("got the environment %q for another user, want %q", got, want)
 	}
 }
 

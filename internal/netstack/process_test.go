@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"syscall"
@@ -111,11 +112,20 @@ func TestProcess(t *testing.T) {
 		}
 	})
 	t.Run("cancelled", func(t *testing.T) {
-		t.Setenv(hangVariable, "1")
 		ctx, cancel := context.WithCancelCause(t.Context())
 		reason := errors.New("the reason")
 		time.AfterFunc(100*time.Millisecond, func() { cancel(reason) })
-		if _, _, _, err := startProcess(t, ctx, config); !errors.Is(err, reason) {
+		_, device := newDevices(t)
+		cleanup := &sysutil.Cleanup{}
+		defer cleanup.Run()
+		_, err := Start(ctx, device, config, Options{Launch: func(cmd *exec.Cmd) (*sysutil.Process, error) {
+			if cmd.Env == nil || len(cmd.Env) > 0 { // The variables of the user can contain secrets.
+				t.Errorf("The process gets the environment %q (default: %v).", cmd.Env, cmd.Env == nil)
+			}
+			cmd.Env = append(cmd.Env, hangVariable+"=1")
+			return sysutil.Start(cmd)
+		}}, cleanup)
+		if !errors.Is(err, reason) {
 			t.Errorf("got the error %v, want %v", err, reason)
 		}
 	})

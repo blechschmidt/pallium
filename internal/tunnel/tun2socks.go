@@ -56,7 +56,7 @@ func tun2socksCommand(path, device string, server proxy.Server, user *security.U
 	if user == nil {
 		return cmd, nil
 	}
-	cmd.Env = homelessEnvironment()
+	cmd.Env = environmentOf("nobody", "/nonexistent")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(user.UID), Gid: uint32(user.GID)}}
 	if !mayExecute(path, netns.User{UID: user.UID, GID: user.GID}) { // for example because it is in a private directory
 		program, err := os.OpenFile(path, unix.O_PATH, 0)

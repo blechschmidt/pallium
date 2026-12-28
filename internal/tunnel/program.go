@@ -106,14 +106,14 @@ func nobody() account {
 	user := security.LeastPrivilegedUser()
 	return account{
 		user: &netns.User{UID: user.UID, GID: user.GID},
-		env:  append(homelessEnvironment(), "USER=nobody", "LOGNAME=nobody"),
+		env:  environmentOf("nobody", "/nonexistent"),
 	}
 }
 
-// homelessEnvironment returns the environment for a user without a home directory and without privileges. It lacks most
-// variables of root, because they can contain secrets.
-func homelessEnvironment() []string {
-	result := []string{"HOME=/nonexistent"}
+// environmentOf returns the environment for programs that run as another user than root. It lacks most variables of root, because they
+// can contain secrets.
+func environmentOf(user, home string) []string {
+	result := []string{"HOME=" + home, "USER=" + user, "LOGNAME=" + user}
 	for _, name := range []string{"PATH", "LD_LIBRARY_PATH", "TZ"} {
 		if value, ok := os.LookupEnv(name); ok {
 			result = append(result, name+"="+value)
@@ -122,7 +122,8 @@ func homelessEnvironment() []string {
 	return result
 }
 
-// accountOf returns another user of the system. This requires root privileges.
+// accountOf returns another user of the system. This requires root privileges. As after su, the environment is still that of root, apart
+// from the variables that describe the user, because it can give access to the agent for SSH keys, for example.
 func accountOf(name string) (account, error) {
 	entry, err := user.Lookup(name)
 	if err != nil {

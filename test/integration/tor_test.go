@@ -313,6 +313,11 @@ func (c palliumClient) testTorPath(t *testing.T, hop object) {
 		private := filepath.Join(directory, "own-tor")
 		expect(t, hop.with("tor_path", private), "cannot start "+private+": permission denied. The user nobody needs access to this program")
 		expect(t, hop.with("tor_path", private).with("user", "root"), "tor has ended: exit status 4\nown --ignore-missing-torrc, directory 700")
+		// Other users do not get the secrets of root.
+		t.Setenv("SECRET", "secret")
+		writeFile(t, path, "#!/bin/sh\necho \"$SECRET, $HOME, $USER\"; exit 4\n")
+		expect(t, hop.with("tor_path", path), "tor has ended: exit status 4\n, /nonexistent, nobody")
+		expect(t, hop.with("tor_path", path).with("user", "tester"), "tor has ended: exit status 4\n, /home/tester, tester")
 	}
 }
 
