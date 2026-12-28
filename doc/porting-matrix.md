@@ -85,6 +85,10 @@ include tests that only consist of other tests:
   the test. The fourth run used commit `cb47e01`. There, `TestProfileBridge/routes` failed in the shard `routing`,
   because the test still routed a reserved range that `ed444de` had made an error. The table contains the repetition of
   this shard with commit `b699007`, which only changes that test. After `b699007`, only this section has changed.
+- **GitHub:** The first push with the new workflows was commit `5884b8a`, also on 2026-12-28. GitHub's runners repeated
+  all shards with hardware virtualization, and each test had the same result as in the fourth run. GitHub still marks
+  [this run](https://github.com/blechschmidt/pallium/actions/runs/52357694283) as failed, because it had no free
+  computer with macOS for the job `other-systems`, which has nothing to do with these tests.
 - **Installation:** The group `installation` is not a part of these runs, because it depends on the servers of others.
   All of its eight shards passed, with commit `aa01a86` and again with `9fa0fe3`.
 - **Network:** No virtual machine could reach another computer, because QEMU blocks all of its connections.
@@ -130,13 +134,13 @@ include tests that only consist of other tests:
 | INS-20 | `dist/build.sh --novirt` builds for all architectures without a virtual machine | `dist/build.sh:8` | `dist/build.sh` | `dist` | ci | pass |
 | INS-21 | `dist/build.sh --install` is the entry point of the build container | `dist/build.sh:6` | `dist/build.sh` | – | – | dropped |
 | INS-22 | Pushing a tag such as `v1.2.3` builds, attests and drafts a release | `.github/workflows/deploy.yml:4` | `.github/workflows/deploy.yml` | – | ci | skipped |
-| INS-23 | CI runs the tests on every push ([F51](#findings)) | `.github/workflows/run-tests.yml:2` | `.github/workflows/run-tests.yml` | – | ci | skipped |
+| INS-23 | CI runs the tests on every push ([F51](#findings)) | `.github/workflows/run-tests.yml:2` | `.github/workflows/run-tests.yml` | – | ci | pass |
 | INS-24 | Apart from the programs in the documentation, nothing has to be installed, not even tools such as `ip`, `nft`, `iptables`, `unshare`, `mount`, `dnsmasq` or `tcpdump` | `README.md:75` | `pallium/dhcp.py`, `pallium/debugging.py`, `pallium/slirp.py` | `cmd/pallium` | `TestExternalPrograms`, `TestDependencies`, `integration.TestWithoutPrograms` | pass |
 
 INS-02 and INS-22 are not tested, because only GitHub can create an attestation or a draft of a release, and only for a
-tag of this repository. INS-23 is not tested either, because GitHub starts the workflow only after a push. However,
-`actionlint` accepts it, and the commands of its jobs ran in a virtual machine with the system of GitHub's runners, which
-is Ubuntu 26.04. INS-21 is not necessary, because there is no build container any more.
+tag of this repository. However, INS-22 builds the files with the same `build.yml` as INS-23, which passed. The
+[complete runs](#complete-runs-of-the-integration-tests) include the first one of INS-23. INS-21 is not necessary,
+because there is no build container any more.
 
 The jobs `build` and `reproducibility` in [`build.yml`](../.github/workflows/build.yml) check INS-19 and INS-20. The
 same commands also ran on the computer of the port: the files for all seven architectures are identical if somebody else
