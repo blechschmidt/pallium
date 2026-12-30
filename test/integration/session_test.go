@@ -45,8 +45,6 @@ const (
 	linkName      = "link"
 	firstAddress  = "10.77.0.1"
 	secondAddress = "10.77.0.2"
-	// hostLinkName is the interface that connects the host with the first set, if the session has root privileges.
-	hostLinkName = "pmhost0"
 	// greeting is what a TCP server on port 7 of the second set answers.
 	greeting = "hello from the supervisor"
 )
@@ -422,11 +420,16 @@ func connectSets(first, second *netns.Namespace) error {
 }
 
 // connectHost creates a pair of virtual interfaces between the host and a set. Nothing removes it explicitly, because it
-// has to disappear together with the namespace.
+// has to disappear together with the namespace. The kernel does this in the background, so the interface of the previous
+// session can still exist. The name therefore contains the ID of the supervisor, which is another one for each session.
 func connectHost(set *netns.Namespace) error {
 	attributes := netlink.NewLinkAttrs()
-	attributes.Name = hostLinkName
-	return netlink.LinkAdd(&netlink.Veth{LinkAttrs: attributes, PeerName: "uplink", PeerNamespace: netlink.NsPid(set.PID())})
+	attributes.Name = fmt.Sprint("pmhost", os.Getpid())
+	err := netlink.LinkAdd(&netlink.Veth{LinkAttrs: attributes, PeerName: "uplink", PeerNamespace: netlink.NsPid(set.PID())})
+	if err != nil {
+		return fmt.Errorf("cannot connect the host with the first set: %w", err)
+	}
+	return nil
 }
 
 // serveGreeting starts a server that runs in the supervisor, but can only be reached in the network of a set.

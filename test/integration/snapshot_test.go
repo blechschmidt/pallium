@@ -257,8 +257,9 @@ func TestSnapshot(t *testing.T) {
 	defer namespace.Close()
 	privilegedCommand(t, "mount", "-t", "tmpfs", "pallium-test", mountPoint)
 	defer privilegedCommand(t, "umount", mountPoint)
-	privilegedCommand(t, "ip", "link", "add", hostLinkName, "type", "dummy")
-	defer privilegedCommand(t, "ip", "link", "delete", hostLinkName)
+	const link = "pmtest0"
+	privilegedCommand(t, "ip", "link", "add", link, "type", "dummy")
+	defer privilegedCommand(t, "ip", "link", "delete", link)
 
 	target, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", namespace.Fd()))
 	if err != nil {
@@ -271,7 +272,7 @@ func TestSnapshot(t *testing.T) {
 		}
 		for _, want := range []string{
 			fmt.Sprintf("%s %d sleep 1000\n", processes, child.Process.Pid), namespaces + " " + target,
-			mountPoint + " rw", interfaces + " " + hostLinkName, files + " " + mountPoint,
+			mountPoint + " rw", interfaces + " " + link, files + " " + mountPoint,
 		} {
 			if !strings.Contains(err.Error()+"\n", want) {
 				return fmt.Errorf("the snapshot does not contain %q: %w", want, err)
