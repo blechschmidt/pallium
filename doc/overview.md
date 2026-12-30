@@ -37,7 +37,7 @@ network:
     - type: socks
       address: 192.0.2.1:1080
       username: jane.doe
-      password: "#1234" # Without the quotes, this would be a comment.
+      password: '#1234' # Without the quotes, this would be a comment.
 run:
   command: firefox
 ```
