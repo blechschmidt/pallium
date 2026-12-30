@@ -100,8 +100,9 @@ _pallium_profiles()
     if [[ $EUID == 0 || " ${FUNCNAME[*]} " =~ \ (_sudo|_comp_cmd_sudo)\  ]]; then
         directory=/etc/pallium/profiles
     fi
-    for path in "$directory"/*.{yml,yaml,json}; do
-        [[ -e $path ]] || continue
+    # There is only one pattern, because the option failglob makes a pattern that no file matches an error.
+    for path in "$directory"/*; do
+        [[ $path =~ \.(yml|yaml|json)$ && -e $path ]] || continue
         name=${path##*/}
         name=${name%.*}
         [[ ${offered[$name]} ]] || _pallium_words "$name" # There can be several files for a profile.

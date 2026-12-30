@@ -56,6 +56,9 @@ This is the same profile in JSON format:
 }
 ```
 
+YAML also permits the syntax of JSON. To convert a profile, it is therefore enough to rename `my_profile.json` to
+`my_profile.yml`. Afterwards, you can add comments and remove quotes and brackets step by step.
+
 If there are several files for a profile, only one of them has an effect: `my_profile.yml` takes precedence over
 `my_profile.yaml`, and both take precedence over `my_profile.json`. When a session starts, pallium tells you which files
 it ignores. The sessions belong to the name of the profile. If you convert the file to another format while a session is

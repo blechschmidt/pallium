@@ -139,6 +139,12 @@ func TestCompletion(t *testing.T) {
 		expect(test.want, test.words...)
 	}
 
+	// With the option failglob, a pattern that no file matches is an error. There may be no profiles in YAML format.
+	const onlyJSON = "rm home/.config/pallium/profiles/*.y*ml; shopt -s failglob;"
+	if got := complete(t, onlyJSON, "pallium", "run", "t"); !slices.Equal(got, []string{"tor", `two\ words`}) {
+		t.Errorf("without profiles in YAML format: got %q", got)
+	}
+
 	// The completion for other programs comes from the package bash-completion.
 	const offset = `_command_offset() { COMPREPLY=("$1"); };`
 	if got := complete(t, offset, "pallium", "exec", "-r", "tor", "ls", ""); !slices.Equal(got, []string{"4"}) {
