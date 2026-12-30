@@ -140,9 +140,10 @@ If the system does not allow the namespaces, the error message names the kernel 
    from a Go program.
 
 The parser for YAML is the library `go.yaml.in/yaml/v4`. pallium uses only the nodes that it finds, because its
-conversion into Go types accepts more than JSON can express. `yamlConverter` replaces aliases and the key `<<`, and it
-rejects what would be ambiguous. No error contains a value of the profile, because that could be a password. This is why
-some messages of the library are replaced.
+conversion into Go types accepts more than JSON can express. `yamlConverter` replaces aliases and the key `<<`. It
+rejects what would be ambiguous, and properties without a value: `password: #1234` would mean that there is no password,
+and `bridge:` that there is no bridge. No error contains a value of the profile, because that could be a password. This
+is why some messages of the library are replaced.
 
 ## Building a session
 

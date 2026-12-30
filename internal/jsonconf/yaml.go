@@ -17,6 +17,7 @@ import (
 // Therefore, YAML has some restrictions here:
 //
 //   - The names of properties are strings, and an object cannot have two properties with the same name.
+//   - Every property and every element has a value. Nothing at all is not null, but an error, because it is easy to write by mistake.
 //   - Numbers have the format of JSON. The meaning of others, such as 017 and 1_000, depends on the version of YAML.
 //   - There are no other types than in JSON. A date is a string.
 //
@@ -45,7 +46,7 @@ func parseYAML(document []byte) (node, error) {
 		return node{}, err
 	}
 	var root, second yaml.Node
-	if err := loader.Load(&root); err == io.EOF {
+	if err := loader.Load(&root); err == io.EOF || err == nil && isMissing(root.Content[0]) {
 		return node{}, errors.New("the document is empty")
 	} else if err != nil {
 		return node{}, yamlSyntaxError(document, err)
@@ -58,12 +59,26 @@ func parseYAML(document []byte) (node, error) {
 	return yamlConverter{}.convert(root.Content[0])
 }
 
+const (
+	invalidTag    = `the value cannot have this tag; a string that starts with "!" needs quotes`
+	bracketHint   = "a string that contains one of ,[]{} may need quotes"
+	backslashHint = "in double quotes, a backslash has to be doubled"
+)
+
 // yamlHints helps with mistakes that are easy to make, such as a password with special characters and without quotes. The keys are
 // messages of the parser.
 var yamlHints = map[string]string{
+	"did not find expected ',' or ']'":                      bracketHint,
+	"did not find expected ',' or '}'":                      bracketHint,
 	"did not find expected alphabetic or numeric character": `a string that starts with "*" or "&" needs quotes`,
-	"found character that cannot start any token":           "a string that starts with it needs quotes, and tabs cannot indent a line",
-	"mapping values are not allowed in this context":        `a string that contains ": " needs quotes`,
+	"did not find expected comment or line break":           `a string that starts with "|" or ">" needs quotes`,
+	"did not find expected hexadecimal number":              backslashHint,
+	"did not find expected key": `a string that starts with "[", "{" or a quote needs quotes around it, and all properties of an object ` +
+		"need the same indentation",
+	"did not find expected node content":             `a string that starts with ",", "]" or "}" needs quotes`,
+	"found character that cannot start any token":    "a string that starts with it needs quotes, and tabs cannot indent a line",
+	"found unknown escape character":                 backslashHint,
+	"mapping values are not allowed in this context": `a string that contains ": " needs quotes`,
 }
 
 // yamlSyntaxError adds the line and the column to an error of the YAML parser.
@@ -73,10 +88,14 @@ func yamlSyntaxError(document []byte, err error) error {
 		return fmt.Errorf("invalid YAML: %w", err)
 	}
 	message, at, start := failure.Message, failure.Mark, failure.ContextMark
-	if strings.HasPrefix(message, "unknown anchor") { // The rest is a part of the document, which could be a password.
-		message = `there is no anchor with this name; a string that starts with "*" needs quotes`
-	} else if hint, ok := yamlHints[message]; ok {
+	switch hint, ok := yamlHints[message]; {
+	case ok:
 		message += "; " + hint
+	// The following messages can contain a part of the document, which could be a password.
+	case strings.HasPrefix(message, "unknown anchor"):
+		message = `there is no anchor with this name; a string that starts with "*" needs quotes`
+	case strings.HasSuffix(failure.ContextMsg, " a tag"), message == "found undefined tag handle":
+		return yamlError(start.Line, start.Column, invalidTag)
 	}
 	if at.Line == 0 { // The parser has not got any text from these bytes.
 		at.Line, at.Column = position(document, at.Index)
@@ -117,10 +136,23 @@ func (c yamlConverter) convert(n *yaml.Node) (value node, err error) {
 	return value, err
 }
 
-// tagError is the error for a value whose explicit type does not exist in JSON or does not fit the value.
-func tagError(n *yaml.Node) error {
-	return errorAt(n, `the value cannot have this tag; a string that starts with "!" needs quotes`)
+// isMissing reports whether there is nothing in the place of a value, not even quotes or null. This includes a block scalar without
+// any text, because a string such as >1 is the beginning of one if it does not have quotes.
+func isMissing(n *yaml.Node) bool {
+	const explicit = yaml.SingleQuotedStyle | yaml.DoubleQuotedStyle | yaml.TaggedStyle
+	return n.Kind == yaml.ScalarNode && n.Value == "" && n.Style&explicit == 0
 }
+
+// child converts a value in an array or an object.
+func (c yamlConverter) child(n *yaml.Node) (node, error) {
+	if isMissing(n) {
+		return node{}, errorAt(n, "the value is missing; a string that starts with one of #&!|> needs quotes, and an object without properties is {}")
+	}
+	return c.convert(n)
+}
+
+// tagError is the error for a value whose explicit type does not exist in JSON or does not fit the value.
+func tagError(n *yaml.Node) error { return errorAt(n, invalidTag) }
 
 func (c yamlConverter) array(n *yaml.Node) (node, error) {
 	if n.ShortTag() != "!!seq" {
@@ -128,7 +160,7 @@ func (c yamlConverter) array(n *yaml.Node) (node, error) {
 	}
 	array := node{kind: jsontext.KindBeginArray}
 	for _, element := range n.Content {
-		child, err := c.convert(element)
+		child, err := c.child(element)
 		if err != nil {
 			return node{}, err
 		}
@@ -154,7 +186,7 @@ func (c yamlConverter) object(n *yaml.Node) (node, error) {
 		if err != nil {
 			return node{}, err
 		}
-		value, err := c.convert(pair[1])
+		value, err := c.child(pair[1])
 		if err != nil {
 			return node{}, err
 		}

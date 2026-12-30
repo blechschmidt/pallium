@@ -69,8 +69,12 @@ In YAML files, pay attention to the following rules:
 * A string needs quotes if it looks like a number, `true`, `false` or `null`, for example the password `"123456"`. Other
   words, such as `yes` and `no`, are always strings.
 * A string also needs quotes if it contains a space after a colon or in front of `#`, or if it starts with a special
-  character such as `#`, `*`, `&`, `!`, `%`, `@`, `[` or `{`. Between single quotes, every character stands for itself.
-  Only the single quote has to be doubled, as in `'it''s'`.
+  character such as `#`, `*`, `&`, `!`, `%`, `@`, `[` or `{`, for example the address `"[2001:db8::1]:1080"`. Inside
+  `[ ]` and `{ }`, the same applies to a string that contains a comma, a bracket or a brace.
+* For passwords, single quotes are the best choice, because every character between them stands for itself. Only the
+  single quote has to be doubled, as in `'it''s'`. Between double quotes, a backslash has the same meaning as in JSON.
+* Every property needs a value. If there is nothing or only a comment, this is an error, because it is usually a
+  mistake. An object without properties is `{}`, and an array without elements is `[]`.
 * Numbers have the format of JSON. The meaning of others, such as `010`, `0x1F` and `1_000`, depends on the version of
   YAML, so they are an error.
 * A part of a profile that has an anchor such as `&proxy` can be used again with the alias `*proxy`. The key `<<` adds

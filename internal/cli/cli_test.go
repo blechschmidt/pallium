@@ -344,7 +344,7 @@ func TestDebug(t *testing.T) {
 		}
 		console("\n  \nprofiles\n").expect(t, 0, `PROFILE | SESSIONS | MISTAKES
 invalid |          | invalid profile `+profiles+`/invalid.json: invalid JSON in line 1, column 2: unexpected EOF
-secret  | 1        | invalid profile `+profiles+`/secret.yaml: invalid YAML in line 2, column 1: did not find expected node content
+secret  | 1        | invalid profile `+profiles+`/secret.yaml: invalid YAML in line 2, column 1: did not find expected node content; a string that starts with ",", "]" or "}" needs quotes
 `, "")
 		console("session secret 1\nexit\nunknown").expect(t, 0, `The supervisor has the process ID 11.
 HOP | INIT PROCESS | NETWORK NAMESPACE | CHANGES TO /ETC

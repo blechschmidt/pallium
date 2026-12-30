@@ -335,6 +335,8 @@ func TestMistakes(t *testing.T) {
 		"chain:\n- type: socks\n  address: 192.0.2.1\n  username: jane\n  password: *secret\n": "invalid YAML in line 5, column 13: there is no " +
 			`anchor with this name; a string that starts with "*" needs quotes`,
 		"chain:\n- type: socks\n  address: 192.0.2.1\n  username: jane\n  password: 1234\n": "chain[0].password: must be a string, not a number",
+		"chain:\n- type: socks\n  address: 192.0.2.1\n  username: jane\n  password: #secret\n": "invalid YAML in line 5, column 12: the value is " +
+			"missing; a string that starts with one of #&!|> needs quotes, and an object without properties is {}",
 		"network:\n\tchain: []\n": "invalid YAML in line 2, column 1: found character that cannot start any token; a string that starts with it " +
 			"needs quotes, and tabs cannot indent a line",
 		"run: {quiet: yes}\n":            "run.quiet: must be true or false, not a string",

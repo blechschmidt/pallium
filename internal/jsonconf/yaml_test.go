@@ -21,7 +21,7 @@ func TestDecodeYAML(t *testing.T) {
 		"BOM":        {"\ufeffa: 1\n", `{"a": 1}`},
 		"scalar":     {"text", `"text"`},
 		"null":       {"[~, null, Null, NULL, !!null '']", `[null, null, null, null, null]`},
-		"no value":   {"a:\nb:\n  -\n  -\n", `{"a": null, "b": [null, null]}`},
+		"no text":    {"a: ''\nb: \"\"\nc: !!str\nd: !!null\n", `{"a": "", "b": "", "c": "", "d": null}`},
 		"booleans":   {"[true, True, TRUE, false, False, FALSE, !!bool 'true']", `[true, true, true, false, false, false, true]`},
 		"numbers": {
 			"[0, -5, 0.50, 1e3, 1.5E-3, 12345678901234567890123, 1e999, !!int '5', !!float 5, -0]",
@@ -40,6 +40,7 @@ func TestDecodeYAML(t *testing.T) {
 			"a: |\n  one\n    two\n\nb: >-\n  one\n  two\nc: one\n  two\n",
 			`{"a": "one\n  two\n", "b": "one two", "c": "one two"}`,
 		},
+		"CRLF":       {"a: b # c\r\nd: |\r\n  e\r\n\r\n  f\r\n", `{"a": "b", "d": "e\n\nf\n"}`},
 		"names":      {"'1': a\n\"a b\": b\n? c\n: d\n!!str 2: e\n'<<': f\n", `{"1": "a", "a b": "b", "c": "d", "2": "e", "<<": "f"}`},
 		"aliases":    {"a: &x {b: [1, &y c]}\nd: *x\n*y : *y\n", `{"a": {"b": [1, "c"]}, "d": {"b": [1, "c"]}, "c": "c"}`},
 		"new anchor": {"[&x 1, *x, &x 2, *x]", `[1, 1, 2, 2]`},
@@ -74,7 +75,7 @@ func TestDecodeYAML(t *testing.T) {
 }
 
 func TestDecodeEmptyYAML(t *testing.T) {
-	for _, document := range []string{"", "\n", "# comment\n\n"} {
+	for _, document := range []string{"", "\n", "# comment\n\n", "---\n", "%YAML 1.2\n--- # comment\n...\n"} {
 		if _, err := DecodeYAML([]byte(document), keep); err == nil || err.Error() != "the document is empty" {
 			t.Errorf("%q: got the error %v", document, err)
 		}
@@ -87,23 +88,45 @@ func TestDecodeYAMLErrors(t *testing.T) {
 		tag     = `the value cannot have this tag; a string that starts with "!" needs quotes`
 		name    = "the name of a property must be a string; a number, true, false or null needs quotes"
 		merge   = `the key "<<" needs an object or an array of objects`
+		key     = `did not find expected key; a string that starts with "[", "{" or a quote needs quotes around it, and all properties of ` +
+			"an object need the same indentation (while parsing a block mapping that starts in line 1, column 1)"
+		content = `did not find expected node content; a string that starts with ",", "]" or "}" needs quotes`
+		missing = "the value is missing; a string that starts with one of #&!|> needs quotes, and an object without properties is {}"
 	)
 	for name, test := range map[string]struct{ document, want string }{
 		"second document":    {"a: 1\n---\nb: 2\n", " in line 2, column 1: there must be only one document"},
 		"empty document":     {"a: 1\n---\n", " in line 2, column 1: there must be only one document"},
-		"invalid second one": {"a: 1\n...\n]\n", " in line 3, column 1: did not find expected node content"},
+		"invalid second one": {"a: 1\n...\n]\n", " in line 3, column 1: " + content},
+		"closing bracket":    {"a: ]secret\n", " in line 1, column 4: " + content},
 		"no end": {
-			"ää: [1\nb: 2\n", " in line 2, column 2: did not find expected ',' or ']' (while parsing a flow sequence that starts in line 1, column 5)",
+			"ää: [1\nb: 2\n", " in line 2, column 2: did not find expected ',' or ']'; a string that contains one of ,[]{} may need quotes " +
+				"(while parsing a flow sequence that starts in line 1, column 5)",
+		},
+		"bracket in braces": {
+			"{a: b[c}", " in line 1, column 6: did not find expected ',' or '}'; a string that contains one of ,[]{} may need quotes " +
+				"(while parsing a flow mapping that starts in line 1, column 1)",
 		},
 		"indentation": {
 			"a: 1\n  b: 2\n", " in line 2, column 4: mapping values are not allowed in this context; a string that contains \": \" needs quotes",
 		},
+		"less indentation": {"a:\n    b: 1\n  c: 2\n", " in line 3, column 3: " + key},
+		"IPv6 address":     {"a: [2001:db8::1]:1080\n", " in line 1, column 17: " + key},
+		"quote in quotes":  {"a: 'it's'\n", " in line 1, column 8: " + key},
 		"tab": {
 			"a:\n\tb: 1\n", " in line 2, column 1: found character that cannot start any token; a string that starts with it needs quotes, " +
 				"and tabs cannot indent a line",
 		},
 		"escape sequence": {
-			`a: "\s"`, " in line 1, column 5: found unknown escape character (while scanning a quoted scalar that starts in line 1, column 4)",
+			`a: "\s"`, " in line 1, column 5: found unknown escape character; in double quotes, a backslash has to be doubled (while scanning a " +
+				"quoted scalar that starts in line 1, column 4)",
+		},
+		"hexadecimal escape sequence": {
+			`a: "b\user"`, " in line 1, column 8: did not find expected hexadecimal number; in double quotes, a backslash has to be doubled " +
+				"(while scanning a quoted scalar that starts in line 1, column 4)",
+		},
+		"block scalar": {
+			"a: >secret\n", ` in line 1, column 5: did not find expected comment or line break; a string that starts with "|" or ">" needs ` +
+				"quotes (while scanning a block scalar that starts in line 1, column 4)",
 		},
 		"control character": {"ä: b\nc: \x01", " in line 2, column 4: control characters are not allowed (value: 1)"},
 		"invalid UTF-8":     {"ä: b\nc: ä\xff", " in line 2, column 5: invalid leading UTF-8 octet (value: 255)"},
@@ -113,6 +136,14 @@ func TestDecodeYAMLErrors(t *testing.T) {
 			"a: * secret\n", ` in line 1, column 5: did not find expected alphabetic or numeric character; a string that starts with "*" or "&" ` +
 				"needs quotes (while scanning an alias that starts in line 1, column 4)",
 		},
+		"no value":           {"a:\n  b:\n  # c: 1\nd: 2\n", " in line 2, column 5: " + missing},
+		"comment":            {"a: #secret\n", " in line 1, column 3: " + missing},
+		"only anchor":        {"a: &secret\n", " in line 1, column 4: " + missing},
+		"only tag":           {"a: !\n", " in line 1, column 4: " + missing},
+		"only block scalar":  {"a: >1\nb: |-\n\n", " in line 1, column 4: " + missing},
+		"no element":         {"- a\n-\n", " in line 2, column 2: " + missing},
+		"no value in braces": {"{a: b,secret}", " in line 1, column 13: " + missing},
+		"merge with nothing": {"<<:\n", " in line 1, column 4: " + missing},
 		"value in itself":    {"a: &x\n  b: [*x]\n", " in line 2, column 7: a value cannot contain itself"},
 		"merge with itself":  {"&x\n<<: *x\n", " in line 2, column 5: a value cannot contain itself"},
 		"duplicate":          {"a: 1\nb: {c: 1, d: 2, 'c': 3}\n", ` in line 2, column 17: the property "c" appears more than once`},
@@ -131,6 +162,9 @@ func TestDecodeYAMLErrors(t *testing.T) {
 		"boolean with tag":   {"a: !!bool yes\n", " in line 1, column 4: " + tag},
 		"null with tag":      {"a: !!null false\n", " in line 1, column 4: " + tag},
 		"unknown tag":        {"a: !secret\n", " in line 1, column 4: " + tag},
+		"unknown handle":     {"a: !sec!ret\n", " in line 1, column 4: " + tag},
+		"character in tag":   {"a: !sec^ret\n", " in line 1, column 4: " + tag},
+		"tag in brackets":    {"[!s[ecret]", " in line 1, column 2: " + tag},
 		"set":                {"a: !!set {b}\n", " in line 1, column 4: " + tag},
 		"binary data":        {"a: !!binary aGk=\n", " in line 1, column 4: " + tag},
 		"object with tag":    {"a: !!seq {b: 1}\n", " in line 1, column 4: " + tag},

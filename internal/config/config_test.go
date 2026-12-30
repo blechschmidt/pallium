@@ -651,8 +651,10 @@ func TestParseProfile(t *testing.T) {
 			"comma":     {document: " \r\n\t{\"run\": {},}", wantErr: "invalid JSON in line 2, column 12: invalid character ',' at start of value"},
 			"array":     {document: `[]`, wantErr: "must be an object, not an array"},
 			"null":      {document: `null`, wantErr: "must be an object, not null"},
-			"YAML": {document: "run:\n  command: [a\n", wantErr: "invalid YAML in line 3, column 1: did not find expected ',' or ']' " +
-				"(while parsing a flow sequence that starts in line 2, column 12)"},
+			"YAML": {document: "run:\n  command: [a\n", wantErr: "invalid YAML in line 3, column 1: did not find expected ',' or ']'; a string " +
+				"that contains one of ,[]{} may need quotes (while parsing a flow sequence that starts in line 2, column 12)"},
+			"no value": {document: "network:\n  bridge:\n", wantErr: "invalid YAML in line 2, column 10: the value is missing; a string that " +
+				"starts with one of #&!|> needs quotes, and an object without properties is {}"},
 			"password": {document: "chain:\n- {type: ssh, destination: a, password: *secret}", wantErr: "invalid YAML in line 2, column 41: " +
 				`there is no anchor with this name; a string that starts with "*" needs quotes`},
 		})
