@@ -275,9 +275,10 @@ func testProgram(t *testing.T, n *Namespace) {
 		{name: "signal", program: Program{Args: []string{"sh", "-c", "kill -KILL $$"}}, status: syscall.WaitStatus(syscall.SIGKILL)},
 		{name: "no input", program: Program{Args: []string{"cat"}}},
 		{
+			// There is no pipe behind ls, because the shell would have both ends of it open for a moment.
 			name:    "extra files",
-			program: Program{Args: []string{"sh", "-c", "cat <&4; ls /proc/$$/fd | tr '\\n' ' '"}, ExtraFiles: []*os.File{read, read}},
-			want:    "extra0 1 2 3 4 ",
+			program: Program{Args: []string{"sh", "-c", "cat <&4; ls /proc/$$/fd; exit"}, ExtraFiles: []*os.File{read, read}},
+			want:    "extra0\n1\n2\n3\n4\n",
 		},
 		{
 			name:    "session",
