@@ -120,7 +120,7 @@ include tests that only consist of other tests:
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
 | INS-01 | Download the release binary, make it executable and run it | `README.md:38` | `dist/build.sh`, `dist/bootstrap.py` | `cmd/pallium`, `dist` | `integration.TestRelease/root/session`, `integration.TestRelease/tester/session` | pass |
-| INS-02 | Verify the downloaded binary with `gh attestation verify` | `README.md:47` | `.github/workflows/deploy.yml` | – | manual | skipped |
+| INS-02 | Verify the downloaded binary with `gh attestation verify` | `README.md:47` | `.github/workflows/deploy.yml` | – | manual | pass |
 | INS-03 | Install from a clone with `sudo ./install.sh`, which requires root, detects the package manager and asks before each step | `README.md:55`, `install.sh:121` | `install.sh` | – | `integration.TestInstallScript/confirmation`, `integration.TestInstallScript/failures/not_root` | pass |
 | INS-04 | The installer supports apk, yum, dnf, apt, apt-get, pacman and zypper | `install.sh:129` | `install.sh` | – | `integration.TestInstallScript/package_managers` | pass |
 | INS-05 | The installer adds the external programs for the most common uses ([F52](#findings), [F54](#findings)) | `README.md:62`, `install.sh:320` | `install.sh` | – | `integration.TestInstallScript/dependencies` | pass |
@@ -140,14 +140,16 @@ include tests that only consist of other tests:
 | INS-19 | `dist/build.sh --multiarch` builds for amd64, arm32v7, arm64v8, i386, ppc64le, riscv64 and s390x | `dist/build.sh:7`, `dist/build.sh:132` | `dist/build.sh`, `dist/Vagrantfile` | `dist` | ci | pass |
 | INS-20 | `dist/build.sh --novirt` builds for all architectures without a virtual machine | `dist/build.sh:8` | `dist/build.sh` | `dist` | ci | pass |
 | INS-21 | `dist/build.sh --install` is the entry point of the build container | `dist/build.sh:6` | `dist/build.sh` | – | – | dropped |
-| INS-22 | Pushing a tag such as `v1.2.3` builds, attests and drafts a release | `.github/workflows/deploy.yml:4` | `.github/workflows/deploy.yml` | – | ci | skipped |
+| INS-22 | Pushing a tag such as `v1.2.3` builds, attests and drafts a release | `.github/workflows/deploy.yml:4` | `.github/workflows/deploy.yml` | – | ci | pass |
 | INS-23 | CI runs the tests on every push ([F51](#findings)) | `.github/workflows/run-tests.yml:2` | `.github/workflows/run-tests.yml` | – | ci | pass |
 | INS-24 | Apart from the programs in the documentation, nothing has to be installed, not even tools such as `ip`, `nft`, `iptables`, `unshare`, `mount`, `dnsmasq` or `tcpdump` | `README.md:75` | `pallium/dhcp.py`, `pallium/debugging.py`, `pallium/slirp.py` | `cmd/pallium` | `TestExternalPrograms`, `TestDependencies`, `integration.TestWithoutPrograms` | pass |
 
-INS-02 and INS-22 are not tested, because only GitHub can create an attestation or a draft of a release, and only for a
-tag of this repository. However, INS-22 builds the files with the same `build.yml` as INS-23, which passed. The
-[complete runs](#complete-runs-of-the-integration-tests) include the first one of INS-23. INS-21 is not necessary,
-because there is no build container any more.
+INS-02 and INS-22 need a tag of this repository, because only GitHub can create an attestation or a draft of a release.
+The first tag with the Go version was `v1.0.0-rc.1`. In
+[its run](https://github.com/blechschmidt/pallium/actions/runs/52809079255), all jobs passed and created the draft. The
+command in the README accepted the attestation of each file, and the files were identical to those that the computer of
+the port had built from the same commit. The [complete runs](#complete-runs-of-the-integration-tests) include the first
+one of INS-23. INS-21 is not necessary, because there is no build container any more.
 
 The jobs `build` and `reproducibility` in [`build.yml`](../.github/workflows/build.yml) check INS-19 and INS-20. The
 same commands also ran on the computer of the port: the files for all seven architectures are identical if somebody else
