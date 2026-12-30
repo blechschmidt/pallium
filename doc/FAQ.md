@@ -28,12 +28,16 @@ Specifically, this includes namespaces, such as user, mount, network and PID nam
 it does not require or support container images. Instead, the host file system is used, or a restricted version thereof.
 The gVisor application layer kernel is simply executed in that environment.
 
+## Why does ping report "Packet filtered" without root privileges?
+Without root privileges, pallium itself sends the echo requests of `ping` to the network. The kernel of the host permits
+this only to certain groups. This command permits it to everybody until the next reboot:
+```shell
+sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
+```
+Everything else works without this setting. The details are described in
+[the overview](overview.md#network-without-root-privileges).
+
 ## What are your future ideas for pallium?
-- Pallium should support port forwarding, allowing Internet-facing applications to be sandboxed.
-Implementing this should not be a huge problem (privileged ports will be a small challenge),
-but it simply has not been done yet. Ideally, this feature would use
-[slirpnetstack](https://github.com/cloudflare/slirpnetstack) because it is implemented in a memory-safe language and
-supports IPv6 (in contrast to [slirp4netns](https://github.com/rootless-containers/slirp4netns)).
 - Check whether it would be feasible to support the installation of packages onto an overlayfs inside an unprivileged
 user namespace. [This question](https://unix.stackexchange.com/a/614546) deals with a similar problem. It could work
 in conjunction with a `bindfs` that maps the overflown root ID (65534) to 0 inside the namespace.
@@ -49,8 +53,30 @@ feature yourself and submit it as a pull request.
 Pallium is named after [the Roman cloak](https://en.wikipedia.org/wiki/Pallium_(Roman_cloak)). Like a cloak, pallium is
 supposed to provide a reasonable level of protection.
 
-## Why is it programmed in Python?
-The project started out as a simple script which was straightforward to write in Python. Python has the advantage that
-it is present on many systems while it does not require an additional compiler. Using the pallium API is therefore very
-uncomplicated. The disadvantage is that if pallium requires privileged helpers in the future (e.g. port forwarding),
-this may require hacky workarounds (such as standalone binaries provided through PyInstaller).
+## What is different from the former version in Python?
+Up to v0.1.0-alpha5, pallium was written in Python. Your profiles and virtual users remain usable. The following has
+changed:
+
+- Mistakes in a profile, such as unknown properties and values of the wrong type, were often ignored. pallium now
+  reports them and does not start a session.
+- Profiles can also be in [YAML format](/doc/overview.md#file-formats). A file with the extension `.yml` or `.yaml`
+  takes precedence over the one with the extension `.json`.
+- `pallium run` and `pallium exec` return the exit status of the program. Before, the exit status was usually 0.
+- Fewer other programs are necessary. pallium no longer needs tun2socks, slirpnetstack, slirp4netns, dnsmasq, `nft`,
+  `iptables` and `ip`.
+- A sandbox is stricter in some cases. In particular, programs that need mount namespaces, such as Flatpak, do not work
+  if the profile [excludes files in available directories](/doc/overview.md#excluded-files-in-available-directories).
+- The Python package does not exist any more. The [Go package](/README.md#go-package) takes its place.
+- `pallium debug --pyshell` opens [a console with fixed commands](/README.md#debug) instead of a Python shell.
+
+End all sessions before the update, because the new version cannot stop those of the former one. `install.sh` removes a
+former version that `pip` has installed. It leaves the programs that the former `install.sh` has downloaded into
+`/usr/local/bin`: `tun2socks`, `slirpnetstack`, `runsc` and `containerd-shim-runsc-v1`. You can delete them if nothing else
+needs them. If you run `install.sh` again afterwards, it installs the version of gVisor with which pallium has been
+tested.
+
+## Why is it programmed in Go?
+The project started out as a simple script which was straightforward to write in Python. As pallium has grown, the
+advantages of Go have become more important: The result is a single static executable, which runs on every distribution
+without an interpreter or libraries. gVisor is written in Go as well, so pallium itself contains its network stack
+instead of depending on additional programs. Go programs can use pallium [as a package](/pkg/pallium).

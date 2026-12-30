@@ -1,0 +1,398 @@
+[
+  {
+    "name": "cli-root",
+    "group": "cli-sandbox",
+    "description": "Virtual machine, commands and options of pallium, its sessions and its Go package, as root",
+    "tests": "^(TestEnvironment|TestSetuid|TestInternalCommands|TestInformation|TestOptions|TestProfiles|TestMistakes|TestRuntimeDirectory|TestRun|TestShell|TestExec|TestCompletion|TestAPI|TestSessions|TestStop|TestCopy|TestMove|TestFilesOfOtherUser)$",
+    "user": "root"
+  },
+  {
+    "name": "cli-user",
+    "group": "cli-sandbox",
+    "description": "The same without root privileges",
+    "tests": "^(TestEnvironment|TestInternalCommands|TestInformation|TestOptions|TestProfiles|TestMistakes|TestRuntimeDirectory|TestRun|TestShell|TestExec|TestCompletion|TestAPI|TestSessions|TestStop|TestCopy|TestMove)$",
+    "user": "tester"
+  },
+  {
+    "name": "installer",
+    "group": "cli-sandbox",
+    "description": "install.sh on imaginary computers with various package managers",
+    "tests": "^TestInstallScript$",
+    "user": "root"
+  },
+  {
+    "name": "sandbox-root",
+    "group": "cli-sandbox",
+    "description": "Virtual users, rules for the file system, other users, namespaces, terminals, and what remains of a session, as root",
+    "tests": "^(TestDefaultIsolation|TestVirtualUser|TestPaths|TestExcludedFiles|TestUserNamespaceFilter|TestKeyrings|TestRealUser|TestNamespaces|TestNetworkAccess|TestMounts|TestRootMount|TestResolvConfOverlay|TestCreateCancelled|TestPrivileged|TestPrograms|TestJoin|TestTerminal|TestSignals|TestSnapshot|TestCleanup|TestSupervisorCleanup)$",
+    "user": "root"
+  },
+  {
+    "name": "sandbox-user",
+    "group": "cli-sandbox",
+    "description": "The same without root privileges, and ways out of the sandbox",
+    "tests": "^(TestDefaultIsolation|TestVirtualUser|TestPaths|TestExcludedFiles|TestUserNamespaceFilter|TestKeyrings|TestRealUser|TestNamespaces|TestNetworkAccess|TestMounts|TestRootMount|TestResolvConfOverlay|TestCreateCancelled|TestUnprivileged|TestPrograms|TestJoin|TestTerminal|TestSignals|TestExecutable|TestRestrictions|TestSnapshot|TestCleanup|TestSupervisorCleanup)$",
+    "user": "tester"
+  },
+  {
+    "name": "gvisor-root",
+    "group": "cli-sandbox",
+    "description": "Programs on gVisor: files, terminals, identity, isolation, sockets and failures, as root",
+    "tests": "^(TestGVisor|TestGVisorSandbox|TestGVisorUser|TestGVisorFailure|TestGuestNamespace)$",
+    "user": "root"
+  },
+  {
+    "name": "gvisor-user",
+    "group": "cli-sandbox",
+    "description": "The same without root privileges",
+    "tests": "^(TestGVisor|TestGVisorSandbox|TestGVisorFailure|TestGuestNamespace)$",
+    "user": "tester"
+  },
+  {
+    "name": "proxies",
+    "group": "proxies-tor",
+    "description": "Hops with a SOCKS or HTTP proxy, DNS servers of hops, and what happens if a hop fails, for root and other users",
+    "tests": "^(TestLabProxies|TestSOCKS|TestHTTPProxy|TestDNS|TestKillSwitch)$",
+    "user": "root"
+  },
+  {
+    "name": "ssh",
+    "group": "proxies-tor",
+    "description": "Hops with an SSH server, and their questions in the terminal, for root and other users",
+    "tests": "^TestSSH$",
+    "user": "root"
+  },
+  {
+    "name": "tor",
+    "group": "proxies-tor",
+    "description": "Hops with the Tor network, for root and other users",
+    "tests": "^(TestLabTor|TestTor)$",
+    "user": "root"
+  },
+  {
+    "name": "leaks",
+    "group": "proxies-tor",
+    "description": "Packets and DNS queries of every kind outside of a chain, and the examples with Tor: demo, command line and Go program",
+    "tests": "^(TestLeaks|TestTorExamples)$",
+    "user": "root"
+  },
+  {
+    "name": "openvpn-root",
+    "group": "vpns",
+    "description": "Hops with OpenVPN, as root",
+    "tests": "^TestOpenVPN$/^root$",
+    "user": "root"
+  },
+  {
+    "name": "openvpn-user",
+    "group": "vpns",
+    "description": "Hops with OpenVPN, without root privileges",
+    "tests": "^TestOpenVPN$/^tester$",
+    "user": "root"
+  },
+  {
+    "name": "wireguard",
+    "group": "vpns",
+    "description": "Hops with WireGuard, for root and other users",
+    "tests": "^TestWireGuard$",
+    "user": "root"
+  },
+  {
+    "name": "script-root",
+    "group": "vpns",
+    "description": "Hops with a script, among them the one for openconnect, as root",
+    "tests": "^TestScriptHop$/^root$",
+    "user": "root"
+  },
+  {
+    "name": "script-user",
+    "group": "vpns",
+    "description": "Hops with a script, without root privileges",
+    "tests": "^TestScriptHop$/^tester$",
+    "user": "root"
+  },
+  {
+    "name": "ppp",
+    "group": "vpns",
+    "description": "Hops with a PPPoE connection, which require root privileges, and all VPN servers of the lab",
+    "tests": "^(TestPPP|TestLabVPNs)$",
+    "user": "root"
+  },
+  {
+    "name": "bridge",
+    "group": "bridge-routing",
+    "description": "Bridge, policy routing and DHCP. Some tests route all traffic of the virtual machine or interrupt its network",
+    "tests": "^(TestBridge|TestInterruptedNetwork)$",
+    "user": "root",
+    "reboot_timer": true
+  },
+  {
+    "name": "routing",
+    "group": "bridge-routing",
+    "description": "All traffic of the virtual machine or of a lab client through a session, virtual machines at the bridge, and pallium without any other program",
+    "tests": "^(TestSystemRouting|TestVPNBridge|TestVMBehindTor|TestProfileBridge|TestWithoutPrograms)$",
+    "user": "root",
+    "reboot_timer": true
+  },
+  {
+    "name": "network-root",
+    "group": "bridge-routing",
+    "description": "Firewall rules, links between namespaces, packet captures, DHCP, port forwarding, and what a session changes on the host, as root",
+    "tests": "^(TestNftRules|TestCapture|TestConnect|TestKeepRoutes|TestHasDefaultRoute|TestDHCP|TestNetworkSetup|TestHostConfigurations|TestPortForwarding)$",
+    "user": "root"
+  },
+  {
+    "name": "network-user",
+    "group": "bridge-routing",
+    "description": "Firewall rules, links between namespaces, packet captures and port forwarding, without root privileges",
+    "tests": "^(TestNftRules|TestCapture|TestConnect|TestKeepRoutes|TestHasDefaultRoute|TestPortForwarding)$",
+    "user": "tester"
+  },
+  {
+    "name": "profiles-network",
+    "group": "bridge-routing",
+    "description": "Networks of profiles: no chain, dummy hops, DNS, routes, packet captures and examples, for root and other users",
+    "tests": "^(TestNoChain|TestChain|TestEtc|TestRoutes|TestDebugCapture|TestExamples|TestSessionEnd|TestSilentClients)$",
+    "user": "root"
+  },
+  {
+    "name": "slirp",
+    "group": "bridge-routing",
+    "description": "Network stacks in user space, and services that only the host can use, for root and other users",
+    "tests": "^(TestSlirp|TestHostLoopback)$",
+    "user": "root"
+  },
+  {
+    "name": "gvisor-network",
+    "group": "bridge-routing",
+    "description": "Tunnels, DNS and port forwarding for programs on gVisor, for root and other users",
+    "tests": "^TestGVisorNetwork$",
+    "user": "root"
+  },
+  {
+    "name": "lab",
+    "group": "bridge-routing",
+    "description": "Service lab: network, packet captures, logs, the program lab, and all services at the same time",
+    "tests": "^(TestLabNetwork|TestLabCapture|TestLabFailure|TestLabCommand|TestCompleteLab)$",
+    "user": "root"
+  },
+  {
+    "name": "gui-root",
+    "group": "gui-audio",
+    "description": "Programs with windows: nested X server, browser, direct access and errors, called with sudo",
+    "tests": "^TestGUI$",
+    "user": "root"
+  },
+  {
+    "name": "gui-user",
+    "group": "gui-audio",
+    "description": "The same without root privileges",
+    "tests": "^TestGUI$",
+    "user": "tester"
+  },
+  {
+    "name": "audio-root",
+    "group": "gui-audio",
+    "description": "Programs with sound, and the wrapper for Firefox, called with sudo",
+    "tests": "^(TestAnalysis|TestAudio|TestFirefoxWrapper)$",
+    "user": "root"
+  },
+  {
+    "name": "audio-user",
+    "group": "gui-audio",
+    "description": "The same without root privileges",
+    "tests": "^(TestAnalysis|TestAudio|TestFirefoxWrapper)$",
+    "user": "tester"
+  },
+  {
+    "name": "hardened-browser",
+    "group": "gui-audio",
+    "description": "Example: Chromium on gVisor, with a permanent and a temporary virtual user",
+    "tests": "^TestHardenedBrowser$",
+    "user": "root",
+    "timeout_seconds": 1200
+  },
+  {
+    "name": "browsers",
+    "group": "gui-audio",
+    "description": "Examples: Firefox behind a chain and next to another Firefox, Chromium with a connection to the provider of its own",
+    "tests": "^(TestNetworkChaining|TestSeparateBrowser|TestPPPBrowser)$",
+    "user": "root",
+    "timeout_seconds": 1200
+  },
+  {
+    "name": "desktop",
+    "group": "gui-audio",
+    "description": "Examples: Zoom and Transmission",
+    "tests": "^(TestZoom|TestBitTorrent)$",
+    "user": "root"
+  },
+  {
+    "name": "release-arch",
+    "group": "distributions",
+    "description": "The executable of a release on an unmodified system: the current Arch Linux",
+    "tests": "^TestRelease$",
+    "user": "root",
+    "system": "arch"
+  },
+  {
+    "name": "release-centos-8",
+    "group": "distributions",
+    "description": "The executable of a release on an unmodified system: CentOS Stream 8, whose kernel and systemd are old",
+    "tests": "^TestRelease$",
+    "user": "root",
+    "system": "centos-8"
+  },
+  {
+    "name": "release-debian-11",
+    "group": "distributions",
+    "description": "The executable of a release on an unmodified system: Debian 11",
+    "tests": "^TestRelease$",
+    "user": "root",
+    "system": "debian-11"
+  },
+  {
+    "name": "release-fedora",
+    "group": "distributions",
+    "description": "The executable of a release on an unmodified system: Fedora 45, with SELinux",
+    "tests": "^TestRelease$",
+    "user": "root",
+    "system": "fedora-45"
+  },
+  {
+    "name": "release-opensuse",
+    "group": "distributions",
+    "description": "The executable of a release on an unmodified system: openSUSE Leap 15.6",
+    "tests": "^TestRelease$",
+    "user": "root",
+    "system": "opensuse-15.6"
+  },
+  {
+    "name": "release-ubuntu-2204",
+    "group": "distributions",
+    "description": "The executable of a release on an unmodified system: Ubuntu 22.04",
+    "tests": "^TestRelease$",
+    "user": "root",
+    "system": "ubuntu-22.04"
+  },
+  {
+    "name": "release-ubuntu-2404",
+    "group": "distributions",
+    "description": "The executable of a release on an unmodified system: Ubuntu 24.04, where AppArmor restricts namespaces",
+    "tests": "^TestRelease$",
+    "user": "root",
+    "system": "ubuntu-24.04"
+  },
+  {
+    "name": "release-ubuntu-2604",
+    "group": "distributions",
+    "description": "The executable of a release on an unmodified system: Ubuntu 26.04, where AppArmor restricts namespaces",
+    "tests": "^TestRelease$",
+    "user": "root",
+    "system": "ubuntu-26.04"
+  },
+  {
+    "name": "installation-arch",
+    "group": "installation",
+    "description": "install.sh on Arch Linux, with packages and other files from the internet",
+    "tests": "^TestInstallation$",
+    "user": "root",
+    "system": "arch",
+    "internet": true,
+    "optional": true,
+    "cpus": 4,
+    "memory": 3072,
+    "timeout_seconds": 1800
+  },
+  {
+    "name": "installation-centos-9",
+    "group": "installation",
+    "description": "install.sh on CentOS Stream 9, with packages and other files from the internet",
+    "tests": "^TestInstallation$",
+    "user": "root",
+    "system": "centos-9",
+    "internet": true,
+    "optional": true,
+    "cpus": 4,
+    "memory": 3072,
+    "timeout_seconds": 1800
+  },
+  {
+    "name": "installation-debian-13",
+    "group": "installation",
+    "description": "install.sh on Debian 13, with packages and other files from the internet",
+    "tests": "^TestInstallation$",
+    "user": "root",
+    "system": "debian-13",
+    "internet": true,
+    "optional": true,
+    "cpus": 4,
+    "memory": 3072,
+    "timeout_seconds": 1800
+  },
+  {
+    "name": "installation-fedora",
+    "group": "installation",
+    "description": "install.sh on Fedora 45, with packages and other files from the internet",
+    "tests": "^TestInstallation$",
+    "user": "root",
+    "system": "fedora-45",
+    "internet": true,
+    "optional": true,
+    "cpus": 4,
+    "memory": 3072,
+    "timeout_seconds": 1800
+  },
+  {
+    "name": "installation-opensuse",
+    "group": "installation",
+    "description": "install.sh on openSUSE Leap 15.6, with packages and other files from the internet",
+    "tests": "^TestInstallation$",
+    "user": "root",
+    "system": "opensuse-15.6",
+    "internet": true,
+    "optional": true,
+    "cpus": 4,
+    "memory": 3072,
+    "timeout_seconds": 1800
+  },
+  {
+    "name": "installation-ubuntu-2204",
+    "group": "installation",
+    "description": "install.sh on Ubuntu 22.04, with packages and other files from the internet",
+    "tests": "^TestInstallation$",
+    "user": "root",
+    "system": "ubuntu-22.04",
+    "internet": true,
+    "optional": true,
+    "cpus": 4,
+    "memory": 3072,
+    "timeout_seconds": 1800
+  },
+  {
+    "name": "installation-ubuntu-2404",
+    "group": "installation",
+    "description": "install.sh on Ubuntu 24.04, with packages and other files from the internet",
+    "tests": "^TestInstallation$",
+    "user": "root",
+    "system": "ubuntu-24.04",
+    "internet": true,
+    "optional": true,
+    "cpus": 4,
+    "memory": 3072,
+    "timeout_seconds": 1800
+  },
+  {
+    "name": "installation-ubuntu-2604",
+    "group": "installation",
+    "description": "install.sh on Ubuntu 26.04, with packages and other files from the internet",
+    "tests": "^TestInstallation$",
+    "user": "root",
+    "system": "ubuntu-26.04",
+    "internet": true,
+    "optional": true,
+    "cpus": 4,
+    "memory": 3072,
+    "timeout_seconds": 1800
+  }
+]

@@ -1,0 +1,145 @@
+# Builds the files of a release and checks them. The other workflows call this one.
+name: Build
+
+on:
+  workflow_call:
+    outputs:
+      artifact-id:
+        description: The ID of the artifact with the files
+        value: ${{ jobs.build.outputs.artifact-id }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    outputs:
+      # A later job could replace the artifact by another one with the same name, but not with the same ID.
+      artifact-id: ${{ steps.files.outputs.artifact-id }}
+      distributions: ${{ steps.distributions.outputs.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # The version of pallium depends on the tags of former commits.
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false # Nothing that another run has stored may become a part of a release.
+
+      - name: Build the files for all architectures
+        run: go run ./dist/cmd/build
+
+      - name: Start each file
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends qemu-user-binfmt
+          for file in dist/bin/pallium-*-linux; do
+            echo "::group::$file"
+            "$file" debug
+            echo "::endgroup::"
+          done
+
+      - name: Show the checksums
+        run: cat dist/bin/SHA256SUMS
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: files
+        with:
+          name: release
+          path: dist/bin
+          if-no-files-found: error
+
+      - name: List the distributions for the tests
+        id: distributions
+        run: echo "shards=$(go run ./test/vm/cmd/vmtest list -json distributions)" >> "$GITHUB_OUTPUT"
+
+  reproducibility:
+    name: Reproducibility
+    needs: build
+    runs-on: ubuntu-24.04 # Another system, directory and umask must not change the result.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: another/directory
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: another/directory/go.mod
+          cache: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: release
+
+      - name: Build the same files again
+        working-directory: another/directory
+        run: |
+          umask 077
+          go run ./dist/cmd/build
+          diff "$GITHUB_WORKSPACE/release/SHA256SUMS" dist/bin/SHA256SUMS
+
+  # The other architectures have no virtual machines, but this is the second one whose file contains Tor and gVisor.
+  arm64:
+    name: Bundle for arm64
+    needs: build
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: release
+
+      - name: Install the file
+        run: sudo install release/pallium-aarch64-bundle-linux /usr/local/bin/pallium
+
+      - name: Use gVisor
+        run: |
+          version=$(sudo pallium exec --quiet --one-shot '{"sandbox": {"gvisor": true}}' cat /proc/version)
+          echo "$version"
+          [[ $version == *gvisor* ]]
+
+      # A session with Tor would use the public network. Without one, it still starts the program.
+      - name: Start Tor
+        run: |
+          sudo timeout 20 unshare --net pallium exec --one-shot '{"network": {"chain": [{"type": "tor"}]}}' true || true
+          sudo sh -ec 'cd /var/cache/pallium/tor-*; LD_LIBRARY_PATH=$PWD/lib ./tor --version'
+
+  distributions:
+    name: Distributions
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.build.outputs.distributions) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-vm
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: release
+
+      - uses: ./.github/actions/run-shards
+        with:
+          shards: ${{ matrix.shard }}
+          release: release/pallium-x86_64-bundle-linux
