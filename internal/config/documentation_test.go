@@ -69,6 +69,12 @@ func TestDocumentedGlobal(t *testing.T) {
 // TestDocumentedProfiles makes sure that every profile in the documentation works and has the described meaning.
 func TestDocumentedProfiles(t *testing.T) {
 	expected := map[string]func(*Config){
+		"doc/overview.md: File formats": func(c *Config) {
+			c.Network.Chain = []hops.Hop{defaultTor(), &hops.SOCKS{
+				Address: netip.MustParseAddrPort("192.0.2.1:1080"), Username: "jane.doe", Password: "#1234", Version: 5,
+			}}
+			c.Run.Command = []string{"/bin/sh", "-c", "firefox"}
+		},
 		"doc/overview.md: DNS servers": func(c *Config) {
 			servers := []hops.DNSServer{
 				{Address: netip.MustParseAddrPort("9.9.9.9:53")}, {Address: netip.MustParseAddrPort("[2620:fe::fe]:53")},
@@ -168,12 +174,12 @@ func TestDocumentedProfiles(t *testing.T) {
 		}
 		change, ok := expected[section.Name]
 		delete(expected, section.Name)
-		if want := len(section.Profiles) > 0; ok != want || len(section.Profiles) > 1 {
+		if want := len(section.Profiles) > 0; ok != want {
 			t.Errorf("%s: found %d profiles, but there is a test: %v", section.Name, len(section.Profiles), ok)
 			continue
 		}
-		if ok {
-			t.Run(section.Name, func(t *testing.T) { parseTest{document: section.Profiles[0], change: change}.run(t) })
+		for _, document := range section.Profiles { // If there are several ones, they are the same profile in different formats.
+			t.Run(section.Name, func(t *testing.T) { parseTest{document: document, change: change}.run(t) })
 		}
 	}
 	for name := range expected {

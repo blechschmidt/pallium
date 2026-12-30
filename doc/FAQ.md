@@ -59,6 +59,8 @@ changed:
 
 - Mistakes in a profile, such as unknown properties and values of the wrong type, were often ignored. pallium now
   reports them and does not start a session.
+- Profiles can also be in [YAML format](/doc/overview.md#file-formats). A file with the extension `.yml` or `.yaml`
+  takes precedence over the one with the extension `.json`.
 - `pallium run` and `pallium exec` return the exit status of the program. Before, the exit status was usually 0.
 - Fewer other programs are necessary. pallium no longer needs tun2socks, slirpnetstack, slirp4netns, dnsmasq, `nft`,
   `iptables` and `ip`.

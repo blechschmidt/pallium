@@ -49,13 +49,36 @@ func newUser(t *testing.T) (dirs config.Dirs, profiles string) {
 	return dirs, dirs.Profiles()
 }
 
+// writeProfile creates a profile in JSON format, unless the name contains the extension of another one.
 func writeProfile(t *testing.T, directory, name, content string) string {
 	t.Helper()
-	path := filepath.Join(directory, name+".json")
+	if filepath.Ext(name) == "" {
+		name += ".json"
+	}
+	path := filepath.Join(directory, name)
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// captureLog runs pallium and returns the log messages.
+func captureLog(t *testing.T, args ...string) string {
+	t.Helper()
+	original := os.Stderr
+	defer func() { os.Stderr = original }()
+	file, err := os.CreateTemp(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	os.Stderr = file
+	pallium(args...)
+	content, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(content)
 }
 
 // addSession creates the files of a session that seems to run until the end of the test.
@@ -66,7 +89,7 @@ func addSession(t *testing.T, dirs config.Dirs, profile string, index int) {
 		t.Fatal(err)
 	}
 	location := config.FileLocation(profile)
-	directory := string(session.NewProfileDir(runtimeDir, location).Session(index))
+	directory := string(session.NewProfileDir(runtimeDir, dirs.SharedLocation(location)).Session(index))
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -123,30 +146,13 @@ func TestCommandLine(t *testing.T) {
 	})
 	t.Run("loglevel", func(t *testing.T) {
 		writeProfile(t, profiles, "camera", `{"sandbox": {"gvisor": true, "paths": {"whitelist": ["/dev/video0"]}}}`)
-		captureLog := func(args ...string) string {
-			t.Helper()
-			original := os.Stderr
-			defer func() { os.Stderr = original }()
-			file, err := os.CreateTemp(t.TempDir(), "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer file.Close()
-			os.Stderr = file
-			pallium(args...)
-			content, err := os.ReadFile(file.Name())
-			if err != nil {
-				t.Fatal(err)
-			}
-			return string(content)
-		}
 		for _, args := range [][]string{nil, {"--loglevel", "DEBUG"}, {"--loglevel=INFO"}, {"--log", "WARNING"}} {
-			if log := captureLog(append(args, "run", "camera")...); !strings.Contains(log, " WARNING ") || !strings.Contains(log, "/dev/video0") {
+			if log := captureLog(t, append(args, "run", "camera")...); !strings.Contains(log, " WARNING ") || !strings.Contains(log, "/dev/video0") {
 				t.Errorf("%v: got the log %q, want a warning", args, log)
 			}
 		}
 		for _, level := range []string{"ERROR", "CRITICAL"} {
-			if log := captureLog("--loglevel", level, "run", "camera"); log != "" {
+			if log := captureLog(t, "--loglevel", level, "run", "camera"); log != "" {
 				t.Errorf("%s: got the log %q", level, log)
 			}
 		}
@@ -164,26 +170,33 @@ func TestCommandLine(t *testing.T) {
 		malformed := writeProfile(t, profiles, "malformed", "{")
 		misspelled := writeProfile(t, profiles, "misspelled", `{"sandbx": {"gvisor": true}}`)
 		writeProfile(t, profiles, "stopped", "{}")
+		writeProfile(t, profiles, "both", "{}")
+		both := writeProfile(t, profiles, "both.yaml", "run:\n  quiet: yes\n")
+		noFile := `cannot find the profile: there is no file missing\.yml, missing\.yaml or missing\.json in ` + profiles
 		for _, test := range []struct {
 			args []string
 			err  string // a regular expression
 		}{
-			{args: []string{"run", "missing"}, err: "cannot read the profile: open " + missing + ": no such file or directory"},
+			{args: []string{"run", "missing"}, err: noFile},
+			{args: []string{"exec", "--one-shot", "missing", "true"}, err: noFile},
 			{args: []string{"run", missing}, err: "cannot read the profile: open " + missing + ": no such file or directory"},
 			{args: []string{"run", "invalid"}, err: "invalid profile " + invalid + ": network.chain: .*"},
 			{args: []string{"exec", "--one-shot", "malformed", "true"}, err: "invalid profile " + malformed + ": .*"},
 			{args: []string{"run", "misspelled"}, err: "invalid profile " + misspelled + ": sandbx: unknown property .*"},
+			{args: []string{"run", "both"}, err: "invalid profile " + both + ": run\\.quiet: must be true or false, not a string"},
 			{args: []string{"exec", `{"run": 1}`, "true"}, err: "invalid profile: run: .*"},
 			{args: []string{"shell", "{"}, err: "invalid profile: .*"},
 			{args: []string{"run", ""}, err: "the name of the profile is empty"},
-			{args: []string{"stop", "missing"}, err: "cannot find the profile: stat " + missing + ": no such file or directory"},
+			{args: []string{"stop", "missing"}, err: noFile},
+			{args: []string{"stop", missing}, err: "cannot find the profile: stat " + missing + ": no such file or directory"},
+			{args: []string{"stop", "both"}, err: "there is no running session with the index 0"},
 			{args: []string{"stop", "stopped"}, err: "there is no running session with the index 0"},
 			{args: []string{"shell", "-s", "3", "stopped"}, err: "there is no running session with the index 3"},
-			{args: []string{"exec", "missing", "true"}, err: "cannot find the profile: .*"},
+			{args: []string{"exec", "missing", "true"}, err: noFile},
 			{args: []string{"cp", "/missing", "."}, err: "open /missing: no such file or directory"},
 			{args: []string{"cp", "/\x1b[2J", "."}, err: "open /\uFFFD\\[2J: no such file or directory"},
 			{args: []string{"mv", "--from", "stopped", "/a", "."}, err: "stopped: there is no running session with the index 0"},
-			{args: []string{"cp", "--to", "missing", "/dev/null", "/a"}, err: "missing: cannot find the profile: .*"},
+			{args: []string{"cp", "--to", "missing", "/dev/null", "/a"}, err: "missing: " + noFile},
 			{args: []string{"cp", "/", "/dev/null"}, err: "/ is a directory, which can only be copied recursively"},
 		} {
 			got := pallium(test.args...)
@@ -198,6 +211,32 @@ func TestCommandLine(t *testing.T) {
 			pallium(args...).expect(t, 1, "", "Command required.\n")
 		}
 	})
+}
+
+// TestIgnoredFiles checks that the user gets to know why changes to a file have no effect.
+func TestIgnoredFiles(t *testing.T) {
+	_, profiles := newUser(t)
+	const unsupported = "chain: [{type: ppp}]" // It requires root privileges, so no session starts.
+	used := writeProfile(t, profiles, "all.yml", unsupported)
+	ignored := writeProfile(t, profiles, "all.yaml", "{}") + ", " + writeProfile(t, profiles, "all", "{}")
+	writeProfile(t, profiles, "quiet.yaml", unsupported+"\nrun: {quiet: true}")
+	writeProfile(t, profiles, "quiet", "{}")
+	single := writeProfile(t, profiles, "single.yaml", unsupported)
+
+	message := `There are several files for this profile, but only one has an effect. used="` + used + `" ignored="` + ignored + "\"\n"
+	for _, args := range [][]string{{"run", "all"}, {"exec", "--one-shot", "all", "true"}, {"shell", "--one-shot", "all"}} {
+		if log := captureLog(t, args...); !strings.Contains(log, " INFO ") || !strings.HasSuffix(log, message) || strings.Count(log, "\n") != 1 {
+			t.Errorf("%q: got the log %q, want %q", args, log, message)
+		}
+	}
+	for _, args := range [][]string{
+		{"run", "--quiet", "all"}, {"exec", "--one-shot", "--quiet", "all", "true"}, {"run", "quiet"}, {"run", "single"}, {"run", single},
+		{"run", used}, {"stop", "all"},
+	} {
+		if log := captureLog(t, args...); log != "" {
+			t.Errorf("%q: got the log %q", args, log)
+		}
+	}
 }
 
 func TestList(t *testing.T) {
@@ -215,9 +254,17 @@ func TestList(t *testing.T) {
 		addSession(t, dirs, last, index)
 	}
 	addSession(t, dirs, first, 1)
+	// The files can have changed since the start of the sessions.
+	writeProfile(t, profiles, "z.yml", "{}")
+	writeProfile(t, profiles, "z.yaml", "{}")
+	if err := os.Rename(first, writeProfile(t, profiles, "ein-längerer-Name.yaml", "")); err != nil {
+		t.Fatal(err)
+	}
+	addSession(t, dirs, writeProfile(t, profiles, "yaml.yml", "{}"), 3)
 	pallium("list").expect(t, 0, `PROFILE           | SESSIONS
 ein-längerer-Name | 1
 invalid           | `+`
+yaml              | 3
 z                 | 0, 2, 10
 `, "")
 
@@ -261,6 +308,7 @@ func TestDebug(t *testing.T) {
 		{"type": "tor", "tor_args": ["--Socks5ProxyPassword", "Rosebud"]}
 	]}, "run": {"command": ["curl", "--user", "anna:Rosebud", "https://example.com"]}}`)
 	writeProfile(t, profiles, "invalid", "{")
+	writeProfile(t, profiles, "secret.yaml", "chain: [") // The session has started before.
 	addSession(t, dirs, secret, 1)
 
 	report := pallium("debug")
@@ -296,7 +344,7 @@ func TestDebug(t *testing.T) {
 		}
 		console("\n  \nprofiles\n").expect(t, 0, `PROFILE | SESSIONS | MISTAKES
 invalid |          | invalid profile `+profiles+`/invalid.json: invalid JSON in line 1, column 2: unexpected EOF
-secret  | 1        | none
+secret  | 1        | invalid profile `+profiles+`/secret.yaml: invalid YAML in line 2, column 1: did not find expected node content
 `, "")
 		console("session secret 1\nexit\nunknown").expect(t, 0, `The supervisor has the process ID 11.
 HOP | INIT PROCESS | NETWORK NAMESPACE | CHANGES TO /ETC
@@ -304,6 +352,9 @@ HOP | INIT PROCESS | NETWORK NAMESPACE | CHANGES TO /ETC
 1   | 13           | /proc/13/ns/net   | /run/etc/1
 `, "")
 
+		if err := os.Remove(filepath.Join(profiles, "secret.yaml")); err != nil {
+			t.Fatal(err)
+		}
 		profile := console("profile secret")
 		for _, want := range []string{
 			"Network.Chain[0]: socks\n", "Network.Chain[0].Address: 192.0.2.1:1080\n", "Network.Chain[0].Username: \"anna\"\n",

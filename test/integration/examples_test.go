@@ -82,9 +82,9 @@ const checkTor = "curl https://check.torproject.org/api/ip"
 
 // TestTorExamples checks the examples that need the Tor network. TestVMBehindTor contains the one with a virtual machine.
 func TestTorExamples(t *testing.T) {
-	c := newPalliumClient(t, services.Tor)
+	c := newPalliumClient(t, services.Tor, services.SOCKS)
 	for name, test := range map[string]func(*testing.T, palliumClient){
-		"demo": testDemo, "command_line": testTorCommands, "go_program": testTorProgram,
+		"demo": testDemo, "command_line": testTorCommands, "go_program": testTorProgram, "yaml": testYAMLExample,
 	} {
 		t.Run(name, func(t *testing.T) {
 			c.forEachUser(t, func(t *testing.T, c palliumClient) {
@@ -200,6 +200,30 @@ func testTorCommands(t *testing.T, c palliumClient) {
 	u.enter("exit\r")
 	leaveShell(t, u, shell)
 	c.expectOnlyTor(t, capture)
+}
+
+// testYAMLExample uses the profile with which the documentation explains the format YAML. The unit tests make sure that the one in JSON
+// format next to it is the same. Only the address and the user of the proxy are those of the lab, and curl replaces the browser.
+func testYAMLExample(t *testing.T, c palliumClient) {
+	proxy := c.lab.SOCKS
+	profiles, err := docs.Profiles("../..", "doc/overview.md: File formats")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := docs.Replace(profiles[0], "192.0.2.1:1080", netip.AddrPortFrom(proxy.IPv4, proxy.Port).String(),
+		"jane.doe", proxy.Username, "#1234", proxy.Password, "firefox", "curl -sS --max-time 60 http://"+public4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.addProfile(t, "my_profile.yml", profile)
+	capture, atProxy := c.lab.Capture(t), c.lab.CaptureServer(t, services.SOCKS)
+	if got := c.pallium(t, "run", "my_profile"); got.status != 0 || got.stdout != proxy.IPv4.String() {
+		t.Errorf("got %+v, want the address %s", got, proxy.IPv4)
+	}
+	c.expectOnlyTor(t, capture)
+	if clients := atProxy.Clients(t, proxy.Port); !slices.Equal(clients, []netip.Addr{c.lab.Tor.Exit.IPv4}) {
+		t.Errorf("the proxy has got packets from %v, want %v", clients, c.lab.Tor.Exit.IPv4)
+	}
 }
 
 // testTorProgram runs the program in the directory examples, which uses the Go package.

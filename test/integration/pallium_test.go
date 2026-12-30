@@ -62,10 +62,18 @@ func addProfile(t *testing.T, name, content string) string {
 	if err := os.MkdirAll(directory, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(directory, name+".json")
+	path := filepath.Join(directory, profileFile(name))
 	writeFile(t, path, content)
 	t.Cleanup(func() { os.Remove(path) })
 	return path
+}
+
+// profileFile returns the name of the file for a profile. Its format is JSON, unless the name contains the extension of another one.
+func profileFile(name string) string {
+	if filepath.Ext(name) == "" {
+		return name + ".json"
+	}
+	return name
 }
 
 // palliumCommand returns a command that runs pallium without its warnings, which depend on the system.
@@ -448,6 +456,49 @@ func TestSessions(t *testing.T) {
 		}
 	})
 
+	t.Run("converted_profile", func(t *testing.T) {
+		// A session belongs to the name of the profile. All commands therefore find it although the file has another format now.
+		path := addProfile(t, "converted", waitingProfile)
+		first := startWaiting(t, "converted")
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		converted := addProfile(t, "converted.yml", "sandbox: {hostname: converted}\nrun: {command: echo ready; exec sleep 1124}\n")
+		pallium(t, "run", "converted").expect(t, 1, "", refused)
+		pallium(t, "run", converted).expect(t, 1, "", refused)
+		second := startWaiting(t, "--new-session", "converted")
+		expectSessions(t, "converted", "0, 1")
+		for _, profile := range []string{"converted", converted, path} {
+			pallium(t, "exec", profile, "hostname").expect(t, 0, "pallium\n", "")
+			pallium(t, "exec", "-s1", profile, "hostname").expect(t, 0, "converted\n", "")
+		}
+		target := filepath.Join(t.TempDir(), "hosts")
+		pallium(t, "cp", "--from", "converted", "/etc/hosts", target).expect(t, 0, "", "")
+		checkFile(t, target, readFile(t, "/etc/hosts"))
+
+		// Scripts of the user still get to know which file each session has used.
+		supervisors := []int{stateOf(t, path, 0).PID, stateOf(t, converted, 1).PID}
+		report := pallium(t, "debug").stdout
+		for index, supervisor := range supervisors {
+			if want := fmt.Sprintf("| converted, index %d, supervisor %d\n", index, supervisor); !strings.Contains(report, want) {
+				t.Errorf("the report does not contain %q:\n%s", want, report)
+			}
+		}
+		pallium(t, "stop", "converted").expect(t, 0, "", "")
+		expectSessions(t, "converted", "1")
+		if err := os.Remove(converted); err != nil {
+			t.Fatal(err)
+		}
+		pallium(t, "stop", "-s1", "converted").expect(t, 0, "", "")
+		for _, f := range []*frontEnd{first, second} {
+			if status := f.wait(); status != 130 {
+				t.Errorf("the front end has ended with the status %d", status)
+			}
+		}
+		pallium(t, "stop", "converted").expect(t, 1, "", "Error: cannot find the profile: there is no file converted.yml, converted.yaml or "+
+			"converted.json in "+filepath.Dir(path)+"\n")
+	})
+
 	t.Run("changed_profile", func(t *testing.T) {
 		// Commands that use a running session only need the path of the profile.
 		path := addProfile(t, "changed", waitingProfile)
@@ -791,12 +842,14 @@ func TestExec(t *testing.T) {
 	})
 	t.Run("stdin_profile", func(t *testing.T) {
 		// Nothing is left of the input for the program.
-		cmd := palliumCommand("exec", "-", "sh", "-c", "hostname; cat")
-		runCommand(t, cmd, "{\"sandbox\":\n{\"hostname\": \"piped\"}}\n").expect(t, 0, "piped\n", "")
-		cmd = palliumCommand("shell", "-")
+		for _, profile := range []string{"{\"sandbox\":\n{\"hostname\": \"piped\"}}\n", "# YAML\nsandbox:\n  hostname: piped\n"} {
+			cmd := palliumCommand("exec", "-", "sh", "-c", "hostname; cat")
+			runCommand(t, cmd, profile).expect(t, 0, "piped\n", "")
+		}
+		cmd := palliumCommand("shell", "-")
 		cmd.Env = append(os.Environ(), "SHELL="+addProgram(t, "hostname; exit 3"))
 		runCommand(t, cmd, "{}").expect(t, 3, "pallium\n", "")
-		runCommand(t, palliumCommand("exec", "-", "true"), "").expect(t, 1, "", "Error: invalid profile: invalid JSON in line 1, column 1: unexpected EOF\n")
+		runCommand(t, palliumCommand("exec", "-", "true"), "").expect(t, 1, "", "Error: invalid profile: the document is empty\n")
 	})
 	t.Run("stdin_profile_interrupt", func(t *testing.T) {
 		input, write, err := os.Pipe()

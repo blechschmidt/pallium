@@ -29,13 +29,19 @@ Text
 # not a heading either
 ]
 '''
+'''yaml
+# not a heading either
+- a
+'''
 ### Nothing
 `, "'''", "```")
 	got, err := parse("doc/a.md", content)
 	want := []Section{
 		{Name: "doc/a.md"},
 		{Name: "doc/a.md: Title", Profiles: []string{"{\"a\": 1}\n"}},
-		{Name: "doc/a.md: Properties", Profiles: []string{"[\n# not a heading either\n]\n"}, Properties: []string{"b", "c"}},
+		{Name: "doc/a.md: Properties", Properties: []string{"b", "c"}, Profiles: []string{
+			"[\n# not a heading either\n]\n", "# not a heading either\n- a\n",
+		}},
 		{Name: "doc/a.md: Nothing"},
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {
@@ -55,6 +61,7 @@ func TestProfile(t *testing.T) {
 	for name, arguments := range map[string][]string{
 		"unknown section":           {"doc/examples.md: Unknown"},
 		"no profile":                {"README.md: CLI"},
+		"several profiles":          {"doc/overview.md: File formats"},
 		"value that does not exist": {section, "/home/me", "/srv"},
 		"value that exists twice":   {section, "sandbox", "x", `"`, "'"},
 		"half of a pair":            {section, "/home/you/Downloads"},
@@ -62,6 +69,9 @@ func TestProfile(t *testing.T) {
 		if got, err := Profile(repository, arguments[0], arguments[1:]...); err == nil {
 			t.Errorf("%s: no error, got %q", name, got)
 		}
+	}
+	if got, err := Profiles(repository, "doc/overview.md: File formats"); err != nil || len(got) != 2 {
+		t.Errorf("got the profiles %q (%v), want one for each format", got, err)
 	}
 	if _, err := Read(t.TempDir()); err == nil {
 		t.Error("no error for a directory without documentation")

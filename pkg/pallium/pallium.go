@@ -1,8 +1,8 @@
 // Package pallium is the public Go API of pallium. It is meant for programs that start sessions and run commands
 // inside them.
 //
-// A [Profile] describes a session. It comes from a file, from a JSON document or from a [Config]. [Profile.Start] starts
-// a [Session], in which [Session.Command] runs programs. The main function has to call [Init] first.
+// A [Profile] describes a session. It comes from a file, from a document in JSON or YAML format, or from a [Config].
+// [Profile.Start] starts a [Session], in which [Session.Command] runs programs. The main function has to call [Init] first.
 //
 // The types that describe a session are other names for those of internal packages, whose documentation contains the fields:
 //
@@ -124,12 +124,14 @@ type Profile struct {
 	profile *config.Profile
 }
 
-// LoadProfile reads a profile from a file. An invalid profile causes an [*InvalidError].
+// LoadProfile reads a profile from a file. The extensions .yml and .yaml stand for YAML and .json for JSON. The format of any other
+// file is that of its content, see [ParseProfile]. An invalid profile causes an [*InvalidError].
 func LoadProfile(path string) (*Profile, error) {
 	return wrap(config.Load(path))
 }
 
-// ParseProfile reads a profile from a JSON document. An invalid profile causes an [*InvalidError].
+// ParseProfile reads a profile from a document. If it starts with a brace, it is in JSON format, and otherwise in YAML format. An
+// invalid profile causes an [*InvalidError].
 func ParseProfile(document []byte) (*Profile, error) {
 	return wrap(config.Parse(document))
 }

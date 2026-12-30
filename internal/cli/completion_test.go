@@ -27,8 +27,9 @@ func complete(t *testing.T, definition string, words ...string) []string {
 	home := filepath.Join(cmd.Dir, "home")
 	cmd.Env = append(os.Environ(), "HOME="+home)
 	for _, name := range []string{
-		"home/.config/pallium/profiles/tor.json", "home/.config/pallium/profiles/two words.json", "home/.config/pallium/profiles/vpn.json",
-		"home/.config/pallium/profiles/it's \\ \"$5\".json", "home/.config/pallium/profiles/notes.txt", "file", "directory/file",
+		"home/.config/pallium/profiles/tor.json", "home/.config/pallium/profiles/two words.yaml", "home/.config/pallium/profiles/two words.json",
+		"home/.config/pallium/profiles/vpn.yml", "home/.config/pallium/profiles/it's \\ \"$5\".json",
+		"home/.config/pallium/profiles/it's \\ \"$5\".yml", "home/.config/pallium/profiles/notes.txt", "file", "directory/file",
 	} {
 		path := filepath.Join(cmd.Dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,14 @@ func (test parseTest) run(t *testing.T) {
 	t.Helper()
 	t.Setenv("SHELL", testShell)
 	profile, err := Parse([]byte(test.document))
+	// The format makes no difference for the meaning of a profile and for the mistakes in it. Every JSON document is also in YAML format.
+	config, yamlErr := decode([]byte(test.document), ".yml")
+	if yamlErr != nil {
+		yamlErr = &InvalidError{Err: yamlErr}
+	}
+	if !strings.HasPrefix(test.wantErr, "invalid JSON ") && (fmt.Sprint(yamlErr) != fmt.Sprint(err) || err == nil && !reflect.DeepEqual(config, profile.Config)) {
+		t.Errorf("in YAML format, got  %s\nwith the error %v", dump(t, config), yamlErr)
+	}
 	if test.wantErr != "" {
 		want := "invalid profile: " + test.wantErr
 		if strings.HasPrefix(test.wantErr, "\n") {
@@ -636,11 +645,71 @@ func TestParseProfile(t *testing.T) {
 	})
 	t.Run("malformed", func(t *testing.T) {
 		runParseTests(t, map[string]parseTest{
-			"empty":     {document: "", wantErr: "invalid JSON in line 1, column 1: unexpected EOF"},
+			"empty":     {document: "", wantErr: "the document is empty"},
 			"syntax":    {document: "{\n  chain: []\n}", wantErr: "invalid JSON in line 2, column 3: invalid character 'c' at start of value"},
 			"duplicate": {document: "{\"run\": {},\n \"run\": {}}", wantErr: `invalid JSON in line 2, column 2: the property "run" appears more than once`},
+			"comma":     {document: " \r\n\t{\"run\": {},}", wantErr: "invalid JSON in line 2, column 12: invalid character ',' at start of value"},
 			"array":     {document: `[]`, wantErr: "must be an object, not an array"},
 			"null":      {document: `null`, wantErr: "must be an object, not null"},
+			"YAML": {document: "run:\n  command: [a\n", wantErr: "invalid YAML in line 3, column 1: did not find expected ',' or ']' " +
+				"(while parsing a flow sequence that starts in line 2, column 12)"},
+			"password": {document: "chain:\n- {type: ssh, destination: a, password: *secret}", wantErr: "invalid YAML in line 2, column 41: " +
+				`there is no anchor with this name; a string that starts with "*" needs quotes`},
+		})
+	})
+	t.Run("yaml", func(t *testing.T) {
+		proxy := func(address, password string) *hops.SOCKS {
+			return &hops.SOCKS{Address: netip.MustParseAddrPort(address), Username: "anna", Password: password, Version: 5}
+		}
+		runParseTests(t, map[string]parseTest{
+			"comments and strings": {
+				document: `
+# This is a comment.
+chain:
+  - type: socks # So is this.
+    address: 192.0.2.1:1080
+    username: anna
+    password: 'it''s: 100% #1'
+sandbox:
+  hostname: "yes"
+  paths: {bind: [[/mnt, /home/you/a b]]}
+run:
+  quiet: true
+  command: |
+    echo "a: b" # Not a comment for pallium.
+    curl https://example.com
+`,
+				change: func(c *Config) {
+					c.Network.Chain = []hops.Hop{proxy("192.0.2.1:1080", "it's: 100% #1")}
+					c.Sandbox.Hostname = "yes"
+					c.Sandbox.Paths = &Paths{Mode: PathModeAppend, Bind: []BindMount{{"/mnt", "/home/you/a b"}}}
+					c.Run.Command = []string{"/bin/sh", "-c", "echo \"a: b\" # Not a comment for pallium.\ncurl https://example.com\n"}
+					c.Run.Quiet = true
+				},
+			},
+			"aliases": {
+				document: `
+network:
+  chain:
+    - &first
+      type: socks
+      address: 192.0.2.1:1080
+      username: anna
+      password: &password "1234"
+    - <<: *first
+      address: 192.0.2.2:1080
+    - {type: socks, address: "192.0.2.3:1080", username: anna, password: *password}
+`,
+				change: func(c *Config) {
+					c.Network.Chain = []hops.Hop{proxy("192.0.2.1:1080", "1234"), proxy("192.0.2.2:1080", "1234"), proxy("192.0.2.3:1080", "1234")}
+				},
+			},
+			"mistakes": {
+				document: "chain:\n- type: socks\n  address: 192.0.2.1\n  username: anna\n  password: 1234\nsandbx:\n  gvisor: yes\nrun:\n  quiet: yes\n",
+				wantErr: "\n  chain[0].password: must be a string, not a number\n" +
+					"  sandbx: unknown property (supported: chain, network, run, sandbox)\n" +
+					"  run.quiet: must be true or false, not a string",
+			},
 		})
 	})
 	t.Run("all_mistakes", func(t *testing.T) {
@@ -910,6 +979,28 @@ func TestLoad(t *testing.T) {
 		var invalid *InvalidError
 		if !errors.As(err, &invalid) || invalid.Path != path {
 			t.Errorf("got %#v, want an InvalidError for %s", err, path)
+		}
+	})
+	t.Run("format", func(t *testing.T) {
+		documents := map[string]string{
+			"JSON": " \r\n\t{\"run\": {\"command\": [\"a\"]}}\n", "YAML": "# {}\nrun: {command: [a]}\n", "YAML with braces": "{run: {command: [a]}}",
+		}
+		all, withoutExtension := []string{"JSON", "YAML", "YAML with braces"}, []string{"JSON", "YAML"}
+		for name, valid := range map[string][]string{
+			"a.yml": all, "a.yaml": all, "a.json.yml": all, "a.json": {"JSON"}, "a.yml.json": {"JSON"},
+			"a": withoutExtension, "a.txt": withoutExtension, "a.YML": withoutExtension, "yml": withoutExtension,
+		} {
+			for format, document := range documents {
+				path := write(name, document)
+				profile, err := Load(path)
+				if slices.Contains(valid, format) {
+					if err != nil || !slices.Equal(profile.Config.Run.Command, []string{"a"}) {
+						t.Errorf("%s in %s: got %+v, %v", format, name, profile, err)
+					}
+				} else if err == nil || !strings.HasPrefix(err.Error(), "invalid profile "+path+": invalid JSON in line 1, column ") {
+					t.Errorf("%s in %s: got the error %v", format, name, err)
+				}
+			}
 		}
 	})
 	t.Run("missing file", func(t *testing.T) {

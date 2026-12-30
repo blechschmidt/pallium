@@ -8,11 +8,13 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/blechschmidt/pallium/internal/config"
 	"github.com/blechschmidt/pallium/internal/logging"
 	"github.com/blechschmidt/pallium/internal/security"
+	"github.com/blechschmidt/pallium/internal/session"
 	"github.com/blechschmidt/pallium/internal/sysutil"
 )
 
@@ -178,11 +180,34 @@ func sessionOption(target *int) option {
 	return number("s", "session", "INDEX", "The session index starting at 0.", target)
 }
 
-// loadProfile reads the profile with the given name or path.
-func (p *process) loadProfile(nameOrPath string) (*config.Profile, error) {
-	path, err := p.dirs.ProfilePath(nameOrPath)
+// loadProfile reads the profile with the given name or path. It tells the user about files with the same name that have no effect,
+// unless the user does not want to get such information.
+func (p *process) loadProfile(nameOrPath string, quiet bool) (*config.Profile, error) {
+	files, err := p.dirs.ProfileFiles(nameOrPath)
 	if err != nil {
 		return nil, err
 	}
-	return config.Load(path)
+	profile, err := config.Load(files[0])
+	if err != nil {
+		return nil, err
+	}
+	if ignored := files[1:]; len(ignored) > 0 && !quiet && !profile.Config.Run.Quiet {
+		slog.Info("There are several files for this profile, but only one has an effect.", "used", files[0], "ignored", strings.Join(ignored, ", "))
+	}
+	return profile, nil
+}
+
+// explainMissing replaces the error for a session that does not exist, if there is not even a profile.
+func (p *process) explainMissing(err error, nameOrPath string) error {
+	if !errors.Is(err, session.ErrNotFound) {
+		return err
+	}
+	files, missing := p.dirs.ProfileFiles(nameOrPath)
+	if missing != nil {
+		return missing
+	}
+	if _, missing := os.Stat(files[0]); missing != nil {
+		return fmt.Errorf("cannot find the profile: %w", missing)
+	}
+	return err
 }

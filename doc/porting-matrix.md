@@ -1,8 +1,9 @@
 # Porting matrix
 
-This document describes the port of pallium from Python to Go. It has one row for each documented usage scenario, command
-line option, configuration property and Python test, and also covers features that were implemented but not documented.
-It shows where a feature comes from, and which test proves that it works.
+This document describes the port of pallium from Python to Go. It has one row for each documented usage scenario,
+command line option, configuration property and Python test, and also covers features that were implemented but not
+documented. It shows where a feature comes from, and which test proves that it works. Features that only the Go version
+has are at the end of their section.
 
 The port is complete. Every row has one of the final statuses, and the Python code has been removed. It was in the
 directories `pallium` and `tests` up to commit [`e718f05`](https://github.com/blechschmidt/pallium/tree/e718f05662d4b566b61feda80d40a67ba89fdfd9),
@@ -23,7 +24,7 @@ Sections: [Complete runs of the integration tests](#complete-runs-of-the-integra
 |---|---|
 | ID | Stable identifier. A new row gets the next free number of its section, and numbers are never reused. |
 | Scenario | What a user can do, or what pallium does. `F01` and similar refer to the [findings](#findings) about the Python version. |
-| Source | Where the behavior is documented and, if that helps, implemented. Line numbers refer to commit [`e718f05`](https://github.com/blechschmidt/pallium/tree/e718f05662d4b566b61feda80d40a67ba89fdfd9). |
+| Source | Where the behavior is documented and, if that helps, implemented. Line numbers refer to commit [`e718f05`](https://github.com/blechschmidt/pallium/tree/e718f05662d4b566b61feda80d40a67ba89fdfd9). "–" means that the Python version did not have the feature. |
 | Python module | The file to port. |
 | Go package | The package that implements the behavior in Go. |
 | Test | The Go test that proves the behavior. Tests with the prefix `integration.` are in `test/integration` and run in a virtual machine. All others are unit tests of the Go package in the same row. "ci" stands for a check in a GitHub Actions workflow, "manual" for a check by hand. |
@@ -84,8 +85,7 @@ include tests that only consist of other tests:
   text of an error message. The table contains the repetition of this shard with commit `584f26f`, which only corrects
   the test. The fourth run used commit `cb47e01`. There, `TestProfileBridge/routes` failed in the shard `routing`,
   because the test still routed a reserved range that `ed444de` had made an error. The table contains the repetition of
-  this shard with commit `b699007`, which only changes that test. After `b699007`, nothing in pallium itself has
-  changed, only the documentation, the workflow and the two tests in the next point.
+  this shard with commit `b699007`, which only changes that test.
 - **GitHub:** The first push with the new workflows was commit `5884b8a`, also on 2026-12-28. GitHub's runners repeated
   all shards with hardware virtualization, and each test had the same result as in the fourth run. GitHub still marks
   [this run](https://github.com/blechschmidt/pallium/actions/runs/52357694283) as failed, because it had no free
@@ -94,6 +94,8 @@ include tests that only consist of other tests:
   `TestSeparateBrowser`, corrected by `ce5923e`, and `TestLabCommand/interrupt`, corrected by `30cc055`. In
   [the run of `30cc055`](https://github.com/blechschmidt/pallium/actions/runs/52368512508), all jobs passed, again with
   the same result for each test.
+- **Later changes:** The profiles in YAML format (PRF-24 to PRF-26) came after these runs. GitHub repeats all 40 shards
+  for every commit, see [the list of its runs](https://github.com/blechschmidt/pallium/actions/workflows/run-tests.yml).
 - **Installation:** The group `installation` is not a part of these runs, because it depends on the servers of others.
   All of its eight shards passed, with commit `aa01a86` and again with `9fa0fe3`.
 - **Network:** No virtual machine could reach another computer, because QEMU blocks all of its connections.
@@ -155,9 +157,9 @@ builds them, and each of them starts there, if necessary with the emulation of i
 
 | ID | Scenario | Source | Python module | Go package | Test | Status |
 |---|---|---|---|---|---|---|
-| PRF-01 | Select a profile by name: `~/.config/pallium/profiles/<name>.json` ([F14](#findings)) | `README.md:92`, `doc/overview.md:3` | `pallium/cmd.py`, `pallium/runtime.py` | `internal/config` | `TestProfilePath/user`, `integration.TestProfiles/paths` | pass |
-| PRF-02 | Select a profile by name as root: `/etc/pallium/profiles/<name>.json` | `README.md:92`, `doc/overview.md:4` | `pallium/cmd.py`, `pallium/runtime.py` | `internal/config` | `TestProfilePath/root`, `integration.TestProfiles/paths` | pass |
-| PRF-03 | Select a profile by path, if the argument contains `/` ([F13](#findings)) | `doc/examples.md:55`, `pallium/cmd.py:33` | `pallium/cmd.py` | `internal/config` | `TestProfilePath/file`, `integration.TestProfiles/paths`, `integration.TestRun/command` | pass |
+| PRF-01 | Select a profile by name: `~/.config/pallium/profiles/<name>.json` ([F14](#findings)) | `README.md:92`, `doc/overview.md:3` | `pallium/cmd.py`, `pallium/runtime.py` | `internal/config` | `TestProfileLocation/user`, `integration.TestProfiles/paths` | pass |
+| PRF-02 | Select a profile by name as root: `/etc/pallium/profiles/<name>.json` | `README.md:92`, `doc/overview.md:4` | `pallium/cmd.py`, `pallium/runtime.py` | `internal/config` | `TestProfileLocation/root`, `integration.TestProfiles/paths` | pass |
+| PRF-03 | Select a profile by path, if the argument contains `/` ([F13](#findings)) | `doc/examples.md:55`, `pallium/cmd.py:33` | `pallium/cmd.py` | `internal/config` | `TestProfileLocation/file`, `integration.TestProfiles/paths`, `integration.TestRun/command` | pass |
 | PRF-04 | `exec` and `shell` read a profile from standard input if its name is `-` | `doc/examples.md:55`, `pallium/cmd.py:189` | `pallium/cmd.py` | `internal/cli` | `integration.TestExec/stdin_profile` | pass |
 | PRF-05 | `exec` and `shell` accept a JSON object in place of the profile name | `pallium/cmd.py:183` | `pallium/cmd.py` | `internal/cli` | `integration.TestExec/inline_json` | pass |
 | PRF-06 | The empty profile `{}` creates only the namespaces needed for connectivity | `doc/examples.md:56` | `pallium/profiles.py`, `pallium/hops/dummy.py` | `internal/session` | `integration.TestNoChain/root/with_dns`, `integration.TestNoChain/tester/with_dns`, `integration.TestNoChain/root/namespaces`, `integration.TestNoChain/tester/namespaces` | pass |
@@ -178,6 +180,9 @@ builds them, and each of them starts there, if necessary with the emulation of i
 | PRF-21 | By default, only the network is isolated. Host files and the X11 socket stay available | `README.md:282`, `doc/examples.md:129` | `pallium/sandbox.py` | `internal/sandbox` | `integration.TestDefaultIsolation`, `integration.TestBitTorrent` | pass |
 | PRF-22 | With `Profile.debug`, `tcpdump` records the traffic of every interface. In Go, this is the command `capture` of `debug --pyshell`, or the option `CaptureDir` of the Go package. It does not need `tcpdump` | `pallium/debugging.py:17` | `pallium/debugging.py`, `pallium/profiles.py` | `internal/session`, `internal/capture` | `integration.TestDebugCapture`, `integration.TestCapture` | pass |
 | PRF-23 | Other systems than Linux are rejected | `pallium/cmd.py:355` | `pallium/cmd.py` | `cmd/pallium` | ci | pass |
+| PRF-24 | A profile can be in YAML format. The extensions `.yml` and `.yaml` stand for YAML, and `.json` for JSON. In other files and on standard input, everything that does not start with `{` is YAML | – | – | `internal/config`, `internal/jsonconf` | `TestDecodeYAML`, `TestDecodeYAMLErrors`, `TestParseProfile/yaml`, `TestLoad/format`, `integration.TestProfiles/yaml`, `integration.TestExec/stdin_profile`, `integration.TestMistakes`, `integration.TestTorExamples/yaml/root`, `integration.TestTorExamples/yaml/tester` | pass |
+| PRF-25 | If there are several files with the same name, `.yml` takes precedence over `.yaml`, and both take precedence over `.json`. The user gets to know which files have no effect | – | – | `internal/config`, `internal/cli` | `TestProfileFiles`, `TestIgnoredFiles`, `integration.TestProfiles/formats` | pass |
+| PRF-26 | A session belongs to the name of its profile. All commands still find it after somebody has converted the file to another format | – | – | `internal/config`, `internal/session` | `TestSharedLocation`, `integration.TestSessions/converted_profile`, `integration.TestAPI/running` | pass |
 
 The job `other-systems` in [`run-tests.yml`](../.github/workflows/run-tests.yml) checks PRF-23. It compiles pallium for
 macOS and runs the same code as WebAssembly, because GitHub does not always have a free computer with macOS.

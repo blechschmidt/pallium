@@ -15,7 +15,7 @@ import (
 // Section is a part of a Markdown file between two headings.
 type Section struct {
 	Name       string   // the path of the file and the heading, such as "README.md: Examples"
-	Profiles   []string // the content of all code blocks in JSON format
+	Profiles   []string // the content of all code blocks in JSON or YAML format
 	Properties []string // the first column of all tables that describe properties
 }
 
@@ -58,17 +58,18 @@ func Read(repository string) ([]Section, error) {
 func parse(path, content string) ([]Section, error) {
 	var sections []Section
 	current := Section{Name: path}
-	language, inBlock, inTable := "", false, false
+	inBlock, isProfile, inTable := false, false, false
 	for line := range strings.Lines(content) {
 		if fence, ok := strings.CutPrefix(line, "```"); ok {
 			inBlock = !inBlock
-			if language = strings.TrimSpace(fence); inBlock && language == "json" {
+			language := strings.TrimSpace(fence)
+			if isProfile = language == "json" || language == "yaml"; isProfile {
 				current.Profiles = append(current.Profiles, "")
 			}
 			continue
 		}
 		if inBlock {
-			if language == "json" {
+			if isProfile {
 				current.Profiles[len(current.Profiles)-1] += line
 			}
 			continue
@@ -97,18 +98,27 @@ func parse(path, content string) ([]Section, error) {
 // each user has to change, such as a path, and the one that takes its place. It is an error if the profile does not contain
 // such a value exactly once, because the test would not use what the documentation describes then.
 func Profile(repository, name string, replacements ...string) (string, error) {
-	sections, err := Read(repository)
+	profiles, err := Profiles(repository, name)
 	if err != nil {
 		return "", err
 	}
-	index := slices.IndexFunc(sections, func(s Section) bool { return s.Name == name })
-	if index < 0 {
-		return "", fmt.Errorf("the documentation has no section with the name %q", name)
-	}
-	if count := len(sections[index].Profiles); count != 1 {
+	if count := len(profiles); count != 1 {
 		return "", fmt.Errorf("the section %q contains %d profiles", name, count)
 	}
-	return Replace(sections[index].Profiles[0], replacements...)
+	return Replace(profiles[0], replacements...)
+}
+
+// Profiles returns all profiles in a section with the given name.
+func Profiles(repository, name string) ([]string, error) {
+	sections, err := Read(repository)
+	if err != nil {
+		return nil, err
+	}
+	index := slices.IndexFunc(sections, func(s Section) bool { return s.Name == name })
+	if index < 0 {
+		return nil, fmt.Errorf("the documentation has no section with the name %q", name)
+	}
+	return sections[index].Profiles, nil
 }
 
 // Replace replaces values in a profile that is a part of another file, see [Profile].

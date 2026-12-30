@@ -18,18 +18,23 @@ import (
 )
 
 func TestLoadProfile(t *testing.T) {
-	const document = `{"chain": [{"type": "tor", "user": "debian-tor"}]}`
+	const document, yamlDocument = `{"chain": [{"type": "tor", "user": "debian-tor"}]}`, "chain:\n  - type: tor # Comment\n    user: debian-tor\n"
 	want := &pallium.Tor{User: "debian-tor", Timeout: 5 * time.Minute, CircuitBuildTimeout: time.Minute}
-	path := filepath.Join(t.TempDir(), "tor.json")
-	if err := os.WriteFile(path, []byte(document), 0o600); err != nil {
-		t.Fatal(err)
+	directory := t.TempDir()
+	path, yamlPath := filepath.Join(directory, "tor.json"), filepath.Join(directory, "tor.yml")
+	for path, document := range map[string]string{path: document, yamlPath: yamlDocument} {
+		if err := os.WriteFile(path, []byte(document), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for name, test := range map[string]struct {
 		load func() (*pallium.Profile, error)
 		path string
 	}{
-		"file":     {func() (*pallium.Profile, error) { return pallium.LoadProfile(path) }, path},
-		"document": {func() (*pallium.Profile, error) { return pallium.ParseProfile([]byte(document)) }, ""},
+		"file":          {func() (*pallium.Profile, error) { return pallium.LoadProfile(path) }, path},
+		"YAML file":     {func() (*pallium.Profile, error) { return pallium.LoadProfile(yamlPath) }, yamlPath},
+		"document":      {func() (*pallium.Profile, error) { return pallium.ParseProfile([]byte(document)) }, ""},
+		"YAML document": {func() (*pallium.Profile, error) { return pallium.ParseProfile([]byte(yamlDocument)) }, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			profile, err := test.load()
@@ -185,6 +190,19 @@ func TestListProfiles(t *testing.T) {
 		}
 		if _, err := profile.Session(t.Context(), 1); !errors.Is(err, pallium.ErrNotFound) {
 			t.Errorf("got the error %v for a session that does not exist", err)
+		}
+
+		// The new file takes precedence, but the sessions still belong to the profile.
+		tor.Path = filepath.Join(directory, "tor.yaml")
+		if err := os.WriteFile(tor.Path, []byte("chain: [{type: tor}]"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		expect(t, broken, tor)
+		if profile, err = pallium.LoadProfile(tor.Path); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := profile.Sessions(t.Context()); err != nil || !reflect.DeepEqual(got, tor.Sessions) {
+			t.Errorf("got the sessions %v (%v) for the new file", got, err)
 		}
 	})
 }

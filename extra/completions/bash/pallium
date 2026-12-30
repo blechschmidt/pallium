@@ -94,15 +94,18 @@ _pallium_profiles()
         _pallium_files
         return
     fi
-    local directory=~/.config/pallium/profiles path
+    local directory=~/.config/pallium/profiles path name
+    local -A offered=()
     # The completion for sudo calls the one for pallium.
     if [[ $EUID == 0 || " ${FUNCNAME[*]} " =~ \ (_sudo|_comp_cmd_sudo)\  ]]; then
         directory=/etc/pallium/profiles
     fi
-    for path in "$directory"/*.json; do
+    for path in "$directory"/*.{yml,yaml,json}; do
         [[ -e $path ]] || continue
-        path=${path##*/}
-        _pallium_words "${path%.json}"
+        name=${path##*/}
+        name=${name%.*}
+        [[ ${offered[$name]} ]] || _pallium_words "$name" # There can be several files for a profile.
+        offered[$name]=yes
     done
 }
 

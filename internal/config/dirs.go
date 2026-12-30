@@ -14,9 +14,13 @@ import (
 )
 
 const (
-	appName          = "pallium"
-	profileExtension = ".json"
+	appName       = "pallium"
+	jsonExtension = ".json"
 )
+
+// profileExtensions contains the extensions of the files in the profile directory. If several files have the same name apart from
+// that, the first one counts.
+var profileExtensions = []string{".yml", ".yaml", jsonExtension}
 
 // Dirs knows the directories in which pallium keeps its files. They depend on the user.
 type Dirs struct {
@@ -124,14 +128,65 @@ func (d Dirs) Profiles() string { return filepath.Join(d.config, "profiles") }
 // VirtualUsers returns the directory with the home directories of the virtual users. It does not have to exist.
 func (d Dirs) VirtualUsers() string { return filepath.Join(d.config, "virtuser") }
 
-// ProfilePath returns the absolute path of a profile. A text that contains a slash is a path itself. Any other text is
-// the name of a file in the profile directory without its extension.
-func (d Dirs) ProfilePath(nameOrPath string) (string, error) {
+// ProfileFiles returns the absolute paths of the files that contain a profile. Only the first one counts, and the others have no effect.
+//
+// A text that contains a slash is a path itself, and this file does not have to exist. Any other text is the name of a file in the
+// profile directory without its extension. If there is no such file, the error is [fs.ErrNotExist].
+func (d Dirs) ProfileFiles(nameOrPath string) ([]string, error) {
+	path, err := explicitPath(nameOrPath)
+	if err != nil {
+		return nil, err
+	}
+	if path != "" {
+		return []string{path}, nil
+	}
+	var files []string
+	for _, extension := range profileExtensions {
+		path := d.profileFile(nameOrPath, extension)
+		// If the target of a link does not exist, the user should get to know this.
+		info, err := os.Lstat(path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("cannot find the profile: %w", err)
+		}
+		if err == nil && !info.IsDir() {
+			files = append(files, path)
+		}
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("cannot find the profile: %w", noFileError{nameOrPath, d.Profiles()})
+	}
+	return files, nil
+}
+
+// noFileError is an [fs.ErrNotExist] that mentions all files that could contain the profile.
+type noFileError struct{ name, directory string }
+
+func (e noFileError) Error() string {
+	return fmt.Sprintf("there is no file %[1]s.yml, %[1]s.yaml or %[1]s.json in %[2]s", e.name, e.directory)
+}
+
+func (e noFileError) Is(target error) bool { return target == fs.ErrNotExist }
+
+// ProfileLocation returns the location of the profile with the given name or path, see [Dirs.ProfileFiles]. It is meant for functions
+// that look for the sessions of the profile, whose file does not have to exist any more.
+func (d Dirs) ProfileLocation(nameOrPath string) (string, error) {
+	path, err := explicitPath(nameOrPath)
+	if err != nil {
+		return "", err
+	}
+	if path == "" {
+		path = d.profileFile(nameOrPath, jsonExtension)
+	}
+	return FileLocation(path), nil
+}
+
+// explicitPath returns the absolute path of a profile that is selected by its path, or an empty string if it is selected by its name.
+func explicitPath(nameOrPath string) (string, error) {
 	if nameOrPath == "" {
 		return "", errors.New("the name of the profile is empty")
 	}
 	if !strings.Contains(nameOrPath, "/") {
-		return filepath.Join(d.Profiles(), nameOrPath+profileExtension), nil
+		return "", nil
 	}
 	path, err := filepath.Abs(nameOrPath)
 	if err != nil {
@@ -140,14 +195,36 @@ func (d Dirs) ProfilePath(nameOrPath string) (string, error) {
 	return path, nil
 }
 
-// ProfileName is the reverse of ProfilePath: it returns the name of a profile in the profile directory, or the path
-// itself for all other files.
+func (d Dirs) profileFile(name, extension string) string {
+	return filepath.Join(d.Profiles(), name+extension)
+}
+
+// SharedLocation returns the location that all files for the same profile have in common. The sessions of a profile in the profile
+// directory belong to its name, whatever the extension of the file is. Otherwise, the name would not select them any more as soon as
+// somebody converts the file to another format. For all other profiles, the result is the location itself.
+func (d Dirs) SharedLocation(location string) string {
+	path := strings.TrimPrefix(location, FileLocation(""))
+	name := d.ProfileName(path)
+	if name == path {
+		return location
+	}
+	// Former versions of pallium did not know any other format, and their sessions can still be running.
+	return FileLocation(d.profileFile(name, jsonExtension))
+}
+
+// ProfileName returns the name of a profile in the profile directory, or the path itself for all other files.
 func (d Dirs) ProfileName(path string) string {
-	name, ok := strings.CutSuffix(filepath.Base(path), profileExtension)
+	name, ok := cutExtension(filepath.Base(path))
 	if ok && name != "" && filepath.Dir(path) == d.Profiles() {
 		return name
 	}
 	return path
+}
+
+// cutExtension returns the name of a file without the extension. The result is false if this is not the extension of a profile.
+func cutExtension(file string) (name string, ok bool) {
+	extension := filepath.Ext(file)
+	return strings.TrimSuffix(file, extension), slices.Contains(profileExtensions, extension)
 }
 
 // ProfileNames returns the sorted names of all files in the profile directory that can be profiles.
@@ -158,13 +235,13 @@ func (d Dirs) ProfileNames() ([]string, error) {
 	}
 	var names []string
 	for _, entry := range entries {
-		name, ok := strings.CutSuffix(entry.Name(), profileExtension)
+		name, ok := cutExtension(entry.Name())
 		if ok && !strings.HasPrefix(entry.Name(), ".") && !entry.IsDir() {
 			names = append(names, name)
 		}
 	}
 	slices.Sort(names) // The extension affects the order of the entries.
-	return names, nil
+	return slices.Compact(names), nil
 }
 
 // Cache returns the directory for files that pallium can create again at any time. It does not have to exist.

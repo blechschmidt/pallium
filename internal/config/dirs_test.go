@@ -3,9 +3,11 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -15,7 +17,7 @@ import (
 // noDatabase is a password database without entries.
 func noDatabase(int) (string, error) { return "", errors.New("no such user") }
 
-func TestProfilePath(t *testing.T) {
+func TestProfileLocation(t *testing.T) {
 	t.Run("user", func(t *testing.T) {
 		for name, test := range map[string]struct {
 			system  system
@@ -51,7 +53,7 @@ func TestProfilePath(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				checkProfilePath(t, dirs, "tor", test.want)
+				checkProfileLocation(t, dirs, "tor", test.want)
 			})
 		}
 	})
@@ -61,7 +63,7 @@ func TestProfilePath(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		checkProfilePath(t, dirs, "tor", "/etc/pallium/profiles/tor.json")
+		checkProfileLocation(t, dirs, "tor", "/etc/pallium/profiles/tor.json")
 		if got, want := dirs.VirtualUsers(), "/etc/pallium/virtuser"; got != want {
 			t.Errorf("got the directory %q for virtual users, want %q", got, want)
 		}
@@ -80,19 +82,133 @@ func TestProfilePath(t *testing.T) {
 			"/tmp/tor.json":              "/tmp/tor.json",
 			"/tmp//a/../tor":             "/tmp/tor",
 			"./tor.json":                 directory + "/tor.json",
-			"a/tor.json":                 directory + "/a/tor.json",
+			"a/tor.yml":                  directory + "/a/tor.yml",
 			"../tor.json":                filepath.Dir(directory) + "/tor.json",
 			"/run/pallium/profile_a/b":   "/run/pallium/profile_a/b",
 			"tor.json":                   "/home/jane/.config/pallium/profiles/tor.json.json",
 			"..":                         "/home/jane/.config/pallium/profiles/...json",
 			"a name with spaces and \"'": "/home/jane/.config/pallium/profiles/a name with spaces and \"'.json",
 		} {
-			checkProfilePath(t, dirs, nameOrPath, want)
+			checkProfileLocation(t, dirs, nameOrPath, want)
+			if !strings.Contains(nameOrPath, "/") {
+				continue
+			}
+			if files, err := dirs.ProfileFiles(nameOrPath); err != nil || !slices.Equal(files, []string{want}) {
+				t.Errorf("got the files %q (%v) for %q, want %q", files, err, nameOrPath, want)
+			}
 		}
-		if path, err := dirs.ProfilePath(""); err == nil {
-			t.Errorf("got the path %q for an empty name, want an error", path)
+		if location, err := dirs.ProfileLocation(""); err == nil {
+			t.Errorf("got the location %q for an empty name, want an error", location)
+		}
+		if files, err := dirs.ProfileFiles(""); err == nil {
+			t.Errorf("got the files %q for an empty name, want an error", files)
 		}
 	})
+}
+
+func checkProfileLocation(t *testing.T, dirs Dirs, nameOrPath, wantPath string) {
+	t.Helper()
+	if got, err := dirs.ProfileLocation(nameOrPath); err != nil || got != "file://"+wantPath {
+		t.Errorf("got (%q, %v) for %q, want file://%s", got, err, nameOrPath, wantPath)
+	}
+}
+
+// addProfiles creates empty files in a new profile directory. A name that ends with a slash is that of a directory, and one that
+// ends with @ is a link without a target.
+func addProfiles(t *testing.T, names ...string) Dirs {
+	t.Helper()
+	dirs := Dirs{config: t.TempDir()}
+	if err := os.Mkdir(dirs.Profiles(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		path := filepath.Join(dirs.Profiles(), strings.TrimRight(name, "/@"))
+		var err error
+		switch name[len(name)-1] {
+		case '/':
+			err = os.Mkdir(path, 0o700)
+		case '@':
+			err = os.Symlink("/does/not/exist", path)
+		default:
+			err = os.WriteFile(path, nil, 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dirs
+}
+
+// TestProfileFiles checks which of several files with the same name counts.
+func TestProfileFiles(t *testing.T) {
+	for name, test := range map[string]struct {
+		existing, want []string
+	}{
+		"all":        {[]string{"tor.json", "tor.yaml", "tor.yml"}, []string{"tor.yml", "tor.yaml", "tor.json"}},
+		".yml":       {[]string{"tor.json", "tor.yml"}, []string{"tor.yml", "tor.json"}},
+		".yaml":      {[]string{"tor.json", "tor.yaml"}, []string{"tor.yaml", "tor.json"}},
+		"only YAML":  {[]string{"tor.yaml"}, []string{"tor.yaml"}},
+		"only JSON":  {[]string{"tor.json", "tor.txt", "tor", "tor.YML", ".tor.yml", "a-tor.yml", "tor.yml.bak"}, []string{"tor.json"}},
+		"directory":  {[]string{"tor.json", "tor.yml/", "tor.yaml/"}, []string{"tor.json"}},
+		"link":       {[]string{"tor.json", "tor.yml@"}, []string{"tor.yml", "tor.json"}},
+		"none":       {[]string{"other.yml", "tor", "tor.json/"}, nil},
+		"other name": {[]string{"tor.yml.yml", "tor.yml.json"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dirs := addProfiles(t, test.existing...)
+			want := make([]string, len(test.want))
+			for i, name := range test.want {
+				want[i] = filepath.Join(dirs.Profiles(), name)
+			}
+			got, err := dirs.ProfileFiles("tor")
+			if len(want) > 0 {
+				if err != nil || !slices.Equal(got, want) {
+					t.Errorf("got (%q, %v), want %q", got, err, want)
+				}
+				return
+			}
+			message := "cannot find the profile: there is no file tor.yml, tor.yaml or tor.json in " + dirs.Profiles()
+			if !errors.Is(err, fs.ErrNotExist) || err.Error() != message {
+				t.Errorf("got (%q, %v), want the error %q", got, err, message)
+			}
+		})
+	}
+	t.Run("no directory", func(t *testing.T) {
+		dirs := Dirs{config: "/does/not/exist"}
+		if got, err := dirs.ProfileFiles("tor"); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("got (%q, %v), want an error", got, err)
+		}
+	})
+	t.Run("unknown", func(t *testing.T) {
+		// It could be that a file takes precedence although pallium does not see it.
+		name := strings.Repeat("a", 300)
+		dirs := addProfiles(t)
+		want := "cannot find the profile: lstat " + dirs.Profiles() + "/" + name + ".yml: file name too long"
+		if got, err := dirs.ProfileFiles(name); err == nil || err.Error() != want {
+			t.Errorf("got (%q, %v), want the error %q", got, err, want)
+		}
+	})
+}
+
+// TestSharedLocation checks that a session belongs to the name of the profile, and that former versions of pallium use the same
+// location.
+func TestSharedLocation(t *testing.T) {
+	dirs := Dirs{config: "/etc/pallium"}
+	for location, want := range map[string]string{
+		"file:///etc/pallium/profiles/tor.json":     "file:///etc/pallium/profiles/tor.json",
+		"file:///etc/pallium/profiles/tor.yml":      "file:///etc/pallium/profiles/tor.json",
+		"file:///etc/pallium/profiles/a b.c.yaml":   "file:///etc/pallium/profiles/a b.c.json",
+		"file:///etc/pallium/profiles/tor.yml.json": "file:///etc/pallium/profiles/tor.yml.json",
+		"file:///etc/pallium/profiles/tor.txt":      "file:///etc/pallium/profiles/tor.txt",
+		"file:///etc/pallium/profiles/.yml":         "file:///etc/pallium/profiles/.yml",
+		"file:///etc/pallium/profiles/a/tor.yml":    "file:///etc/pallium/profiles/a/tor.yml",
+		"file:///home/jane/tor.yml":                 "file:///home/jane/tor.yml",
+		"mem://1/ABC":                               "mem://1/ABC",
+	} {
+		if got := dirs.SharedLocation(location); got != want {
+			t.Errorf("got %s for %s, want %s", got, location, want)
+		}
+	}
 }
 
 func TestPrivate(t *testing.T) {
@@ -125,18 +241,13 @@ func TestPrivate(t *testing.T) {
 	}
 }
 
-func checkProfilePath(t *testing.T, dirs Dirs, nameOrPath, want string) {
-	t.Helper()
-	if got, err := dirs.ProfilePath(nameOrPath); err != nil || got != want {
-		t.Errorf("got (%q, %v) for %q, want %q", got, err, nameOrPath, want)
-	}
-}
-
 func TestProfileName(t *testing.T) {
 	dirs := Dirs{config: "/etc/pallium"}
 	for path, want := range map[string]string{
 		"/etc/pallium/profiles/tor.json":      "tor",
 		"/etc/pallium/profiles/a b.c.json":    "a b.c",
+		"/etc/pallium/profiles/tor.yml":       "tor",
+		"/etc/pallium/profiles/tor.json.yaml": "tor.json",
 		"/etc/pallium/profiles/tor":           "/etc/pallium/profiles/tor",
 		"/etc/pallium/profiles/.json":         "/etc/pallium/profiles/.json",
 		"/etc/pallium/profiles/work/tor.json": "/etc/pallium/profiles/work/tor.json",
@@ -153,25 +264,16 @@ func TestProfileNames(t *testing.T) {
 	if names, err := dirs.ProfileNames(); err != nil || len(names) > 0 {
 		t.Errorf("got (%q, %v) without a profile directory, want nothing", names, err)
 	}
-	if err := os.MkdirAll(filepath.Join(dirs.Profiles(), "directory.json"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"tor.json", "a.json", "a-b.json", "notes.txt", ".hidden.json", "json"} {
-		if err := os.WriteFile(filepath.Join(dirs.Profiles(), name), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Symlink("/does/not/exist", filepath.Join(dirs.Profiles(), "link.json")); err != nil {
-		t.Fatal(err)
-	}
+	dirs = addProfiles(t, "tor.json", "a.json", "a-b.yml", "a.b.yaml", "tor.yaml", "tor.yml", "notes.txt", ".hidden.json", ".yml", "json",
+		"directory.json/", "link.yml@")
 	names, err := dirs.ProfileNames()
-	if want := []string{"a", "a-b", "link", "tor"}; err != nil || !reflect.DeepEqual(names, want) {
+	if want := []string{"a", "a-b", "a.b", "link", "tor"}; err != nil || !slices.Equal(names, want) {
 		t.Errorf("got (%q, %v), want %q", names, err, want)
 	}
 	for _, name := range names {
-		path, err := dirs.ProfilePath(name)
-		if err != nil || dirs.ProfileName(path) != name {
-			t.Errorf("the path of %q is %q, whose name is %q (%v)", name, path, dirs.ProfileName(path), err)
+		files, err := dirs.ProfileFiles(name)
+		if err != nil || dirs.ProfileName(files[0]) != name {
+			t.Errorf("the files of %q are %q (%v)", name, files, err)
 		}
 	}
 }

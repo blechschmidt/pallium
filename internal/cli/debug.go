@@ -266,7 +266,7 @@ func (p *process) checkProfiles([]string) error {
 }
 
 func (p *process) describeProfile(args []string) error {
-	profile, err := p.loadProfile(args[0])
+	profile, err := p.loadProfile(args[0], false)
 	if err != nil {
 		return err
 	}
@@ -339,13 +339,13 @@ func (p *process) describeSession(args []string) error {
 			return errConsole
 		}
 	}
-	path, err := p.dirs.ProfilePath(args[0])
+	location, err := p.dirs.ProfileLocation(args[0])
 	if err != nil {
 		return err
 	}
-	s, err := session.Find(context.Background(), p.dirs, config.FileLocation(path), index)
+	s, err := session.Find(context.Background(), p.dirs, location, index)
 	if err != nil {
-		return explainMissing(err, path)
+		return p.explainMissing(err, args[0])
 	}
 	rows := [][]string{{"HOP", "INIT PROCESS", "NETWORK NAMESPACE", "CHANGES TO /ETC"}}
 	for i, hop := range s.Hops() {
@@ -357,7 +357,7 @@ func (p *process) describeSession(args []string) error {
 
 // capture runs the command of a profile in a new session and records its packets.
 func (p *process) capture(args []string) error {
-	profile, err := p.loadProfile(args[0])
+	profile, err := p.loadProfile(args[0], false)
 	if err != nil {
 		return err
 	}

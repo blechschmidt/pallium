@@ -260,12 +260,13 @@ func TestAPI(t *testing.T) {
 	t.Run("running", func(t *testing.T) {
 		addProfile(t, "api-command", waitingProfile)
 		f := startWaiting(t, "api-command")
+		path := addProfile(t, "api-command.yml", "{}") // The session belongs to the name of the profile.
 		profiles, err := api.ListProfiles(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
 		i := slices.IndexFunc(profiles, func(p api.NamedProfile) bool { return p.Name == "api-command" })
-		if i < 0 || !slices.Equal(profiles[i].Sessions, []int{0}) {
+		if i < 0 || profiles[i].Path != path || !slices.Equal(profiles[i].Sessions, []int{0}) {
 			t.Fatalf("got the profiles %+v", profiles)
 		}
 		other, err := api.LoadProfile(profiles[i].Path)

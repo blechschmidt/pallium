@@ -17,6 +17,7 @@ func FuzzParse(f *testing.F) {
 		`{"sandbox": {"virtuser": {"name": "$tmp", "skeleton": false}, "files": {"bind": [["/a", "/b"]]}, "gui": true}}`,
 		`{"run": {"command": ["a", "b"], "quiet": true}}`,
 		`{"chain": [{"type": "socks", "address": "[::1]:1080", "username": "a", "password": "b", "version": 4}]}`,
+		"chain:\n  - &a {type: ssh, destination: b, dns: [::1]}\n  - <<: *a\n    timeout: 2\nrun: {quiet: false}\n",
 	} {
 		f.Add([]byte(document))
 	}

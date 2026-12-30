@@ -41,7 +41,7 @@ func runCommand() command {
 		arguments:      []argument{profileArgument(&name)},
 		handlesSignals: true,
 		run: func(p *process) (int, error) {
-			profile, err := p.loadProfile(name)
+			profile, err := p.loadProfile(name, quiet)
 			if err != nil {
 				return 0, err
 			}
@@ -145,31 +145,21 @@ func (p *process) selectSession(name string, index int, oneShot bool, options se
 	case strings.HasPrefix(strings.TrimSpace(name), "{"):
 		profile, err = config.Parse([]byte(name))
 	case oneShot:
-		profile, err = p.loadProfile(name)
+		profile, err = p.loadProfile(name, options.Quiet)
 	default:
-		path, err := p.dirs.ProfilePath(name)
+		location, err := p.dirs.ProfileLocation(name)
 		if err != nil {
 			return nil, err
 		}
 		return func(ctx context.Context) (*session.Session, bool, error) {
-			s, err := session.Find(ctx, p.dirs, config.FileLocation(path), index)
-			return s, false, explainMissing(err, path)
+			s, err := session.Find(ctx, p.dirs, location, index)
+			return s, false, p.explainMissing(err, name)
 		}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	return p.startSession(profile, options), nil
-}
-
-// explainMissing replaces the error for a session that does not exist, if there is not even a profile.
-func explainMissing(err error, path string) error {
-	if errors.Is(err, session.ErrNotFound) {
-		if _, statErr := os.Stat(path); statErr != nil {
-			return fmt.Errorf("cannot find the profile: %w", statErr)
-		}
-	}
-	return err
 }
 
 // readProfile reads a profile from standard input. As its end has been reached, the program that runs in the session gets

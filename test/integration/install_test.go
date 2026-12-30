@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -347,6 +348,16 @@ func TestInstallScript(t *testing.T) {
 		c.succeed("--noconfirm", "--no-dependencies")
 		if got := readFile(t, profile); got != "changed by the user" {
 			t.Errorf("the script has overwritten the profile with %q", got)
+		}
+		for _, name := range []string{"tor.yml", "tor.yaml"} { // The user has converted it.
+			if err := os.Rename(profile, c.path("etc/pallium/profiles", name)); err != nil {
+				t.Fatal(err)
+			}
+			c.succeed("--noconfirm", "--no-dependencies")
+			if _, err := os.Stat(c.path("etc/pallium/profiles/tor.json")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the script has installed another profile in addition to %s: %v", name, err)
+			}
+			profile = c.path("etc/pallium/profiles", name)
 		}
 	})
 	t.Run("completion", func(t *testing.T) {

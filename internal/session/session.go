@@ -91,7 +91,8 @@ func Start(ctx context.Context, dirs config.Dirs, profile *config.Profile, optio
 	if err != nil {
 		return nil, err
 	}
-	p.RuntimeDir, p.Location = ipc.Bytes(runtimeDir), ipc.Bytes(profile.Location())
+	profileDir := findProfileDir(dirs, runtimeDir, profile.Location())
+	p.RuntimeDir, p.ProfileDir, p.Location = ipc.Bytes(runtimeDir), ipc.Bytes(profileDir), ipc.Bytes(profile.Location())
 	p.CaptureDir, p.CanAsk = ipc.Bytes(options.CaptureDir), options.Ask != nil
 	p.Another, p.Root, p.LogLevel = options.Another, root, logging.CurrentLevel()
 	p.User = security.User{UID: os.Getuid(), GID: os.Getgid()}
@@ -136,8 +137,14 @@ func Start(ctx context.Context, dirs config.Dirs, profile *config.Profile, optio
 	if err != nil {
 		return nil, identify(err)
 	}
-	directory := NewProfileDir(runtimeDir, profile.Location()).Session(info.Index)
-	return &Session{directory: directory, index: info.Index, state: info.State, supervisor: s, programs: programs}, nil
+	return &Session{
+		directory: profileDir.Session(info.Index), index: info.Index, state: info.State, supervisor: s, programs: programs,
+	}, nil
+}
+
+// findProfileDir returns the directory for the sessions of the profile at the given location. It does not create the directory.
+func findProfileDir(dirs config.Dirs, runtimeDir, location string) ProfileDir {
+	return NewProfileDir(runtimeDir, dirs.SharedLocation(location))
 }
 
 // privateDirectories returns the directories of pallium that programs in the sandbox must not access. If root starts a session on
@@ -236,7 +243,7 @@ func find(ctx context.Context, dirs config.Dirs, location string, index int) (_ 
 	if err != nil {
 		return "", nil, err
 	}
-	directory := NewProfileDir(runtimeDir, location).Session(index)
+	directory := findProfileDir(dirs, runtimeDir, location).Session(index)
 	running, err := directory.isRunning()
 	if err == nil && !running {
 		err = notFoundError{index}
@@ -281,14 +288,14 @@ func Running(ctx context.Context, dirs config.Dirs, location string) ([]int, err
 	if err != nil {
 		return nil, err
 	}
-	return NewProfileDir(runtimeDir, location).Running(ctx)
+	return findProfileDir(dirs, runtimeDir, location).Running(ctx)
 }
 
-// NamedProfile is a file in the profile directory of the user. The profile can be invalid.
+// NamedProfile is a profile in the profile directory of the user. It can be invalid.
 type NamedProfile struct {
 	// Name selects the profile on the command line.
 	Name string
-	// Path is the absolute path of the file.
+	// Path is the absolute path of the file. If there are several files with this name, it is the one that counts.
 	Path string
 	// Sessions contains the sorted indexes of the running sessions.
 	Sessions []int
@@ -300,17 +307,20 @@ func Profiles(ctx context.Context, dirs config.Dirs) ([]NamedProfile, error) {
 	if err != nil {
 		return nil, err
 	}
-	profiles := make([]NamedProfile, len(names))
-	for i, name := range names {
-		path, err := dirs.ProfilePath(name)
+	profiles := make([]NamedProfile, 0, len(names))
+	for _, name := range names {
+		files, err := dirs.ProfileFiles(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // Somebody has removed the file in the meantime.
+		}
 		if err != nil {
 			return nil, err
 		}
-		sessions, err := Running(ctx, dirs, config.FileLocation(path))
+		sessions, err := Running(ctx, dirs, config.FileLocation(files[0]))
 		if err != nil {
 			return nil, err
 		}
-		profiles[i] = NamedProfile{Name: name, Path: path, Sessions: sessions}
+		profiles = append(profiles, NamedProfile{Name: name, Path: files[0], Sessions: sessions})
 	}
 	return profiles, nil
 }

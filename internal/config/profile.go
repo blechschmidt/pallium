@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"crypto/rand"
 	"fmt"
 	"os"
@@ -19,7 +20,8 @@ type Profile struct {
 	location string
 }
 
-// Load reads a profile from a file. An invalid profile causes an [*InvalidError].
+// Load reads a profile from a file. The extensions .yml and .yaml stand for YAML and .json for JSON. The format of any other file is
+// that of its content, see [Parse]. An invalid profile causes an [*InvalidError].
 func Load(path string) (*Profile, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
@@ -29,7 +31,7 @@ func Load(path string) (*Profile, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot read the profile: %w", err)
 	}
-	config, err := decode(document)
+	config, err := decode(document, filepath.Ext(path))
 	if err != nil {
 		return nil, &InvalidError{Path: path, Err: err}
 	}
@@ -40,9 +42,10 @@ func Load(path string) (*Profile, error) {
 // absolute.
 func FileLocation(path string) string { return "file://" + path }
 
-// Parse reads a profile from a JSON document. An invalid profile causes an [*InvalidError].
+// Parse reads a profile from a document. If it starts with a brace, it is in JSON format, and otherwise in YAML format. An invalid
+// profile causes an [*InvalidError].
 func Parse(document []byte) (*Profile, error) {
-	config, err := decode(document)
+	config, err := decode(document, "")
 	if err != nil {
 		return nil, &InvalidError{Err: err}
 	}
@@ -59,12 +62,28 @@ func New(config Config) (*Profile, error) {
 	return &Profile{Config: config, location: newLocation()}, nil
 }
 
-func decode(document []byte) (Config, error) {
-	config, err := jsonconf.Decode(document, readConfig)
+// decode reads a configuration from a file with the given extension.
+func decode(document []byte, extension string) (Config, error) {
+	read := jsonconf.Decode[Config]
+	if isYAML(document, extension) {
+		read = jsonconf.DecodeYAML[Config]
+	}
+	config, err := read(document, readConfig)
 	if err != nil {
 		return Config{}, err
 	}
 	return config.complete("") // for the parts that the document does not contain
+}
+
+func isYAML(document []byte, extension string) bool {
+	switch extension {
+	case jsonExtension:
+		return false
+	case ".yml", ".yaml":
+		return true
+	default:
+		return !bytes.HasPrefix(bytes.TrimLeft(document, " \t\r\n"), []byte("{"))
+	}
 }
 
 // newLocation returns a new location for a profile that is not from a file. Its random part keeps it apart from the

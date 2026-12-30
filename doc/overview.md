@@ -1,8 +1,8 @@
 # Profiles
 
-Pallium profiles are defined by JSON objects in files with `.json` file extension located in
-`~/.config/pallium/profiles/`. When run as root, the profile folder is `/etc/pallium/profiles/` instead.
-The name of a profile is its file name without its file extension.
+Pallium profiles are files in YAML or JSON format located in `~/.config/pallium/profiles/`. When run as root, the
+profile folder is `/etc/pallium/profiles/` instead. The name of a profile is its file name without its file extension,
+which is `.yml`, `.yaml` or `.json`, see [File formats](#file-formats).
 
 Profiles support the `run` operation, which launches a session. When a session is launched,
 the chain is built and applications can be run inside that session.
@@ -21,7 +21,61 @@ If a profile contains an unknown property or an invalid value, pallium reports a
 Otherwise, a misspelled property could result in a session that protects you less than you expect.
 
 A profile can contain passwords. Make sure in this case that no other user can read the file, for example with
-`chmod 600 ~/.config/pallium/profiles/my_profile.json`.
+`chmod 600 ~/.config/pallium/profiles/my_profile.yml`.
+
+## File formats
+
+The extension of a file determines its format: `.yml` and `.yaml` stand for YAML, and `.json` stands for JSON. The
+examples in this documentation are in JSON format. The properties are the same in both formats, so every profile can be
+written in YAML as well, which needs fewer brackets and quotes and permits comments:
+
+```yaml
+# The browser connects to the proxy through Tor.
+network:
+  chain:
+    - type: tor
+    - type: socks
+      address: 192.0.2.1:1080
+      username: jane.doe
+      password: "#1234" # Without the quotes, this would be a comment.
+run:
+  command: firefox
+```
+
+This is the same profile in JSON format:
+
+```json
+{
+  "network": {
+    "chain": [
+      {"type": "tor"},
+      {"type": "socks", "address": "192.0.2.1:1080", "username": "jane.doe", "password": "#1234"}
+    ]
+  },
+  "run": {"command": "firefox"}
+}
+```
+
+If there are several files for a profile, only one of them has an effect: `my_profile.yml` takes precedence over
+`my_profile.yaml`, and both take precedence over `my_profile.json`. When a session starts, pallium tells you which files
+it ignores. The sessions belong to the name of the profile. If you convert the file to another format while a session is
+running, commands such as `pallium stop my_profile` therefore still find it.
+
+A profile from standard input, or from a file with another extension, is in JSON format if it starts with `{`, and
+otherwise in YAML format.
+
+In YAML files, pay attention to the following rules:
+
+* A string needs quotes if it looks like a number, `true`, `false` or `null`, for example the password `"123456"`. Other
+  words, such as `yes` and `no`, are always strings.
+* A string also needs quotes if it contains a space after a colon or in front of `#`, or if it starts with a special
+  character such as `#`, `*`, `&`, `!`, `%`, `@`, `[` or `{`. Between single quotes, every character stands for itself.
+  Only the single quote has to be doubled, as in `'it''s'`.
+* Numbers have the format of JSON. The meaning of others, such as `010`, `0x1F` and `1_000`, depends on the version of
+  YAML, so they are an error.
+* A part of a profile that has an anchor such as `&proxy` can be used again with the alias `*proxy`. The key `<<` adds
+  the properties of another object, as in `<<: *proxy`, unless the object has them itself.
+* A file contains a single document.
 
 ## Chain definition
 

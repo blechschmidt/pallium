@@ -23,8 +23,8 @@ const (
 type ProfileDir string
 
 // NewProfileDir returns the directory for the profile at the given location, which is a URL like
-// file:///etc/pallium/profiles/tor.json. Its name contains a hash, so that all processes derive the same one from the
-// location. The function does not create the directory.
+// file:///etc/pallium/profiles/tor.json, see [config.Dirs.SharedLocation]. Its name contains a hash, so that all processes
+// derive the same one from the location. The function does not create the directory.
 func NewProfileDir(runtimeDir, location string) ProfileDir {
 	hash := sha256.Sum256([]byte(location))
 	return ProfileDir(filepath.Join(runtimeDir, profilePrefix+base64.RawURLEncoding.EncodeToString(hash[:])))

@@ -80,10 +80,10 @@ func (p *Profile) Sessions(ctx context.Context) ([]int, error) {
 	return session.Running(ctx, dirs, p.profile.Location())
 }
 
-// NamedProfile is a file in the profile directory of the current user. The profile can be invalid.
+// NamedProfile is a profile in the profile directory of the current user. It can be invalid.
 type NamedProfile = session.NamedProfile
 
-// ListProfiles returns all files in the profile directory of the current user, together with their running sessions.
+// ListProfiles returns all profiles in the profile directory of the current user, together with their running sessions.
 func ListProfiles(ctx context.Context) ([]NamedProfile, error) {
 	dirs, err := config.FindDirs()
 	if err != nil {

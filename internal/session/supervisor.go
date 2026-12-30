@@ -39,6 +39,8 @@ type (
 	plan struct {
 		// RuntimeDir contains the state of all sessions.
 		RuntimeDir ipc.Bytes
+		// ProfileDir contains the state of the sessions of the profile.
+		ProfileDir ipc.Bytes
 		// Location is that of the profile.
 		Location ipc.Bytes
 		// Another permits a session in addition to those that the profile already has.
@@ -126,7 +128,7 @@ func runSession(ctx context.Context, end context.CancelCauseFunc, p plan, resour
 	runtimeDir := string(p.RuntimeDir)
 	var ready namespaceList
 	handler := netns.Handler{Find: ready.find, Stop: func() { end(ErrStopped) }}
-	directory, index, err := create(ctx, NewProfileDir(runtimeDir, string(p.Location)), p.Another, handler, &resources.Cleanup)
+	directory, index, err := create(ctx, ProfileDir(p.ProfileDir), p.Another, handler, &resources.Cleanup)
 	if err != nil {
 		return err
 	}

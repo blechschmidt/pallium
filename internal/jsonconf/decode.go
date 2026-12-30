@@ -1,4 +1,4 @@
-// Package jsonconf reads configuration files in JSON format.
+// Package jsonconf reads configuration files in JSON format, and those in YAML format with a content that JSON can express.
 //
 // Unlike encoding/json, it is made for files that people write by hand: it reports all mistakes at once, together with
 // their location. It never ignores or converts anything silently. If a property is unknown, or if a value does not have
@@ -30,14 +30,18 @@ func syntaxError(document []byte, err error) error {
 	if !errors.As(err, &syntactic) {
 		return fmt.Errorf("invalid JSON: %w", err)
 	}
-	before := document[:min(int(syntactic.ByteOffset), len(document))]
-	line := bytes.Count(before, []byte("\n")) + 1
-	column := utf8.RuneCount(before[bytes.LastIndexByte(before, '\n')+1:]) + 1
+	line, column := position(document, int(syntactic.ByteOffset))
 	cause := syntactic.Err
 	if errors.Is(cause, jsontext.ErrDuplicateName) {
 		cause = fmt.Errorf("the property %q appears more than once", syntactic.JSONPointer.LastToken())
 	}
 	return fmt.Errorf("invalid JSON in line %d, column %d: %w", line, column, cause)
+}
+
+// position returns the line and the column of a byte, both starting at 1.
+func position(document []byte, offset int) (line, column int) {
+	before := document[:min(offset, len(document))]
+	return bytes.Count(before, []byte("\n")) + 1, utf8.RuneCount(before[bytes.LastIndexByte(before, '\n')+1:]) + 1
 }
 
 // node is a JSON value with all values that it contains. In contrast to a map, it keeps the order of the properties.

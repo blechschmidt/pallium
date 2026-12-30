@@ -136,7 +136,7 @@ func (c palliumClient) configDir() string {
 // addProfile creates a profile that the user can select by its name until the end of the test, and returns its path.
 func (c palliumClient) addProfile(t *testing.T, name, content string) string {
 	t.Helper()
-	path := filepath.Join(c.configDir(), "profiles", name+".json")
+	path := filepath.Join(c.configDir(), "profiles", profileFile(name))
 	runCommand(t, c.program("sh", "-ec", `mkdir -p "$(dirname "$0")"; cat > "$0"`, path), content).expect(t, 0, "", "")
 	t.Cleanup(func() { runCommand(t, c.program("rm", path), "").expect(t, 0, "", "") })
 	return path

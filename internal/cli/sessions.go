@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/blechschmidt/pallium/internal/config"
 	"github.com/blechschmidt/pallium/internal/session"
 )
 
@@ -18,11 +17,11 @@ func stopCommand() command {
 		options:   []option{sessionOption(&index)},
 		arguments: []argument{profileArgument(&name)},
 		run: func(p *process) (int, error) {
-			path, err := p.dirs.ProfilePath(name)
+			location, err := p.dirs.ProfileLocation(name)
 			if err != nil {
 				return 0, err
 			}
-			return 0, explainMissing(session.Stop(context.Background(), p.dirs, config.FileLocation(path), index), path)
+			return 0, p.explainMissing(session.Stop(context.Background(), p.dirs, location, index), name)
 		},
 	}
 }

@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// Value is a value in a JSON document. Its methods return an error if it does not have the requested type.
+// Value is a value in a JSON or YAML document. Its methods return an error if it does not have the requested type.
 type Value struct {
 	// At is the location of the value in the document.
 	At Location

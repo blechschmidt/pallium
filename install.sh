@@ -311,9 +311,19 @@ build_pallium() {
 
   install_file 0644 extra/completions/bash/pallium /etc/bash_completion.d/pallium
   mkdir -p /etc/pallium/profiles
-  if [ ! -e /etc/pallium/profiles/tor.json ]; then # The user may have changed it.
+  if ! has_profile tor; then # The user may have changed it.
     install_file 0600 extra/profiles/tor.json /etc/pallium/profiles/tor.json
   fi
+}
+
+# has_profile <name>: checks whether root has a profile with this name, whatever its format is.
+has_profile() {
+  for extension in yml yaml json; do
+    if [ -e "/etc/pallium/profiles/$1.$extension" ]; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 install_tor() {

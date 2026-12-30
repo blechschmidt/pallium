@@ -207,10 +207,14 @@ further library.
 
 ## CLI Usage
 
-A pallium profile is a `.json` file located in `~/.config/pallium/profiles` (`/etc/pallium/profiles` when run as root)
-containing a JSON object. Its profile name is the
-file name without file extension. The file contains a description of the hop chain to be built and instructions of what
-to run in the application namespace once the connection has been established.
+A pallium profile is a file in YAML or JSON format located in `~/.config/pallium/profiles` (`/etc/pallium/profiles` when
+run as root). Its profile name is the file name without file extension. If there are several files with the same name,
+the extension `.yml` takes precedence over `.yaml`, and both take precedence over `.json`. The file contains a
+description of the hop chain to be built and instructions of what to run in the application namespace once the
+connection has been established.
+
+The examples are in JSON format. The section [File formats](./doc/overview.md#file-formats) shows what a profile looks
+like in YAML format.
 
 For a more detailed documentation on pallium's features and its configuration,
 please consult [the docs](./doc/overview.md).
@@ -317,15 +321,15 @@ explains the arguments of a command. The option `--loglevel` in front of the com
 (`DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`), for example `pallium --loglevel WARNING run my_profile`.
 
 A profile is selected by its name. An argument that contains a slash is the path of a file instead, such as
-`./my_profile.json`.
+`./my_profile.yml`.
 
 ### run
 
 Assuming unprivileged mode, `pallium run my_profile` sets up the namespaces according to the configuration and executes
-the command defined in the `run` object in the configuration file at `~/.config/pallium/profiles/my_profile.json` inside
-the application namespace. In case no `run` property is specified, pallium will run the default shell as defined by the
-`$SHELL` environment variable. The namespaces will live as long as the command executed by `run` is running. We refer
-to one running set of namespaces as a session.
+the command defined in the `run` object in the configuration file at `~/.config/pallium/profiles/my_profile.yml` (or
+`.yaml` or `.json`) inside the application namespace. In case no `run` property is specified, pallium will run the
+default shell as defined by the `$SHELL` environment variable. The namespaces will live as long as the command executed
+by `run` is running. We refer to one running set of namespaces as a session.
 
 A new session of a profile that already has a session running can be started by specifying `--new-session` after `run`.
 The first session obtains index 0, the second session obtains index 1, and so on. Subcommands working with sessions,
@@ -358,8 +362,8 @@ The options `--quiet` and `--pid-file` work as in `run`.
 following the profile name instead of opening a shell. The command consists of all arguments following the profile name,
 so the options of pallium have to precede it.
 
-`shell` and `exec` also accept the profile itself instead of its name, as a JSON object or through standard input. In
-this case, they always create a new session:
+`shell` and `exec` also accept the profile itself instead of its name, as a JSON object or through standard input, where
+it can be in JSON or YAML format. In this case, they always create a new session:
 
 ```shell
 pallium exec '{"network": {"chain": [{"type": "tor"}]}}' curl https://check.torproject.org/api/ip
@@ -485,7 +489,7 @@ func main() {
 ```
 
 `Command` returns the type `exec.Cmd` of the standard library. The session ends when the program stops it, and also if the
-program crashes. A profile can also consist of Go types instead of JSON, or come from a file, and a program can use
+program crashes. A profile can also be in YAML format, consist of Go types or come from a file, and a program can use
 sessions that `pallium run` has started. The program in [`examples/tor`](/examples/tor/main.go) runs some of its own
 functions in a session.
 

@@ -127,6 +127,23 @@ If the system does not allow the namespaces, the error message names the kernel 
 `kernel.unprivileged_userns_clone`, `kernel.apparmor_restrict_unprivileged_userns` or one of the limits
 `user.max_*_namespaces`.
 
+## Profiles
+
+`config.Load` turns a file into a `config.Config` in three steps:
+
+1. `jsonconf.Decode` or `jsonconf.DecodeYAML` turns the document into a tree of values. The extension of the file
+   decides which of them does this, or the first character of the document if there is no extension that pallium knows.
+2. Each type of the configuration has a function that reads the values for its fields. These functions do not know the
+   format. Unknown properties and values of the wrong type are errors, whose message contains the location of the value,
+   such as `network.chain[0].address`.
+3. The method `complete` of each type checks the values and sets the defaults. This also happens if the configuration is
+   from a Go program.
+
+The parser for YAML is the library `go.yaml.in/yaml/v4`. pallium uses only the nodes that it finds, because its
+conversion into Go types accepts more than JSON can express. `yamlConverter` replaces aliases and the key `<<`, and it
+rejects what would be ambiguous. No error contains a value of the profile, because that could be a password. This is why
+some messages of the library are replaced.
+
 ## Building a session
 
 The supervisor builds a session in this order. If a step fails, it removes everything that the previous ones have
@@ -191,6 +208,11 @@ owner can write to it.
 - **Changes to `/etc`:** Other users of the host have access to the directory of a session with root privileges, because
   programs in the session can belong to them. Every file in it therefore has a mode (`netns.File`). If a program of a hop
   needs a changed copy of its configuration file, only root can read it, since such files can contain passwords and keys.
+- **Profiles in the profile directory:** Their sessions belong to the name of the profile and not to the file, which can
+  be `tor.yml`, `tor.yaml` or `tor.json`. The hash is always that of the location with the extension `.json`, see
+  `config.Dirs.SharedLocation`. All commands therefore find a session even if somebody has converted the file since its
+  start, or if a former version of pallium, which only knew this extension, has started it. The file `state` contains
+  the location of the file that the session has really used.
 - **Profiles without a file**, such as those on the command line, have a random location. No other process can find
   their sessions by the profile, but they appear in the output of `pallium debug`.
 
@@ -1617,7 +1639,7 @@ unmodified systems of several distributions.
 | `cmd/pallium` | The program |
 | `pkg/pallium` | The Go package for other programs |
 | `internal/cli` | Commands, their arguments and their output |
-| `internal/config`, `internal/jsonconf` | Reading and checking profiles, and the directories that pallium uses |
+| `internal/config`, `internal/jsonconf` | Reading and checking [profiles](#profiles), and the directories that pallium uses |
 | `internal/hops` | The types of hops with their properties |
 | `internal/session` | Building a session, its files, and finding and stopping sessions |
 | `internal/transfer` | Copying and moving files between sandboxes and the host |

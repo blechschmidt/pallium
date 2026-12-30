@@ -8,7 +8,6 @@ import (
 	"slices"
 	"syscall"
 
-	"github.com/blechschmidt/pallium/internal/config"
 	"github.com/blechschmidt/pallium/internal/session"
 	"github.com/blechschmidt/pallium/internal/transfer"
 )
@@ -105,13 +104,13 @@ func (p *process) locate(ctx context.Context, profile string, index int) (transf
 	if profile == "" {
 		return transfer.Location{}, nil
 	}
-	path, err := p.dirs.ProfilePath(profile)
+	location, err := p.dirs.ProfileLocation(profile)
 	if err != nil {
 		return transfer.Location{}, err
 	}
-	s, err := session.Find(ctx, p.dirs, config.FileLocation(path), index)
+	s, err := session.Find(ctx, p.dirs, location, index)
 	if err != nil {
-		return transfer.Location{}, fmt.Errorf("%s: %w", profile, explainMissing(err, path))
+		return transfer.Location{}, fmt.Errorf("%s: %w", profile, p.explainMissing(err, profile))
 	}
 	root, err := s.OpenRoot(ctx)
 	if err != nil {

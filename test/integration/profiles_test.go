@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"cmp"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -37,19 +38,81 @@ func TestProfiles(t *testing.T) {
 		}
 		writeFile(t, "selected.json", profile("in the current directory"))
 		writeFile(t, "other/selected", profile("in another directory"))
+		writeFile(t, "other/profile.txt", "# This is YAML.\nrun:\n  command: [echo, in YAML format]\n")
 		for argument, want := range map[string]string{
 			"selected": "by name", "./selected.json": "in the current directory", "other/selected": "in another directory",
 			current + "/other/../selected.json": "in the current directory", directory + "/selected.json": "by name",
+			"other/profile.txt": "in YAML format",
 		} {
 			pallium(t, "run", argument).expect(t, 0, want+"\n", "")
 			pallium(t, "exec", "--one-shot", argument, "echo", argument).expect(t, 0, argument+"\n", "")
 		}
 		// Without a slash, this is not a path.
-		pallium(t, "run", "selected.json").expect(t, 1, "",
-			"Error: cannot read the profile: open "+directory+"/selected.json.json: no such file or directory\n")
+		pallium(t, "run", "selected.json").expect(t, 1, "", "Error: cannot find the profile: there is no file selected.json.yml, "+
+			"selected.json.yaml or selected.json.json in "+directory+"\n")
 		pallium(t, "run", "./missing.json").expect(t, 1, "",
 			"Error: cannot read the profile: open "+current+"/missing.json: no such file or directory\n")
 		pallium(t, "run", "").expect(t, 1, "", "Error: the name of the profile is empty\n")
+	})
+
+	t.Run("formats", func(t *testing.T) {
+		// Each file takes precedence over those before it. Its path selects it in any case.
+		var files []string
+		for _, file := range []struct{ extension, content string }{
+			{".json", `{"sandbox": {"hostname": ".json"}, "run": {"command": "hostname"}}`},
+			{".yaml", "sandbox:\n  hostname: .yaml # This is a comment.\nrun:\n  command: hostname\n"},
+			{".yml", "{sandbox: {hostname: .yml}, run: {command: hostname}}"},
+		} {
+			files = append(files, addProfile(t, "formats"+file.extension, file.content))
+			for _, profile := range append([]string{"formats"}, files...) {
+				want := cmp.Or(filepath.Ext(profile), file.extension) + "\n"
+				pallium(t, "run", profile).expect(t, 0, want, "")
+				pallium(t, "exec", "--one-shot", profile, "hostname").expect(t, 0, want, "")
+			}
+		}
+
+		// By default, the user gets to know why changes to a file have no effect.
+		message := fmt.Sprintf("There are several files for this profile, but only one has an effect. used=%q ignored=%q\n",
+			files[2], files[1]+", "+files[0])
+		for want, args := range map[bool][]string{true: {"run", "formats"}, false: {"run", "--quiet", "formats"}} {
+			got := runCommand(t, exec.Command("pallium", args...), "")
+			if got.status != 0 || got.stdout != ".yml\n" || strings.Contains(got.stderr, message) != want {
+				t.Errorf("%q: got %+v, want the message %q: %t", args, got, message, want)
+			}
+		}
+	})
+
+	t.Run("yaml", func(t *testing.T) {
+		// This profile uses what JSON does not have. The second hop is a copy of the first one with another DNS server.
+		path := addProfile(t, "yaml.yaml", `%YAML 1.2
+---
+network:
+  chain:
+    - &hop
+      type: dummy
+      dns: ["2001:db8::53"]
+    - <<: *hop
+      dns: [192.0.2.53]
+sandbox:
+  hostname: 'on'
+run:
+  command: |
+    # The shell also gets this line.
+    for word in one "2: two"; do
+      echo "$word"
+    done
+    cat /etc/resolv.conf; hostname
+    echo ready; exec sleep 1125
+`)
+		f := startWaiting(t, "yaml")
+		if got, want := f.text(), "one\n2: two\nnameserver 192.0.2.53\non\nready\n"; got != want {
+			t.Errorf("got the output %q, want %q", got, want)
+		}
+		// The servers of a hop are for the namespaces behind it, so there are three sets of them.
+		if got := len(stateOf(t, path, 0).Chain); got != 3 {
+			t.Errorf("the session consists of %d sets of namespaces", got)
+		}
+		pallium(t, "exec", "--namespace", "1", "yaml", "cat", "/etc/resolv.conf").expect(t, 0, "nameserver 2001:db8::53\n", "")
 	})
 
 	t.Run("chain", func(t *testing.T) {
@@ -261,6 +324,25 @@ func TestMistakes(t *testing.T) {
 		`{"run": {"command": [1]}}`: "run.command[0]: must be a string, not a number",
 	} {
 		pallium(t, "exec", profile, "true").expect(t, 1, "", "Error: invalid profile: "+want+"\n")
+		writeFile(t, path, profile)
+		pallium(t, "run", "mistake").expect(t, 1, "", "Error: invalid profile "+path+": "+want+"\n")
+	}
+
+	// In YAML format, some mistakes are easier to make. No message contains a password.
+	path = addProfile(t, "mistake.yml", "") // The other file has no effect any more.
+	for profile, want := range map[string]string{
+		"": "the document is empty",
+		"chain:\n- type: socks\n  address: 192.0.2.1\n  username: jane\n  password: *secret\n": "invalid YAML in line 5, column 13: there is no " +
+			`anchor with this name; a string that starts with "*" needs quotes`,
+		"chain:\n- type: socks\n  address: 192.0.2.1\n  username: jane\n  password: 1234\n": "chain[0].password: must be a string, not a number",
+		"network:\n\tchain: []\n": "invalid YAML in line 2, column 1: found character that cannot start any token; a string that starts with it " +
+			"needs quotes, and tabs cannot indent a line",
+		"run: {quiet: yes}\n":            "run.quiet: must be true or false, not a string",
+		"sandbx:\n  gvisor: true\n":      "sandbx: unknown property (supported: chain, network, run, sandbox)",
+		"chain: []\nchain: []\n":         `invalid YAML in line 2, column 1: the property "chain" appears more than once`,
+		"run:\n  command: id\n---\nrun:": "invalid YAML in line 3, column 1: there must be only one document",
+	} {
+		runCommand(t, palliumCommand("exec", "-", "true"), profile).expect(t, 1, "", "Error: invalid profile: "+want+"\n")
 		writeFile(t, path, profile)
 		pallium(t, "run", "mistake").expect(t, 1, "", "Error: invalid profile "+path+": "+want+"\n")
 	}
