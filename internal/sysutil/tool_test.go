@@ -28,6 +28,7 @@ func TestLookupTool(t *testing.T) {
 	t.Chdir(directory)
 	defer func(original []string) { systemDirectories = original }(systemDirectories)
 	systemDirectories = []string{system}
+	setInstallation(t, filepath.Join(directory, "nothing/bin"))
 	missing := filepath.Join(other, "missing")
 	replacements := map[string]string{
 		"tor": filepath.Join(other, "tor"), "ssh": "openvpn", "xpra": "unknown", "runsc": missing, "tun2socks": "nft",
@@ -78,12 +79,19 @@ func TestLookupTool(t *testing.T) {
 	}
 }
 
+// setInstallation changes where install.sh would have installed pallium.
+func setInstallation(t *testing.T, binaries string) {
+	original := installedBinaries
+	t.Cleanup(func() { installedBinaries = original })
+	installedBinaries = binaries
+}
+
 // TestLookupCompanion checks the search for programs that have been installed together with pallium.
 func TestLookupCompanion(t *testing.T) {
 	directory := t.TempDir()
 	for name, mode := range map[string]fs.FileMode{
 		"usr/bin/pallium": 0o755, "usr/lib/pallium/runsc": 0o755, "usr/lib/pallium/plain": 0o644, "usr/lib/pallium/tor": 0o755,
-		"path/runsc": 0o755, "path/plain": 0o755, "path/tor": 0o755, "path/nft": 0o755,
+		"local/bin/other": 0o755, "local/lib/pallium/runsc": 0o755, "path/runsc": 0o755, "path/plain": 0o755, "path/tor": 0o755, "path/nft": 0o755,
 	} {
 		file := filepath.Join(directory, name)
 		if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o755), os.WriteFile(file, nil, mode)); err != nil {
@@ -91,6 +99,7 @@ func TestLookupCompanion(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", filepath.Join(directory, "path"))
+	setInstallation(t, filepath.Join(directory, "nothing/bin"))
 	defer func(original func() (string, error)) { ownExecutable = original }(ownExecutable)
 	executable := filepath.Join(directory, "usr/bin/pallium")
 	ownExecutable = func() (string, error) { return executable, nil }
@@ -178,5 +187,32 @@ func TestLookupCompanion(t *testing.T) {
 		expect(t, "runsc", "path/runsc")
 		ownExecutable = func() (string, error) { return "", errors.New("unknown") }
 		expect(t, "runsc", "path/runsc")
+	})
+	t.Run("install.sh", func(t *testing.T) { // The user has compiled pallium, but install.sh has installed the other programs.
+		setInstallation(t, filepath.Join(directory, "local/bin"))
+		executable = filepath.Join(directory, "path/pallium")
+		ownExecutable = func() (string, error) { return executable, nil }
+		expect(t, "runsc", "local/lib/pallium/runsc")
+		expect(t, "nft", "path/nft")
+		expect(t, "tor", "path/tor")
+		executable = filepath.Join(directory, "usr/bin/pallium")
+		expect(t, "runsc", "usr/lib/pallium/runsc") // These programs belong to this executable.
+		executable = filepath.Join(directory, "path/pallium")
+		if os.Getuid() == 0 { // Only root can change the owner of a file.
+			const unknown = 65534 // Root of the host has this number in the user namespace of a session.
+			for _, step := range []struct{ name, want string }{
+				{"local/lib/pallium", "path/runsc"}, {"local/bin", "local/lib/pallium/runsc"}, {"local/lib", "local/lib/pallium/runsc"},
+				{"local", "local/lib/pallium/runsc"},
+			} {
+				if err := os.Chown(filepath.Join(directory, step.name), unknown, -1); err != nil {
+					t.Fatal(err)
+				}
+				expect(t, "runsc", step.want)
+			}
+		}
+		if err := os.Chmod(filepath.Join(directory, "local/lib"), 0o757); err != nil {
+			t.Fatal(err)
+		}
+		expect(t, "runsc", "path/runsc") // Another user could have created the directory.
 	})
 }

@@ -127,7 +127,8 @@ CGO_ENABLED=0 go install github.com/blechschmidt/pallium/cmd/pallium@latest
 With `CGO_ENABLED=0`, the executable does not depend on the C library of your computer. This is necessary for some
 sandboxes, which do not contain it.
 
-These installation methods do not require root, but you will need to manually install the dependencies listed below.
+These installation methods do not require root, but you will need to manually install the dependencies listed below. For
+Tor and gVisor, `sudo ./install.sh --dependencies-only` does this. pallium finds them wherever its executable is.
 
 The following additional software is required depending on the hop chain and needs to be installed separately.
 

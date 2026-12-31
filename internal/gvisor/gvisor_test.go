@@ -14,6 +14,9 @@ import (
 )
 
 func TestFind(t *testing.T) {
+	if _, err := os.Stat("/usr/local/lib/pallium/runsc"); err == nil {
+		t.Skip("install.sh has installed gVisor, which takes precedence over PATH")
+	}
 	directory := t.TempDir()
 	for name, mode := range map[string]fs.FileMode{
 		"old/runsc": 0o755, "new/runsc": 0o755, "new/gvisor-bin/runsc-sentry": 0o755, "other/runsc": 0o755, "wrong/runsc": 0o755, "wrong/gvisor-bin": 0o644,

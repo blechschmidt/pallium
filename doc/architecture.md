@@ -1600,15 +1600,18 @@ There are only four reasons to start another program:
 `sysutil.LookupTool` finds such a program, and `pallium debug` shows whether it is installed. It looks at the following
 places one after another:
 
-1. The global configuration can name another program or its path. In this case, the next two steps do not apply.
+1. The global configuration can name another program or its path. In this case, the next three steps do not apply.
 2. Tor and gVisor can be [a part of the executable](#the-bundle).
 3. Programs that have been installed together with pallium are in the directory `../lib/pallium`, starting from the
    directory of the executable. For `/usr/local/bin/pallium`, this is `/usr/local/lib/pallium`, where `install.sh` puts
    gVisor. The directory only counts if nobody can write to it and to its parent directories `lib` and `/usr/local` but
    root, the owner of pallium, and a group that can also replace pallium itself. Otherwise, another user could make
    pallium start their program, for example if the executable is in a subdirectory of `/tmp`.
-4. The directories in `PATH`.
-5. `/usr/local/sbin`, `/usr/sbin` and `/sbin`, which are not in the `PATH` of every user.
+4. `/usr/local/lib/pallium` also counts if the executable is elsewhere, for example in `dist/bin` after `go build`. The
+   conditions are the same, with the owner of `/usr/local/bin` as that of pallium. This is root, whose number is another
+   one in the user namespace of a session without root privileges.
+5. The directories in `PATH`.
+6. `/usr/local/sbin`, `/usr/sbin` and `/sbin`, which are not in the `PATH` of every user.
 
 `TestExternalPrograms` in `cmd/pallium` knows all places in the source code that may look
 for programs or start them, and fails if there is a new one. `TestDependencies` makes sure that other modules do not

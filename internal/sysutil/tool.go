@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -17,6 +18,9 @@ var (
 	systemDirectories = []string{"/usr/local/sbin", "/usr/sbin", "/sbin"}
 	// ownExecutable returns the path of pallium itself.
 	ownExecutable = os.Executable
+	// installedBinaries is where install.sh installs pallium. It puts other programs into the directory that belongs to this one, even if
+	// pallium itself is elsewhere, for example because the user has only compiled it.
+	installedBinaries = "/usr/local/bin"
 )
 
 // LookupTool returns the absolute path of an external program that pallium needs. The replacements come from the global
@@ -29,9 +33,11 @@ func LookupTool(name string, replacements map[string]string) (string, error) {
 	program, replaced := replacements[name]
 	if !replaced {
 		program = name
-		if directory := companions(); directory != "" && !strings.Contains(name, "/") {
-			if path, err := exec.LookPath(filepath.Join(directory, name)); err == nil {
-				return path, nil
+		if !strings.Contains(name, "/") {
+			for _, directory := range companions() {
+				if path, err := exec.LookPath(filepath.Join(directory, name)); err == nil {
+					return path, nil
+				}
 			}
 		}
 	}
@@ -54,36 +60,44 @@ func LookupTool(name string, replacements map[string]string) (string, error) {
 	}
 }
 
-// companions returns the directory with the programs that have been installed together with pallium, or an empty string if there
-// is none. If pallium is /usr/bin/pallium, this is /usr/lib/pallium.
+// companions returns the directories with the programs that have been installed together with pallium. If pallium is
+// /usr/bin/pallium, the first one is /usr/lib/pallium. The last one is that of install.sh. Those that do not exist are missing.
+func companions() []string {
+	var directories []string
+	if executable, err := ownExecutable(); err == nil {
+		if pallium, err := os.Stat(executable); err == nil {
+			directories = append(directories, companionsOf(filepath.Dir(executable), status(pallium).Uid))
+		}
+	}
+	// The owner is root, but this can have another number here: In the user namespace of a session, root of the host does not exist.
+	if binaries, err := os.Stat(installedBinaries); err == nil {
+		directories = append(directories, companionsOf(installedBinaries, status(binaries).Uid))
+	}
+	return slices.DeleteFunc(directories, func(directory string) bool { return directory == "" })
+}
+
+// companionsOf returns the directory with the programs that belong to pallium in the given directory, or an empty string if there
+// is none. The owner is that of pallium.
 //
 // Nobody can use this to make pallium start another program. Only root and those who could just as well replace pallium
 // itself may be able to change the directories. Otherwise, this would be possible if pallium were in a subdirectory of
 // /tmp, for example.
-func companions() string {
-	executable, err := ownExecutable()
-	if err != nil {
-		return ""
-	}
-	pallium, err := os.Stat(executable)
-	if err != nil {
-		return ""
-	}
-	binaries, err := os.Stat(filepath.Dir(executable))
+func companionsOf(directory string, palliumOwner uint32) string {
+	binaries, err := os.Stat(directory)
 	if err != nil {
 		return ""
 	}
 	const byGroup, byOthers = 0o020, 0o002
 	// Debian used to give the group staff write access to all directories in /usr/local.
 	groupReplacesPallium := binaries.Mode()&(byGroup|fs.ModeSticky) == byGroup
-	directory := filepath.Dir(filepath.Dir(executable))
+	directory = filepath.Dir(directory)
 	for _, next := range []string{"", "lib", "pallium"} {
 		directory = filepath.Join(directory, next)
 		info, err := os.Stat(directory)
 		if err != nil || !info.IsDir() || info.Mode()&byOthers != 0 {
 			return ""
 		}
-		if owner := status(info).Uid; owner != 0 && owner != status(pallium).Uid {
+		if owner := status(info).Uid; owner != 0 && owner != palliumOwner {
 			return ""
 		}
 		if info.Mode()&byGroup != 0 && !(groupReplacesPallium && status(info).Gid == status(binaries).Gid) {
