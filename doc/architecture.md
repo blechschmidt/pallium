@@ -1324,6 +1324,12 @@ system and of the user apply, for example those for the clipboard. The options o
 sound, or gives programs access to the host: opening files and links there, transferring files, printing, the camera and
 D-Bus. A new version of Xpra can add options that belong in this list.
 
+They also switch off OpenGL, with which the client could draw the windows faster. Xpra saves in the configuration of the
+user whether OpenGL works (`conf.d/90_configure_tool.conf`), but this can be outdated or wrong. With a software renderer,
+which is usual in virtual machines, version 6.4.4 then fails to draw all windows that can be transparent, such as those of
+Chromium and Firefox. The user only sees their frames, and `pallium --loglevel DEBUG` shows the message
+`Error presenting FBO`.
+
 Both parts of Xpra read the configuration of the system and one file of pallium, which contains the options of the user
 as well. With several files, the version of Xpra would determine which of them comes last.
 

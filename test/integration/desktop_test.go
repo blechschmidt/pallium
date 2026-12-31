@@ -91,7 +91,6 @@ func (c palliumClient) newDesktop(t *testing.T) *desktop {
 	d := &desktop{account: c.account, credential: lookupTester(t), directory: c.ownDir(t), client: &c}
 	d.startDisplay(t, "-noreset") // Usually, a desktop always has other clients, so its server does not reset itself.
 	d.startSound(t)
-	d.configureXpra(t, "opengl = no\n") // Xpra would look for it for a long time.
 	return d
 }
 

@@ -41,6 +41,10 @@ var (
 		// Although there is no sound, version 3 would delay the content of the windows for it. While an image waits, a change of its window
 		// can release its memory, which ends the server.
 		{"av-sync", "no"},
+		// OpenGL could only make this faster, but with a software renderer, version 6.4 shows no content in windows that can be transparent,
+		// such as those of browsers. Xpra itself can have switched it on in the configuration of the user, where it saves the result of an
+		// earlier check. Without this setting, the check would delay the start of every session.
+		{"opengl", "no"},
 		// Everything else would only be useful for a server on another computer, or give programs access to the host.
 		{"auth", "none"}, {"encryption", ""}, {"tcp-encryption", ""}, {"mdns", "no"}, {"html", "off"}, {"http", "no"},
 		{"ssh-upgrade", "no"}, {"ssl-upgrade", "no"}, {"websocket-upgrade", "no"}, {"systemd-run", "no"}, {"start-via-proxy", "no"},

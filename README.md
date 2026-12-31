@@ -550,7 +550,7 @@ Some things are still shared:
 
 - **The clipboard.** Programs in the session can read what you have copied elsewhere, and the other way round. To prevent
   this, add the line `clipboard = no` to `~/.config/xpra/xpra.conf`. pallium takes this configuration of Xpra into account,
-  except for options that would weaken the isolation or start further programs.
+  except for options that would weaken the isolation, start further programs, or draw the windows with OpenGL.
 - **The screen itself.** A window can look like that of another program, or cover the whole screen without a title.
 
 AppArmor can prevent single programs from showing windows in a session, with any value of the property and also without it.

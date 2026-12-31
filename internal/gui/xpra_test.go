@@ -23,6 +23,11 @@ func TestCreateFiles(t *testing.T) {
 	if err := os.Chmod(filepath.Dir(home), 0o755); err != nil { // The owner reads the configuration in it.
 		t.Fatal(err)
 	}
+	// Xpra itself has saved in this file that OpenGL works, which is possibly not true any more.
+	saved := filepath.Join(home, ".config/xpra/conf.d/90_configure_tool.conf")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(saved), 0o755), os.WriteFile(saved, []byte("opengl = True\n"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
 	setEnvironment(t, "HOME="+home, "TMPDIR="+os.TempDir())
 	owner := sandbox.Account{UID: os.Getuid(), GID: os.Getgid()}
 	t.Run("current user", func(t *testing.T) { testCreateFiles(t, owner) })
@@ -105,10 +110,14 @@ func testCreateFiles(t *testing.T, owner sandbox.Account) {
 		if f.pixels == "" {
 			test.options[2] = test.private
 		}
-		for _, option := range append(test.options, "title = @title@ (pallium)") {
-			if !slices.Contains(strings.Split(string(content), "\n"), option) {
+		lines := strings.Split(string(content), "\n")
+		for _, option := range append(test.options, "title = @title@ (pallium)", "opengl = no") {
+			if !slices.Contains(lines, option) {
 				t.Errorf("the configuration of the %s does not contain %q:\n%s", part, option, content)
 			}
+		}
+		if slices.Contains(lines, "opengl = True") {
+			t.Errorf("the option of the user for OpenGL still applies to the %s:\n%s", part, content)
 		}
 	}
 

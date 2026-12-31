@@ -22,10 +22,10 @@ import (
 const (
 	// hostWindow is the title of a window that does not belong to any session.
 	hostWindow = "of the host"
-	// xpraConfiguration is the configuration file of the user for Xpra. Without the first option, Xpra would look for OpenGL first,
-	// which takes a long time. The others are for other servers. They would disturb a session, so pallium has to replace them.
+	// xpraConfiguration is the configuration file of the user for Xpra. With the first option, some versions show windows without their
+	// content. The others are for other servers. All of them would disturb a session, so pallium has to replace them.
 	xpraConfiguration = `
-opengl = no
+opengl = yes
 bind-tcp = 192.0.2.1:10000
 idle-timeout = 5
 server-idle-timeout = 5
